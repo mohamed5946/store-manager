@@ -64,7 +64,15 @@ function readCacheSnapshot() {
 }
 function writeCacheSnapshot(snap) {
   ensureCacheDir();
-  atomicWrite(cacheFile(), JSON.stringify(snap, null, 2));
+  // The renderer sanitizes before IPC, but a failure here must still
+  // be visible (never a silent swallow): return false and log it, so
+  // the renderer's cacheWrite records a cache-save-failed entry.
+  try {
+    atomicWrite(cacheFile(), JSON.stringify(snap, null, 2));
+  } catch (e) {
+    console.error('cache write failed:', (e && e.message) || e);
+    return false;
+  }
   return true;
 }
 

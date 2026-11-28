@@ -149,17 +149,136 @@ function evictSnapshot(snap, nowMs, maxBytes){
 }
 
 // ---- Cache persistence (file via Electron IPC; memory-only without it) ----
-function cacheRead(){
-  try{
-    if(window.api&&window.api.cacheRead) return Promise.resolve(window.api.cacheRead());
-  }catch(e){}
-  return Promise.resolve(null);
+// ---- Snapshot serialization (coordinator steer, Task 3 follow-up) ----
+// A Firestore Timestamp does not survive JSON: stringify keeps its
+// {seconds, nanoseconds} data but drops toDate()/toMillis(), and other
+// Firestore values (references, sentinels, circular structures,
+// bigint) break stringify outright. The snapshot is therefore
+// SANITIZED before it crosses IPC and REVIVED after it comes back, so
+// the file always holds JSON-safe data and the app always gets
+// Timestamp-like values back:
+//   Date / Timestamp  -> {__ts: <millis>}  (tagged; revives to a
+//     Timestamp-like {seconds, nanoseconds, toDate(), toMillis()})
+//   circular / function / bigint / symbol / non-plain object
+//     -> {__dropped: <reason>}  (the value is lost, the save is not)
+// A dropped value and a failed save are BOTH diagnostics entries
+// (syncLog -> activity log), never silent swallows.
+function isTimestampLike(v){
+  return !!v&&typeof v==='object'
+    &&typeof v.seconds==='number'&&typeof v.nanoseconds==='number'
+    &&typeof v.toDate==='function';
 }
-function cacheWrite(snap){
+function revivedTimestamp(millis){
+  var ms=Math.round(millis)||0;
+  var s=Math.floor(ms/1000), n=Math.round((ms-s*1000)*1e6);
+  return {
+    seconds: s, nanoseconds: n,
+    toDate: function(){ return new Date(ms); },
+    toMillis: function(){ return ms; },
+  };
+}
+function isPlainObject(v){
+  if(!v||typeof v!=='object') return false;
+  var p=Object.getPrototypeOf(v);
+  return p===Object.prototype||p===null;
+}
+// Deep-walk the snapshot into JSON-safe form. Shared (non-circular)
+// references are kept; true cycles are dropped with a marker. Returns
+// {snapshot, dropped: [paths]}.
+function sanitizeSnapshotForSave(snap){
+  var dropped=[];
+  var ancestors=new Set();
+  function walk(v, path){
+    if(v===null||v===undefined) return v;
+    var t=typeof v;
+    if(t==='string'||t==='number'||t==='boolean') return v;
+    if(t==='bigint'||t==='function'||t==='symbol'){
+      dropped.push(path+' ('+t+')');
+      return { __dropped: t };
+    }
+    if(v instanceof Date) return { __ts: v.getTime() };
+    if(isTimestampLike(v)) return { __ts: v.seconds*1000+Math.floor(v.nanoseconds/1e6) };
+    if(Array.isArray(v)){
+      if(ancestors.has(v)){ dropped.push(path+' (circular)'); return { __dropped: 'circular' }; }
+      ancestors.add(v);
+      var arr=v.map(function(item, i){ return walk(item, path+'['+i+']'); });
+      ancestors.delete(v);
+      return arr;
+    }
+    if(!isPlainObject(v)){
+      var name=(v.constructor&&v.constructor.name)||'object';
+      dropped.push(path+' (unserializable:'+name+')');
+      return { __dropped: 'unserializable:'+name };
+    }
+    if(ancestors.has(v)){ dropped.push(path+' (circular)'); return { __dropped: 'circular' }; }
+    ancestors.add(v);
+    var out={};
+    Object.keys(v).forEach(function(k){
+      var val=v[k];
+      var vt=typeof val;
+      if(val===undefined||vt==='function'||vt==='symbol'||vt==='bigint'){
+        dropped.push(path?path+'.'+k:k+' ('+vt+')');
+        return; // key dropped, like JSON.stringify drops it
+      }
+      out[k]=walk(val, path?path+'.'+k:k);
+    });
+    ancestors.delete(v);
+    return out;
+  }
+  return { snapshot: walk(snap, ''), dropped: dropped };
+}
+// Reverse of sanitize: {__ts} tags become Timestamp-like values.
+// Plain {seconds, nanoseconds} maps (never tagged) pass through as-is
+// — orderDateValue already reads them.
+function reviveSnapshotFromLoad(raw){
+  if(raw===null||raw===undefined) return raw;
+  function walk(v){
+    if(!v||typeof v!=='object') return v;
+    if(Array.isArray(v)) return v.map(walk);
+    var keys=Object.keys(v);
+    if(keys.length===1&&keys[0]==='__ts'&&typeof v.__ts==='number') return revivedTimestamp(v.__ts);
+    var out={};
+    keys.forEach(function(k){ out[k]=walk(v[k]); });
+    return out;
+  }
+  return walk(raw);
+}
+async function cacheRead(){
+  var raw=null;
   try{
-    if(window.api&&window.api.cacheWrite) return Promise.resolve(window.api.cacheWrite(snap)).catch(function(){ return false; });
-  }catch(e){}
-  return Promise.resolve(false);
+    if(window.api&&window.api.cacheRead) raw=await window.api.cacheRead();
+  }catch(e){
+    syncLog('cache-load-failed',(e&&e.message)||String(e));
+    return null;
+  }
+  try{ return reviveSnapshotFromLoad(raw); }
+  catch(e){
+    syncLog('cache-load-failed','revive: '+((e&&e.message)||e));
+    return null;
+  }
+}
+async function cacheWrite(snap){
+  var clean;
+  try{ clean=sanitizeSnapshotForSave(snap); }
+  catch(e){
+    syncLog('cache-save-failed','sanitize: '+((e&&e.message)||e));
+    return false;
+  }
+  if(clean.dropped.length) syncLog('cache-save-dropped', clean.dropped.join(', '));
+  try{
+    if(window.api&&window.api.cacheWrite){
+      var ok=await window.api.cacheWrite(clean.snapshot);
+      if(ok===false){
+        syncLog('cache-save-failed','main process could not write the snapshot file');
+        return false;
+      }
+      return true;
+    }
+  }catch(e){
+    syncLog('cache-save-failed',(e&&e.message)||String(e));
+    return false;
+  }
+  return false; // no api: memory-only, nothing persisted
 }
 function persistCache(){
   if(!storeCache) return Promise.resolve(false);
@@ -906,6 +1025,9 @@ App.sync = {
   isValidSnapshot,
   isSnapshotStale,
   evictSnapshot,
+  sanitizeSnapshotForSave,
+  reviveSnapshotFromLoad,
+  saveSnapshot: persistCache,
   loadCacheIntoState,
   manualSync,
   runSync,

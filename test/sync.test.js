@@ -48,6 +48,9 @@ function makeWorld() {
   const ctx = {
     console, setTimeout, clearTimeout, localStorage, document,
     window: null, navigator: {}, location: { href: '' },
+    // uid() lives in core.js (not loaded here); logActivity needs it
+    // to write diagnostics entries.
+    uid: () => 'test-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
   };
   ctx.window = ctx;
   ctx.window.addEventListener = () => {};
@@ -68,14 +71,25 @@ function loadModules() {
 }
 
 // In-memory stand-in for the Electron snapshot file (userData/cache/snapshot.json).
+// It keeps the last written TEXT, like the real file: cacheWrite stores
+// the JSON string, cacheRead parses it back.
 function makeFakeApi(ctx) {
   let stored = null;
+  let storedText = null;
+  let failWrites = false;
   const empty = () => vm.runInContext('App.sync.emptySnapshot()', ctx);
   return {
     _get: () => stored,
-    _set: (s) => { stored = s ? JSON.parse(JSON.stringify(s)) : null; },
+    _set: (s) => { storedText = JSON.stringify(s); stored = s ? JSON.parse(storedText) : null; },
+    _getText: () => storedText,
+    _setFailWrites: (v) => { failWrites = v; },
     cacheRead: async () => (stored ? JSON.parse(JSON.stringify(stored)) : null),
-    cacheWrite: async (s) => { stored = JSON.parse(JSON.stringify(s)); return true; },
+    cacheWrite: async (s) => {
+      if (failWrites) throw new Error('disk full');
+      storedText = JSON.stringify(s);
+      stored = JSON.parse(storedText);
+      return true;
+    },
     outboxPush: async (entry) => {
       if (!stored) stored = empty();
       stored.outbox.push(JSON.parse(JSON.stringify(entry)));
@@ -90,6 +104,8 @@ function makeFakeFb(opts) {
   const calls = [];
   const fb = {
     calls,
+    // Signed-in state, so logActivity can write diagnostics entries.
+    state: { connected: true, user: { email: 'owner@test', uid: 'uid-owner' } },
     fetchOrdersPage: async (q) => {
       calls.push({ fn: 'fetchOrdersPage', opts: JSON.parse(JSON.stringify(q || {}, (k, v) => (k === 'startAfter' && v ? { id: v.id } : v))) });
       if (o.failPull) throw new Error('pull failed');
@@ -170,7 +186,7 @@ test('App.sync exists with the cache/sync interface after load', () => {
   const ctx = loadModules();
   const sync = vm.runInContext('App.sync', ctx);
   assert.equal(typeof sync, 'object', 'App.sync must exist');
-  for (const fn of ['initStoreFirebase', 'onStoreStateChange', 'startLiveListeners', 'stopLiveListeners', 'updateFbBadge', 'renderStoreConnection', 'openStoreSite', 'runStoreSweep', 'checkOrphanOrders', 'repairOrphanOrderRow', 'emptySnapshot', 'isValidSnapshot', 'isSnapshotStale', 'evictSnapshot', 'loadCacheIntoState', 'manualSync', 'runSync', 'retryOutbox', 'enqueueOutbox', 'pushOutbox', 'pullAll', 'applyPulledOrders', 'applyPulledById', 'updateCachedOrder', 'getSyncStatus', 'getOutboxBacklog', 'syncBadgeHtml', 'renderSyncBadge', 'renderSyncButton']) {
+  for (const fn of ['initStoreFirebase', 'onStoreStateChange', 'startLiveListeners', 'stopLiveListeners', 'updateFbBadge', 'renderStoreConnection', 'openStoreSite', 'runStoreSweep', 'checkOrphanOrders', 'repairOrphanOrderRow', 'emptySnapshot', 'isValidSnapshot', 'isSnapshotStale', 'evictSnapshot', 'sanitizeSnapshotForSave', 'reviveSnapshotFromLoad', 'saveSnapshot', 'loadCacheIntoState', 'manualSync', 'runSync', 'retryOutbox', 'enqueueOutbox', 'pushOutbox', 'pullAll', 'applyPulledOrders', 'applyPulledById', 'updateCachedOrder', 'getSyncStatus', 'getOutboxBacklog', 'syncBadgeHtml', 'renderSyncBadge', 'renderSyncButton']) {
     assert.equal(typeof sync[fn], 'function', 'App.sync.' + fn + ' must be a function');
   }
 });
@@ -477,4 +493,133 @@ test('role-edit entries enqueue and fail cleanly without a pusher yet', async ()
   assert.equal(kept.length, 1);
   assert.equal(kept[0].state, 'failed');
   assert.ok(kept[0].reason.includes('role-edit'), 'the reason names the kind with no pusher');
+});
+
+// ---- Snapshot serialization (coordinator steer, Task 3 follow-up) ----
+// A Firestore Timestamp does not survive JSON: the file must hold a
+// tagged form, and the load must revive Timestamp-like values.
+test('snapshot serialization: Firestore-shaped docs round-trip save -> load identically', () => {
+  const ctx = loadModules();
+  const res = vm.runInContext(`(() => {
+    const s = App.sync;
+    const ts = { seconds: 1795000000, nanoseconds: 123000000,
+      toDate() { return new Date(1795000000 * 1000 + 123); },
+      toMillis() { return 1795000000 * 1000 + 123; } };
+    const snap = s.emptySnapshot();
+    snap.collections.orders = [{
+      id: 'o1', createdAt: ts, updatedAt: ts,
+      customer: { name: 'أحمد', phone: '01557887719', meta: { vip: true, tags: ['a', 'b'] } },
+      items: [{ productId: 'p1', qty: 2, unitCost: 60 }],
+    }];
+    snap.collections.settings = { lastSeen: new Date(1795000000 * 1000), plain: { seconds: 5, nanoseconds: 3 } };
+    const circ = { id: 'c1' }; circ.self = circ;
+    snap.collections.orders.push(circ);
+    const clean = s.sanitizeSnapshotForSave(snap);
+    const text = JSON.stringify(clean.snapshot);
+    const back = s.reviveSnapshotFromLoad(JSON.parse(text));
+    const o = back.collections.orders[0];
+    return {
+      dropped: clean.dropped,
+      hasTsTag: text.includes('__ts'),
+      hasToDate: text.includes('toDate'),
+      createdSeconds: o.createdAt.seconds,
+      createdNanos: o.createdAt.nanoseconds,
+      createdIso: o.createdAt.toDate().toISOString(),
+      createdMillis: o.createdAt.toMillis(),
+      customerName: o.customer.name,
+      tags: o.customer.meta.tags.join(','),
+      itemCost: o.items[0].unitCost,
+      lastSeenIso: back.collections.settings.lastSeen.toDate().toISOString(),
+      plainSeconds: back.collections.settings.plain.seconds,
+      plainHasToDate: typeof back.collections.settings.plain.toDate,
+      circMarker: back.collections.orders[1].self.__dropped,
+    };
+  })()`, ctx);
+  assert.equal(res.hasTsTag, true, 'Timestamps become tagged __ts values in the file');
+  assert.equal(res.hasToDate, false, 'no functions survive into the file text');
+  assert.ok(res.dropped.some((d) => d.includes('self') && d.includes('circular')), 'the circular value is reported, got: ' + res.dropped.join('; '));
+  assert.equal(res.createdSeconds, 1795000000);
+  assert.equal(res.createdNanos, 123000000);
+  assert.equal(res.createdIso, new Date(1795000000123).toISOString(), 'revived Timestamp toDate() returns the right instant');
+  assert.equal(res.createdMillis, 1795000000123);
+  assert.equal(res.customerName, 'أحمد', 'nested maps survive');
+  assert.equal(res.tags, 'a,b', 'nested lists survive');
+  assert.equal(res.itemCost, 60);
+  assert.equal(res.lastSeenIso, new Date(1795000000000).toISOString(), 'Date values revive as Timestamp-likes');
+  assert.equal(res.plainSeconds, 5, 'an already-plain {seconds, nanoseconds} map passes through as data');
+  assert.equal(res.plainHasToDate, 'undefined');
+  assert.equal(res.circMarker, 'circular');
+});
+
+test('snapshot save/load through the file api: Timestamps revive, the file holds __ts tags', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  // Seed the file with a SANITIZED snapshot holding a Timestamp doc.
+  const seed = vm.runInContext(`(() => {
+    const s = App.sync;
+    const snap = s.emptySnapshot();
+    snap.collections.orders = [{
+      id: 'o1', status: 'delivered', paymentStatus: 'cod_paid', total: 230, amountDue: 230,
+      createdAt: { seconds: 1795000000, nanoseconds: 0, toDate() { return new Date(1795000000 * 1000); } },
+      updatedAt: { seconds: 1795000000, nanoseconds: 0, toDate() { return new Date(1795000000 * 1000); } },
+      items: [{ productId: 'p1', qty: 2, price: 100, unitCost: 60, subtotal: 200 }],
+      customer: { name: 'أحمد', phone: '01557887719' },
+    }];
+    return s.sanitizeSnapshotForSave(snap).snapshot;
+  })()`, ctx);
+  api._set(seed);
+  await sync.loadCacheIntoState();
+  assert.equal(vm.runInContext('storeOrders.length', ctx), 1);
+  assert.equal(
+    vm.runInContext('storeOrders[0].createdAt.toDate().toISOString()', ctx),
+    new Date(1795000000000).toISOString(),
+    'the loaded order carries a revived Timestamp');
+  // Save again: revive -> sanitize must be stable, and the file text
+  // holds tags, never functions.
+  const ok = await sync.saveSnapshot();
+  assert.equal(ok, true);
+  assert.ok(api._getText().includes('__ts'), 'the written file holds __ts tags');
+  assert.ok(!api._getText().includes('toDate'), 'the written file holds no functions');
+  assert.equal(vm.runInContext('storeOrders[0].createdAt.seconds', ctx), 1795000000);
+});
+
+test('failed snapshot save is a diagnostics entry, never silent', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  api._setFailWrites(true);
+  const ok = await sync.saveSnapshot();
+  assert.equal(ok, false, 'a failed save reports false');
+  const log = vm.runInContext('JSON.parse(localStorage.getItem("sb_actlog_v1")||"[]")', ctx);
+  const entry = log.find((e) => e.action === 'cache-save-failed');
+  assert.ok(entry, 'the failure is a diagnostics entry, got: ' + JSON.stringify(log.map((e) => e.action)));
+  assert.ok(entry.detail.includes('disk full'), 'the entry names the reason');
+});
+
+test('circular values are dropped with a diagnostics entry, the save still succeeds', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  vm.runInContext(`(() => {
+    const circ = { id: 'c1' }; circ.self = circ;
+    storeCache.collections.orders.push(circ);
+  })()`, ctx);
+  const ok = await sync.saveSnapshot();
+  assert.equal(ok, true, 'one bad value must not lose the whole snapshot');
+  const log = vm.runInContext('JSON.parse(localStorage.getItem("sb_actlog_v1")||"[]")', ctx);
+  const entry = log.find((e) => e.action === 'cache-save-dropped');
+  assert.ok(entry, 'the drop is a diagnostics entry');
+  assert.ok(entry.detail.includes('circular'), 'the entry names the dropped value');
+  const stored = api._get();
+  assert.equal(stored.collections.orders.length, 1);
+  assert.equal(stored.collections.orders[0].self.__dropped, 'circular');
 });
