@@ -272,3 +272,55 @@ test('saveWebProduct: no cost.view → a new product saves with cost 0', async (
   assert.ok(write, 'the save went through');
   assert.equal(write.writes['products/wp-new'].costPrice, 0, 'a member who cannot see cost cannot set one');
 });
+
+// ---- 1.1.6 fix round, M9: the product create/edit flow stamps
+// productCosts in the same batched write that updates
+// inventory.costPrice. The sync merge lets inventory win on
+// disagreement and logs a cost-mismatch, so productCosts alone
+// would be clobbered on the next sync — both must move together.
+test('saveWebProduct: owner cost edit stamps productCosts + inventory.costPrice in the same write', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  vm.runInContext(`$('wpName').value = 'لمبة'; $('wpPrice').value = '100'; $('wpCost').value = '80';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  const write = w.getLastWrite();
+  assert.ok(write, 'the save went through');
+  assert.equal(write.writes['products/wp1'].costPrice, 80, 'the product doc carries the new cost');
+  assert.equal(write.writes['productCosts/wp1'].costPrice, 80, 'productCosts is stamped in the same write');
+  assert.equal(write.writes['inventory/wp1'].costPrice, 80, 'inventory.costPrice moves with it, or the next sync logs a mismatch and reverts the cost');
+  assert.equal(write.writes['inventory/wp1'].stock, 10, 'the stock write is untouched');
+  assert.equal(write.sensitive['productCosts/wp1'].costPrice, 80, 'the audit records the cost value');
+});
+
+test('saveWebProduct: sales-manager without cost.edit saves the product but writes no productCosts', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  // cost.view (sees the field) but no cost.edit — and the rules
+  // allow productCosts writes only to owner/admin, so including the
+  // write would deny the WHOLE batch and break their save.
+  vm.runInContext(`App.team.setMyPermissions({ role: 'sales-manager', email: 'sm@store.test',
+    permissions: { pages: ['dashboard', 'orders', 'inventory', 'sales', 'customers', 'website-products'], actions: ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view'] } })`, ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  vm.runInContext(`$('wpName').value = 'لمبة'; $('wpPrice').value = '100'; $('wpCost').value = '80';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  const write = w.getLastWrite();
+  assert.ok(write, 'the save went through');
+  assert.equal(write.writes['products/wp1'].costPrice, 80, 'the product cost still saves (unchanged behaviour)');
+  assert.equal(write.writes['productCosts/wp1'], undefined, 'no productCosts write — the rules would deny it for this role');
+  assert.equal(write.writes['inventory/wp1'].costPrice, undefined, 'no inventory cost write either');
+});
+
+test('saveWebProduct: owner new product without stock still stamps productCosts, no inventory doc', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext(`App.products.openWebProduct()`, ctx);
+  vm.runInContext(`$('wpName').value = 'لمبة جديدة'; $('wpPrice').value = '100'; $('wpCost').value = '40';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  const write = w.getLastWrite();
+  assert.ok(write, 'the save went through');
+  assert.equal(write.writes['productCosts/wp-new'].costPrice, 40, 'productCosts is stamped even with no stock given');
+  assert.equal(write.writes['inventory/wp-new'], undefined, 'no inventory doc is created — the create rule requires stock + reserved ints');
+});

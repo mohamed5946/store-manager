@@ -732,3 +732,49 @@ test('role-edit push writes the whole member record (name/email/role/picks) in o
   assert.equal(pushed[0].profile.email, 'ahmed@store.test', 'email rides in the same write');
   assert.equal(sync.getOutboxBacklog().total, 0, 'the entry leaves the queue');
 });
+
+// ---- 1.1.6 fix round, M9: a cost edit that stamps productCosts AND
+// inventory.costPrice together must come back from the next sync
+// with no cost-mismatch log — the merge lets inventory win on
+// disagreement, so a stamped cost that inventory does not share is
+// reverted and logged.
+test('cost-mismatch: agreeing productCosts + inventory.costPrice log nothing; a disagreement logs once', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({
+    orders: [],
+    collections: {
+      products: [],
+      inventory: [{ id: 'wp1', stock: 10, reserved: 0, costPrice: 80 }],
+      productCosts: [{ id: 'wp1', productId: 'wp1', costPrice: 80 }],
+      admins: [],
+    },
+  });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, true, 'the sync succeeds: ' + JSON.stringify(res));
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
+  assert.equal(log.filter((e) => e.action === 'cost-mismatch').length, 0, 'agreeing costs log no mismatch, got: ' + JSON.stringify(log.map((e) => e.action)));
+  assert.equal(vm.runInContext('storeProductCosts.wp1', ctx), 80, 'the cached cost is the stamped 80');
+  // Control: the same sync with a stale productCosts DOES log — the
+  // harness really detects a disagreement, the test above is not vacuous.
+  const ctx2 = loadModules();
+  const api2 = makeFakeApi(ctx2);
+  const fb2 = makeFakeFb({
+    orders: [],
+    collections: {
+      products: [],
+      inventory: [{ id: 'wp1', stock: 10, reserved: 0, costPrice: 80 }],
+      productCosts: [{ id: 'wp1', productId: 'wp1', costPrice: 60 }],
+      admins: [],
+    },
+  });
+  setFakes(ctx2, api2, fb2);
+  const sync2 = vm.runInContext('App.sync', ctx2);
+  const res2 = await sync2.runSync({ sleep: NO_SLEEP });
+  assert.equal(res2.ok, true);
+  const log2 = vm.runInContext('App.diagnostics.getLog()', ctx2);
+  assert.equal(log2.filter((e) => e.action === 'cost-mismatch').length, 1, 'a stale productCosts logs exactly one mismatch');
+  assert.equal(vm.runInContext('storeProductCosts.wp1', ctx2), 80, 'inventory wins the disagreement');
+});

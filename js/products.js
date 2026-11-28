@@ -567,6 +567,26 @@ function canSeeCost(){
   try { if (typeof App !== 'undefined' && App.team && typeof App.team.can === 'function') showCost = App.team.can('cost.view'); } catch (e) {}
   return showCost;
 }
+// 1.1.6 fix round (M9): the productCosts write is allowed by the
+// rules only for owner/admin (isAdmin) — including it in a
+// sales-manager's batch would deny the WHOLE batch and break their
+// product save. Gate it on the cost.edit action AND the owner/admin
+// role; a member who cannot write cost still saves the product
+// itself. Fail-open while the team module is unresolved, like
+// canSeeCost() (pre-sign-in the login screen is the gate, and a
+// save cannot run before the member resolves).
+function canWriteCost(){
+  try {
+    if (typeof App !== 'undefined' && App.team) {
+      if (typeof App.team.can === 'function' && !App.team.can('cost.edit')) return false;
+      if (typeof App.team.getMyPermissions === 'function') {
+        var perms = App.team.getMyPermissions();
+        if (perms) return perms.role === 'owner' || perms.role === 'admin';
+      }
+    }
+  } catch (e) {}
+  return true;
+}
 // Hide/show the cost field's row in the website-product modal (the
 // row itself has no id in index.html, so it is reached from the
 // input — no markup change needed).
@@ -705,6 +725,29 @@ async function saveWebProduct(){
     sensitive['inventory/'+id]={ stock: stock, reserved: reserved };
     writes['products/'+id].inStock=(stock-reserved)>0;
     sensitive['products/'+id].inStock=(stock-reserved)>0;
+  }
+  // 1.1.6 fix round (M9): stamp productCosts in the SAME audited
+  // write, and keep inventory.costPrice in step. The sync merge lets
+  // inventory win on disagreement and logs a cost-mismatch, so
+  // writing productCosts alone would be reverted on the next sync.
+  // productCosts is the read source for the cost column; inventory
+  // is the transactional source for order-time cost stamping, so a
+  // cost edit must reach both. The inventory costPrice rides on the
+  // stock write when there is one; when the stock field is untouched
+  // but an inventory record already exists, it gets a cost-only
+  // merge. A brand-new product with no stock gets no inventory doc
+  // at all — its create rule requires stock + reserved ints, so a
+  // cost-only inventory doc would be denied.
+  if(canWriteCost()){
+    writes['productCosts/'+id]={ costPrice: cost };
+    sensitive['productCosts/'+id]={ costPrice: cost };
+    if(writes['inventory/'+id]){
+      writes['inventory/'+id].costPrice=cost;
+      sensitive['inventory/'+id].costPrice=cost;
+    }else if(storeInventoryMap[id]){
+      writes['inventory/'+id]={ costPrice: cost };
+      sensitive['inventory/'+id]={ costPrice: cost };
+    }
   }
   try{
     const topNewValues={ productId: id, basePrice: basePrice };
