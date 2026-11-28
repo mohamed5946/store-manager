@@ -214,6 +214,65 @@ test('a line without unitCost is flagged approximate with a missing list', () =>
   assert.equal(s.lines[0].unitCost, 0, 'never invent a cost');
 });
 
+// ---- Missing cost: order-level missingCostCount (coordinator steer) ----
+// The storefront stamps unitCost: 0 on lines whose cost is missing AND
+// writes an order-level missingCostCount. A line with unitCost: 0 is
+// approximate ONLY when the order's missingCostCount > 0; a genuinely
+// zero-cost product (unitCost: 0, missingCostCount: 0) is exact.
+test('stamped-missing order: unitCost 0 lines + missingCostCount > 0 -> approximate with the order count', () => {
+  const ctx = loadModules();
+  const p = proj(ctx);
+  const o = order({ clientOrderId: 'ORD-stamped' });
+  o.items = [
+    { productId: 'p1', name: 'لمبة', price: 100, qty: 2, subtotal: 200, unitCost: 0 },
+    { productId: 'p2', name: 'سلك', price: 50, qty: 1, subtotal: 50, unitCost: 0 },
+  ];
+  o.amountDue = 280;
+  o.missingCostCount = 2;
+  const s = p.storeOrderToSale(o);
+  assert.equal(s.missingCost, true, 'stamped-missing lines are approximate, not exact cost 0');
+  assert.equal(s.missingCostCount, 2, 'the order-level count rules');
+  assert.equal(s.missingCostLines.length, 2);
+  assert.equal(s.lines[0].unitCost, 0, 'never invent a cost');
+});
+
+test('zero-cost order: unitCost 0 lines + missingCostCount 0 -> exact, not approximate', () => {
+  const ctx = loadModules();
+  const p = proj(ctx);
+  const o = order({ clientOrderId: 'ORD-zerocost' });
+  o.items = [
+    { productId: 'p1', name: 'هدية', price: 0, qty: 2, subtotal: 0, unitCost: 0 },
+    { productId: 'p2', name: 'سلك', price: 50, qty: 1, subtotal: 50, unitCost: 20 },
+  ];
+  o.amountDue = 50;
+  o.missingCostCount = 0;
+  const s = p.storeOrderToSale(o);
+  assert.equal(s.missingCost, false, 'a genuinely zero-cost product is exact');
+  assert.equal(s.missingCostCount, 0);
+  assert.equal(s.missingCostLines.length, 0);
+});
+
+test('feed aggregates the order-level missing counts', () => {
+  const ctx = loadModules();
+  const p = proj(ctx);
+  p.resetProjectionState();
+  vm.runInContext('sales = []; customers = []; products = [];', ctx);
+  vm.runInContext('storeProducts = []; storeInventoryMap = {};', ctx);
+  const stamped = order({ clientOrderId: 'ORD-stamped' });
+  stamped.items = [{ productId: 'p1', name: 'لمبة', price: 100, qty: 2, subtotal: 200, unitCost: 0 }];
+  stamped.amountDue = 230;
+  stamped.missingCostCount = 1;
+  const zero = order({ clientOrderId: 'ORD-zerocost' });
+  zero.items = [{ productId: 'p1', name: 'هدية', price: 0, qty: 1, subtotal: 0, unitCost: 0 }];
+  zero.amountDue = 30;
+  zero.missingCostCount = 0;
+  vm.runInContext('storeOrders = [' + JSON.stringify(stamped) + ',' + JSON.stringify(zero) + '];', ctx);
+  const feed = p.buildUnifiedFeed();
+  assert.equal(feed.missingCostCount, 1, 'only the stamped-missing order contributes');
+  assert.equal(feed.missingCostLines.length, 1);
+  assert.equal(feed.missingCostLines[0].orderId, 'ORD-stamped');
+});
+
 // ---- Phone normalisation ----
 test('normalizePhone / storeCustKey: Egyptian forms merge to one key', () => {
   const ctx = loadModules();

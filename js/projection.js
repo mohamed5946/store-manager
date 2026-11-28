@@ -192,9 +192,23 @@ function storeOrderToSale(orderDoc) {
   var deliveryFee = (o.deliveryFee != null) ? o.deliveryFee : 0;
   var amountDue = (o.amountDue != null) ? o.amountDue
     : (o.total != null ? o.total : lineSum + deliveryFee);
-  var missingLines = lines.filter(function (l) { return !(l.unitCost > 0); })
-    .map(function (l) { return { productId: l.productId, name: l.name, qty: l.qty }; });
-  var missingCount = missingLines.reduce(function (a, l) { return a + (l.qty || 0); }, 0);
+  // Missing cost (coordinator steer 2026-11-28): the storefront stamps
+  // unitCost: 0 on lines whose cost is missing AND writes an
+  // order-level missingCostCount. A line with unitCost: 0 is approximate
+  // ONLY when the order's missingCostCount > 0 — a genuinely zero-cost
+  // product (unitCost: 0, missingCostCount: 0) is exact, not approximate.
+  // Legacy orders carry neither: a line with no unitCost stamp at all
+  // (null/undefined) is missing, and the count falls back to units.
+  // When the order carries its own count it is authoritative (it counts
+  // lines) — the flag and the list follow it, not the per-line zeros.
+  var orderMissing = (typeof o.missingCostCount === 'number') ? o.missingCostCount : null;
+  var missingLines = lines.filter(function (l, i) {
+    var raw = (o.items || [])[i] || {};
+    if (orderMissing != null) return (raw.unitCost == null || raw.unitCost === 0) && orderMissing > 0;
+    return !(raw.unitCost > 0);
+  }).map(function (l) { return { productId: l.productId, name: l.name, qty: l.qty }; });
+  var missingCount = (orderMissing != null) ? orderMissing
+    : missingLines.reduce(function (a, l) { return a + (l.qty || 0); }, 0);
   var d = orderDateValue(o.createdAt);
   var payStatus = o.paymentStatus === 'cod_paid' ? 'paid'
     : (o.status === 'delivered' ? 'unpaid' : 'pending');
@@ -226,7 +240,7 @@ function storeOrderToSale(orderDoc) {
     excluded: cls.excluded,
     excludeReason: cls.reason,
     codDebt: cls.codDebt,
-    missingCost: missingLines.length > 0,
+    missingCost: missingCount > 0,
     missingCostCount: missingCount,
     missingCostLines: missingLines,
     source: 'store',
