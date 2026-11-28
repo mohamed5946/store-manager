@@ -876,7 +876,7 @@ test('gridCap: rows x columns, rows x 4 when auto-fill, null when show-all', () 
   assert.equal(StoreFB.gridCap(null), null);
 });
 
-test('computeStoreProfit: delivered/paid count, cancelled does not, missing cost is excluded and flagged', () => {
+test('computeStoreProfit: realised = delivered AND cod_paid, revenue = amountDue', () => {
   const products = [
     { id: 'p1', name: 'منتج 1', costPrice: 40 },
     { id: 'p2', name: 'منتج 2' } // no cost anywhere
@@ -887,20 +887,29 @@ test('computeStoreProfit: delivered/paid count, cancelled does not, missing cost
     { id: 'o2', status: 'cancelled', paymentStatus: 'cod_pending', total: 500, createdAt: '2026-11-20T11:00:00',
       items: [{ productId: 'p1', qty: 5, price: 100, subtotal: 500 }] },
     { id: 'o3', status: 'in_transit', paymentStatus: 'cod_paid', total: 150, createdAt: '2026-11-21T10:00:00',
-      items: [{ productId: 'p1', qty: 1, price: 150, subtotal: 150, unitCost: 60 }] }
+      items: [{ productId: 'p1', qty: 1, price: 150, subtotal: 150, unitCost: 60 }] },
+    { id: 'o4', status: 'delivered', paymentStatus: 'cod_pending', total: 130, createdAt: '2026-11-20T12:00:00',
+      items: [{ productId: 'p1', qty: 1, price: 130, subtotal: 130, unitCost: 60 }] },
+    { id: 'o5', status: 'new', paymentStatus: 'cod_paid', total: 90, createdAt: '2026-11-20T13:00:00',
+      items: [{ productId: 'p1', qty: 1, price: 90, subtotal: 90, unitCost: 60 }] },
+    { id: 'o6', status: 'delivered', paymentStatus: 'cod_paid', total: 230, amountDue: 260, createdAt: '2026-11-20T14:00:00',
+      items: [{ productId: 'p1', qty: 1, price: 230, subtotal: 230, unitCost: 60 }] }
   ];
   const r = StoreFB.computeStoreProfit(orders, products, {});
-  assert.equal(r.revenue, 450); // o1 + o3; the cancelled o2 is not revenue
-  assert.equal(r.cogs, 140); // p1: 2×40 + 1×60; the p2 item has no cost and is excluded
-  assert.equal(r.gross, 310);
+  // Only o1 + o6 are realised (delivered AND paid); o3/o5 are paid
+  // but not delivered, o4 is delivered but unpaid (a COD debt).
+  assert.equal(r.revenue, 560); // o1 300 (no amountDue → total) + o6 260 (amountDue, fee included)
+  assert.equal(r.cogs, 140); // o1 p1: 2×40 + o6 p1: 1×60; the p2 item has no cost and is excluded
+  assert.equal(r.gross, 420);
   assert.equal(r.missingCount, 1);
   assert.equal(r.missing[0].productId, 'p2');
   assert.equal(r.byProduct.p1.cost, 140);
   assert.equal(r.byProduct.p2.missingCost, true);
-  // Date range filters by createdAt.
+  // Date range filters by createdAt — 2026-11-21 holds only o3,
+  // which is not realised, so the range is empty.
   const ranged = StoreFB.computeStoreProfit(orders, products, { from: '2026-11-21', to: '2026-11-21' });
-  assert.equal(ranged.revenue, 150);
-  assert.equal(ranged.cogs, 60);
+  assert.equal(ranged.revenue, 0);
+  assert.equal(ranged.cogs, 0);
 });
 
 test('setPersistenceMode: remember-me picks LOCAL, otherwise SESSION', async () => {

@@ -448,8 +448,9 @@ function showQuarantine(){
 // The box has no order/customer count of its own, so those checks
 // compare unified vs console (direct counts over the cached docs);
 // the realised checks compare all three. The box's realised rule is
-// mirrored here (delivered OR cod_paid — computeStoreProfit's filter)
-// and the mirror is self-checked against the box's own revenue: if
+// mirrored here (delivered AND cod_paid on amountDue —
+// computeStoreProfit's filter, Task 5b) and the mirror is
+// self-checked against the box's own revenue: if
 // the box's rule ever changes, mirrorOk goes false and the gate
 // reports 'mirror-drift' instead of comparing the wrong thing.
 // boxFn defaults to the factory's computeStoreProfit; products is
@@ -466,13 +467,13 @@ function compareStoreGate(boxFn, products){
   // COD order is a debt, not collected cash).
   function isRealised(o){ return o.status === 'delivered' && o.paymentStatus === 'cod_paid'; }
   // The box's realised rule, mirrored from computeStoreProfit.
-  function isBoxRealised(o){ return o.status === 'delivered' || o.paymentStatus === 'cod_paid'; }
+  function isBoxRealised(o){ return o.status === 'delivered' && o.paymentStatus === 'cod_paid'; }
   function amt(o){ return (o.amountDue != null) ? o.amountDue : (o.total || 0); }
   var booked = orders.filter(function (o) { return !isExcluded(o); });
   var consoleRealised = orders.filter(isRealised);
   var boxRealised = orders.filter(isBoxRealised);
   var boxRes = box(orders, products || []);
-  var mirrorRevenue = boxRealised.reduce(function (a, o) { return a + (o.total || 0); }, 0);
+  var mirrorRevenue = boxRealised.reduce(function (a, o) { return a + amt(o); }, 0);
   var mirrorOk = Math.abs(mirrorRevenue - (boxRes.revenue || 0)) <= 0.01;
   var norm = (App.projection && App.projection.normalizePhone) ? App.projection.normalizePhone : function (p) { return String(p || ''); };
   var consolePhones = {};

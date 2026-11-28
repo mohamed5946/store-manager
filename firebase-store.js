@@ -211,10 +211,12 @@
     (products || []).forEach(function (p) { if (p && p.id) prodById[p.id] = p; });
     (orders || []).forEach(function (ord) {
       if (!ord) return;
-      // Revenue counts only realised sales: delivered, or paid
-      // (cod_paid) even if not yet marked delivered. Cancelled /
-      // expired / still-open orders are not revenue.
-      var realised = ord.status === 'delivered' || ord.paymentStatus === 'cod_paid';
+      // Revenue counts only realised sales: delivered AND paid
+      // (cod_paid). A delivered-but-unpaid COD order is a debt, not
+      // collected cash; a paid-but-undelivered order is not realised
+      // either. Cancelled / expired / still-open orders are not
+      // revenue. Revenue is amountDue (products + delivery fee).
+      var realised = ord.status === 'delivered' && ord.paymentStatus === 'cod_paid';
       if (!realised) return;
       var d = null;
       if (ord.createdAt) {
@@ -225,7 +227,7 @@
       }
       if (from && d && d < new Date(from + 'T00:00:00')) return;
       if (to && d && d > new Date(to + 'T23:59:59')) return;
-      revenue += (ord.total || 0);
+      revenue += (ord.amountDue != null ? ord.amountDue : (ord.total || 0));
       (ord.items || []).forEach(function (it) {
         var qty = it.qty || 0;
         var pid = it.productId || '';

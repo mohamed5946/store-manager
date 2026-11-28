@@ -265,7 +265,7 @@ function setGateFixtures(ctx, orders) {
   vm.runInContext('storeOrders = ' + JSON.stringify(orders) + '; sales = []; customers = [];', ctx);
 }
 
-test('box gate: canonical fixtures FAIL on realised count + revenue, booked + customers match', () => {
+test('box gate: canonical fixtures PASS — box aligned to delivered AND cod_paid on amountDue', () => {
   const ctx = loadModules();
   const d = vm.runInContext('App.diagnostics', ctx);
   const orders = [
@@ -283,18 +283,18 @@ test('box gate: canonical fixtures FAIL on realised count + revenue, booked + cu
   ];
   setGateFixtures(ctx, orders);
   const gate = d.compareStoreGate(StoreFB.computeStoreProfit, []);
-  assert.equal(gate.mirrorOk, true, 'the OR-mirror reproduces the box revenue exactly');
-  assert.equal(gate.pass, false, 'the gate must FAIL on canonical fixtures');
+  assert.equal(gate.mirrorOk, true, 'the AND/amountDue mirror reproduces the box revenue exactly');
+  assert.equal(gate.pass, true, 'the gate must PASS on canonical fixtures once the box is aligned: ' + JSON.stringify(gate.checks));
   const byMetric = {};
   gate.checks.forEach((c) => { byMetric[c.metric] = c; });
   assert.equal(byMetric['realised-count'].unified, 2, 'unified realised = delivered AND cod_paid');
-  assert.equal(byMetric['realised-count'].box, 4, 'box realised = delivered OR cod_paid');
+  assert.equal(byMetric['realised-count'].box, 2, 'box realised = delivered AND cod_paid');
   assert.equal(byMetric['realised-count'].console, 2);
-  assert.equal(byMetric['realised-count'].pass, false);
+  assert.equal(byMetric['realised-count'].pass, true);
   assert.equal(byMetric['realised-revenue'].unified, 490, 'unified revenue = Σ amountDue');
-  assert.equal(byMetric['realised-revenue'].box, 680, 'box revenue = Σ total over the OR set');
+  assert.equal(byMetric['realised-revenue'].box, 490, 'box revenue = Σ amountDue over the AND set');
   assert.equal(byMetric['realised-revenue'].console, 490);
-  assert.equal(byMetric['realised-revenue'].pass, false);
+  assert.equal(byMetric['realised-revenue'].pass, true);
   assert.equal(byMetric['booked-count'].unified, 9);
   assert.equal(byMetric['booked-count'].console, 9);
   assert.equal(byMetric['booked-count'].pass, true);
