@@ -2074,15 +2074,6 @@
       return _subscribe(db().collection('shippingCompanies').orderBy('name'), cb);
     }
 
-    function subscribeInventory(cb) {
-      return _subscribe(db().collection('inventory').limit(500), function (list, err) {
-        if (err) { cb(null, err); return; }
-        var map = {};
-        (list || []).forEach(function (inv) { map[inv.id] = { stock: inv.stock || 0, reserved: inv.reserved || 0, costPrice: inv.costPrice || 0 }; });
-        cb(map, null);
-      });
-    }
-
     // Live pointer: which template id the storefront renders right now.
     function subscribeActiveTemplate(cb) {
       requireAdmin();
@@ -3824,10 +3815,6 @@
     }
 
     // ---- Website-control subscriptions (contract §8) ----
-    function subscribeProducts(cb) {
-      return _subscribe(db().collection('products').orderBy('name'), cb);
-    }
-
     function subscribeCategories(cb) {
       return _subscribe(db().collection('categories').orderBy('name'), cb);
     }
@@ -3917,9 +3904,7 @@
       setUsageCounters: setUsageCounters,
       subscribeAttempts: subscribeAttempts,
       subscribeShippingCompanies: subscribeShippingCompanies,
-      subscribeInventory: subscribeInventory,
       subscribeActiveTemplate: subscribeActiveTemplate,
-      subscribeProducts: subscribeProducts,
       subscribeCategories: subscribeCategories,
       subscribeWebsiteSettings: subscribeWebsiteSettings,
       createManualOrder: createManualOrder,

@@ -716,6 +716,20 @@ test('subscribeActiveTemplate: returns the pointer template id', async () => {
   assert.equal(id, 'dark');
 });
 
+// 1.1.6 fix round, N7: the dead live-listener exports are gone —
+// subscribeProducts / subscribeInventory had zero callers, and a
+// future caller would silently re-open the quota hole 1.1.6 closed
+// (orders/products/inventory are cache-only). The generic _subscribe
+// stays: templates, feedback, admins, analytics, drafts and
+// shipping still listen live by design.
+test('dead listeners removed: subscribeProducts / subscribeInventory are not exported', async () => {
+  const { fb } = await signedInFb();
+  assert.equal(fb.subscribeProducts, undefined, 'subscribeProducts must not exist');
+  assert.equal(fb.subscribeInventory, undefined, 'subscribeInventory must not exist');
+  assert.equal(typeof fb.subscribeCategories, 'function', 'the live categories listener stays');
+  assert.equal(typeof fb.subscribeAdmins, 'function', 'the live admins listener stays');
+});
+
 test('fetchOrdersPage: returns the seeded orders with ids', async () => {
   const { fake, fb } = await signedInFb();
   fake._store['orders/o1'] = { status: 'new', total: 50, createdAt: 1 };
