@@ -184,6 +184,7 @@ function seedCalcPrWorld(ctx) {
   const els = {
     prFrom: { value: '' }, prTo: { value: '' },
     prCards: { innerHTML: '' },
+    prCoverage: { textContent: '' },
     prByProd: { innerHTML: '' },
     expSum: { innerHTML: '' },
     donutSvg: { innerHTML: '' },
@@ -398,4 +399,48 @@ test('rDash: cost.view → a negative net profit shows value, sign and colour', 
   assert.ok(stats.includes('data-count="220"'), 'net loss 220 shows, got: ' + stats);
   assert.ok(stats.includes('data-prefix="-"'), 'minus sign shows');
   assert.ok(stats.includes('class="sc cr"'), 'negative-net colour shows');
+});
+
+// ---- 1.1.6 fix round, N3: reports show the coverage line —
+// "showing X of Y orders in range", with a partial warning when the
+// sync is capped or the range starts before the 90-day cache window
+// (the reconciliation view already has its line; calcPr had none).
+test('calcPr: coverage line shows X of Y sales in range', () => {
+  const ctx = loadModules();
+  const els = seedCalcPrWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext('App.sales.calculateProfit()', ctx);
+  assert.ok(els.prCoverage.textContent.includes('عرض 1 من 1'), 'one sale, no filter: 1 of 1, got: ' + els.prCoverage.textContent);
+  assert.ok(!els.prCoverage.textContent.includes('جزئية'), 'no warning on a complete sync');
+});
+
+test('calcPr: coverage line counts the date filter — 0 of 1 in a later period', () => {
+  const ctx = loadModules();
+  const els = seedCalcPrWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  els.prFrom.value = Y4C + '-02-01';
+  els.prTo.value = Y4C + '-02-28';
+  vm.runInContext('App.sales.calculateProfit()', ctx);
+  assert.ok(els.prCoverage.textContent.includes('عرض 0 من 1'), 'the January sale is outside February, got: ' + els.prCoverage.textContent);
+  assert.ok(els.prCoverage.textContent.includes('الفترة'), 'the line says the range is filtered');
+});
+
+test('calcPr: coverage line warns on a partial sync', () => {
+  const ctx = loadModules();
+  const els = seedCalcPrWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext(`storeCache = { schemaVersion: 1, lastSyncAt: null, collections: { orders: [], products: [], inventory: [], productCosts: {}, admins: [], settings: {} }, outbox: [], sync: { partial: true, cursors: {} } };`, ctx);
+  vm.runInContext('App.sales.calculateProfit()', ctx);
+  assert.ok(els.prCoverage.textContent.includes('مزامنة جزئية'), 'a capped sync warns the numbers may be incomplete, got: ' + els.prCoverage.textContent);
+});
+
+test('calcPr: coverage line warns when the range starts before the 90-day cache window', () => {
+  const ctx = loadModules();
+  const els = seedCalcPrWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  const old = new Date(Date.now() - 100 * 24 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  els.prFrom.value = old.getFullYear() + '-' + p(old.getMonth() + 1) + '-' + p(old.getDate());
+  vm.runInContext('App.sales.calculateProfit()', ctx);
+  assert.ok(els.prCoverage.textContent.includes('مش في النسخة المحفوظة'), 'a range older than the cache window warns, got: ' + els.prCoverage.textContent);
 });

@@ -550,6 +550,22 @@ function calcPr(){
   let fS=[...feed.sales],fP=[...purchases],fE=[...expenses];
   if(fr){fS=fS.filter(s=>s.date>=fr);fP=fP.filter(p=>p.date>=fr);fE=fE.filter(e=>e.date>=fr);}
   if(to){fS=fS.filter(s=>s.date<=to+'T23:59:59');fP=fP.filter(p=>p.date<=to+'T23:59:59');fE=fE.filter(e=>e.date<=to+'T23:59:59');}
+  // Coverage line (N3, design Cache and manual sync): "showing X of
+  // Y orders in range" — X is the sales in the selected period, Y
+  // the whole unified feed. A partial sync, or a range starting
+  // before the 90-day cache window (HISTORY_DAYS in js/sync.js),
+  // warns that the numbers may be incomplete.
+  var _cov=$('prCoverage');
+  if(_cov){
+    var _txt='عرض '+fS.length+' من '+feed.sales.length+' عملية بيع'+((fr||to)?' في الفترة المحددة':'');
+    var _warns=[];
+    try{ if(typeof App!=='undefined'&&App.sync&&typeof App.sync.getSyncStatus==='function'&&App.sync.getSyncStatus().partial) _warns.push('مزامنة جزئية — ممكن تكون بعض الطلبات ناقصة'); }catch(e){}
+    var _win=new Date(Date.now()-90*24*3600*1000);
+    var _winStr=_win.getFullYear()+'-'+String(_win.getMonth()+1).padStart(2,'0')+'-'+String(_win.getDate()).padStart(2,'0');
+    if(fr&&fr<_winStr) _warns.push('الفترة قبل '+_winStr+' مش في النسخة المحفوظة (آخر 90 يوم بس)');
+    if(_warns.length) _txt+=' — '+_warns.join('؛ ');
+    _cov.textContent=_txt;
+  }
   const rev=fS.reduce((a,s)=>a+(s.total||0),0);
   // تكلفة البضاعة المباعة فعلاً = كمية مباعة × سعر تكلفة المنتج.
   // Projected lines use only their stamped unitCost: a missing stamp
