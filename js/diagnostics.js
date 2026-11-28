@@ -253,6 +253,50 @@ function patchLoggers(){
     if(orig[fn]) window[fn]=function(...a){logActivity(map[fn],'');return orig[fn].apply(this,a);};
   });
 }
+// ════════════════════════════════════════
+// QUARANTINE (1.1.6 Task 2) — projection-error ledger
+// A failed or skipped order is never silent: the ledger holds one row
+// per failure (order id, reason code, offending field, timestamp, raw
+// values). The dashboard shows a visible error-count badge; this
+// page lists the failed orders. The ledger is in-memory and rebuilds
+// itself from the live orders on every launch (a re-projection
+// re-quarantines the same order), so a restart never hides a failure.
+// ════════════════════════════════════════
+function quarantineBadgeHtml(){
+  var n=(typeof getQuarantine==='function')?getQuarantine().length:0;
+  if(!n) return '';
+  return '<button id="quarantineBadge" class="btn btn-g btn-sm" onclick="showQuarantine()" title="طلبات فاشلة في الإسقاط — اضغط للعرض">أخطاء الإسقاط: '+n+'</button>';
+}
+function renderQuarantineBadge(){
+  var host=document.querySelector('#pg-dashboard .pg-hd');
+  if(!host) return;
+  var old=document.getElementById('quarantineBadge');
+  if(old&&old.remove) old.remove();
+  if((typeof getQuarantine!=='function')||!getQuarantine().length) return;
+  var btn=document.createElement('button');
+  btn.id='quarantineBadge';
+  btn.className='btn btn-g btn-sm';
+  btn.textContent='أخطاء الإسقاط: '+getQuarantine().length;
+  btn.setAttribute('title','طلبات فاشلة في الإسقاط — اضغط للعرض');
+  btn.setAttribute('onclick','showQuarantine()');
+  if(btn.addEventListener) btn.addEventListener('click',showQuarantine);
+  host.appendChild(btn);
+}
+function showQuarantine(){
+  var rows=(typeof getQuarantine==='function')?getQuarantine():[];
+  if(!rows.length){ toast('مفيش طلبات فاشلة في الإسقاط'); return; }
+  var body=rows.map(function(q){
+    return '<tr><td><span class="ci">'+escHtml(q.orderId||'(بدون رقم)')+'</span></td>'
+      +'<td style="font-weight:700">'+escHtml(q.reasonCode||'-')+'</td>'
+      +'<td>'+escHtml(q.offendingField||'—')+'</td>'
+      +'<td style="font-size:12px;color:var(--t3)">'+escHtml(q.timestamp||'')+'</td>'
+      +'<td style="font-size:12px;color:var(--t2)">'+escHtml(JSON.stringify(q.rawValues||{}))+'</td></tr>';
+  }).join('');
+  showInfoModal('طلبات فاشلة في الإسقاط (حجر صحي)',
+    '<div style="font-size:13px;color:var(--t2);margin-bottom:10px">دي الطلبات اللي الإسقاط مقدرش يحوّلها لمبيعات — متسجلة هنا بدل ما تضيع في صمت. صحّح الطلب في المتجر واضغط مزامنة عشان تتحوّل.</div>'
+    +'<table><thead><tr><th>الطلب</th><th>سبب الفشل</th><th>الحقل</th><th>الوقت</th><th>القيم</th></tr></thead><tbody>'+body+'</tbody></table>');
+}
+
 // ---- App namespace (1.1.6 Step 0): named interface for other modules ----
 App.diagnostics = {
   showInfoModal,
@@ -273,4 +317,7 @@ App.diagnostics = {
   exportActivityLogCsv: exportActLogCSV,
   clearActivityLog,
   patchLoggers,
+  quarantineBadgeHtml,
+  renderQuarantineBadge,
+  showQuarantine,
 };

@@ -11,6 +11,11 @@ function rDash(){
   // sales + projected website orders), never the local arrays alone.
   const feed=(typeof buildUnifiedFeed==='function')?buildUnifiedFeed():{sales:sales,customers:customers,products:products};
   const uSales=feed.sales;
+  // 1.1.6 Task 2: surface projection failures — the quarantine badge
+  // appears in the dashboard header whenever an order failed to
+  // project. AFTER the feed build: the projection is what fills the
+  // ledger, so a badge call before it would always see it empty.
+  try{ if(typeof renderQuarantineBadge==='function') renderQuarantineBadge(); }catch(e){}
   // current period
   const ts=uSales.filter(s=>s.date?.startsWith(td())).reduce((a,s)=>a+(s.total||0),0);
   const rev=uSales.reduce((a,s)=>a+(s.total||0),0);
@@ -595,6 +600,15 @@ function calcPr(){
   if(feed.missingCostCount>0){
     $('prCards').innerHTML+=`<div class="pr-c"><div class="pr-l">${icOrDot('alert')} أصناف بدون سعر تكلفة (تقريبي)</div><div style="font-size:13px;color:var(--t2);margin-top:4px">${feed.missingCostCount} صنف في طلبات المتجر بدون سعر تكلفة — مستبعدة من التكلفة. <button class="btn btn-g btn-sm" onclick="showMissingCostList()">عرض القايمة</button></div></div>`;
   }
+  // 1.1.6 Task 2: per-KPI source split — how much of the revenue is
+  // manual vs store-projected. Click a part to drill down to the
+  // records behind it (source IDs included).
+  try{
+    if(typeof kpiSourceSplit==='function'){
+      var rs=kpiSourceSplit('revenue');
+      $('prCards').innerHTML+=`<div class="pr-c"><div class="pr-l">${icOrDot('layers')} الإيراد حسب المصدر</div><div style="font-size:13px;color:var(--t2);margin-top:4px;display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-g btn-sm" onclick="showSourceSplit('revenue')">محلي: ${curr(rs.local.amount)} (${rs.local.count})</button><button class="btn btn-g btn-sm" onclick="showSourceSplit('revenue')">متجر: ${curr(rs.projected.amount)} (${rs.projected.count})</button></div></div>`;
+    }
+  }catch(e){}
   renderSalesByPeriod();
   const bpSorted=Object.entries(bp).sort((a,b)=>(b[1].rev-b[1].cost)-(a[1].rev-a[1].cost));
   $('prByProd').innerHTML=bpSorted.map(([pid,d],i)=>{const prod=products.find(p=>p.id===pid),pr=d.rev-d.cost;return`<tr><td style="font-weight:700">${prod?.name||pid}</td><td style="text-align:center">${d.qty}</td><td class="mn-t mg">${curr(d.rev)}</td><td class="mn-t mr">${d.missingCost?'—':curr(d.cost)}</td><td class="mn-t ${d.missingCost?'':(pr>=0?'mo2':'mr')}" style="font-weight:700" title="${d.missingCost?'سعر التكلفة ناقص لصنف أو أكثر — الربح غير محسوب':''}">${d.missingCost?'—':curr(pr)}</td></tr>`;}).join('')||'<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--t3)">لا توجد بيانات</td></tr>';
@@ -688,6 +702,188 @@ function calcDebt(){
       <td>${viewBtn}</td>
     </tr>`;
   }).join(''):`<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--t3)">${icOrDot('check')} لا توجد ديون مستحقة</td></tr>`;
+  // 1.1.6 Task 2: COD debt management button (delivered-but-unpaid
+  // store orders have their own lifecycle: created -> paid /
+  // partially-paid / written-off, or voided on cancellation).
+  try{
+    const debts=(typeof syncCodDebts==='function')?syncCodDebts():[];
+    const open=debts.filter(d=>d.state==='created'||d.state==='partially-paid');
+    const host=$('debtList')&&$('debtList').closest&&$('debtList').closest('.cd');
+    if(host){
+      var old=document.getElementById('codDebtBtnRow');
+      if(old&&old.remove) old.remove();
+      if(debts.length){
+        var row=document.createElement('div');
+        row.id='codDebtBtnRow';
+        row.style.cssText='display:flex;justify-content:flex-end;margin-top:10px';
+        var btn=document.createElement('button');
+        btn.className='btn btn-p btn-sm';
+        btn.textContent='إدارة ديون COD ('+open.length+' مفتوحة)';
+        btn.setAttribute('onclick','showCodDebts()');
+        if(btn.addEventListener) btn.addEventListener('click',showCodDebts);
+        row.appendChild(btn);
+        host.appendChild(row);
+      }
+    }
+  }catch(e){}
+}
+
+// ════════════════════════════════════════
+// COD DEBT LIFECYCLE (1.1.6 Task 2)
+// A delivered-but-unpaid COD order is a debt row: created -> paid |
+// partially-paid | written-off (owner action with a reason, logged).
+// Cancellation after delivery voids the debt with a reversing entry
+// linked to the original order — never a silent delete. Rows persist
+// in localStorage; the order document stays the source of truth for
+// the amount and the payment status, so a sync re-derives the state.
+// ════════════════════════════════════════
+var COD_DEBT_KEY='sb_coddebts_v1';
+function loadCodDebts(){ try{ return JSON.parse(localStorage.getItem(COD_DEBT_KEY)||'[]'); }catch(e){ return []; } }
+function saveCodDebts(list){ try{ localStorage.setItem(COD_DEBT_KEY,JSON.stringify(list||[])); }catch(e){} }
+
+// Pure reconciliation: stored rows + the current feed -> fresh rows.
+// Creates a row for every delivered-unpaid COD sale; a row whose
+// order is now cod_paid becomes paid; a row whose order was cancelled
+// after delivery becomes voided with a reversing entry. Rows whose
+// order left the feed (aged out of the window) are kept as-is.
+function buildCodDebts(feed, stored){
+  var byId={};
+  (stored||[]).forEach(function(d){
+    if(!d||!d.orderId) return;
+    byId[d.orderId]=Object.assign({},d,{history:(d.history||[]).slice()});
+  });
+  var f=feed||{projected:[],excluded:[]};
+  var feedById={};
+  (f.projected||[]).forEach(function(s){ feedById[s.orderId]=s; });
+  (f.projected||[]).forEach(function(s){
+    if(!s.codDebt) return;
+    if(!byId[s.orderId]){
+      byId[s.orderId]={
+        orderId:s.orderId, sourceOrderId:s.sourceOrderId||'', customerName:s.customerName||'',
+        phone:s.phone||'', amountDue:s.amountDue||0, paid:0, state:'created',
+        history:[{type:'created', at:new Date().toISOString(), amount:s.amountDue||0}],
+      };
+    }else{
+      byId[s.orderId].amountDue=s.amountDue||byId[s.orderId].amountDue;
+      byId[s.orderId].customerName=s.customerName||byId[s.orderId].customerName;
+    }
+  });
+  Object.keys(byId).forEach(function(id){
+    var d=byId[id];
+    var s=feedById[id];
+    var excluded=(f.excluded||[]).find(function(e){ return e.orderId===id; });
+    if(d.state==='written-off'||d.state==='voided') return;
+    if(s&&s.paymentStatus==='cod_paid'&&d.state!=='paid'){
+      d.paid=d.amountDue;
+      d.state='paid';
+      d.history.push({type:'paid', at:new Date().toISOString(), amount:d.amountDue});
+      try{ if(typeof logActivity==='function') logActivity('cod-paid',id+' '+d.amountDue); }catch(e){}
+    }else if(excluded&&(excluded.reason==='cancelled'||excluded.reason==='expired')&&d.state!=='voided'){
+      var remaining=d.amountDue-(d.paid||0);
+      d.state='voided';
+      d.history.push({type:'void', at:new Date().toISOString(), amount:-remaining, note:'cancelled after delivery'});
+      try{ if(typeof logActivity==='function') logActivity('cod-void',id+' -'+remaining); }catch(e){}
+    }
+  });
+  return Object.keys(byId).map(function(k){ return byId[k]; });
+}
+
+function recordCodPayment(debts, orderId, amount){
+  var list=debts||[];
+  var d=list.find(function(x){ return x.orderId===orderId; });
+  if(!d) return { error:'not-found' };
+  if(d.state==='paid'||d.state==='written-off'||d.state==='voided') return { error:'closed' };
+  var amt=parseFloat(amount)||0;
+  if(amt<=0) return { error:'amount' };
+  var remaining=d.amountDue-(d.paid||0);
+  if(amt>remaining) amt=remaining;
+  d.paid=(d.paid||0)+amt;
+  d.state=(d.paid>=d.amountDue)?'paid':'partially-paid';
+  d.history.push({type:(d.state==='paid'?'paid':'partial'), at:new Date().toISOString(), amount:amt});
+  try{ if(typeof logActivity==='function') logActivity('cod-payment',orderId+' +'+amt); }catch(e){}
+  return { debts:list, debt:d };
+}
+
+function writeOffCodDebt(debts, orderId, reason){
+  var list=debts||[];
+  var d=list.find(function(x){ return x.orderId===orderId; });
+  if(!d) return { error:'not-found' };
+  if(d.state==='paid'||d.state==='voided') return { error:'closed' };
+  if(!reason||!String(reason).trim()) return { error:'reason' };
+  d.state='written-off';
+  d.writeOffReason=String(reason).trim();
+  d.history.push({type:'written-off', at:new Date().toISOString(), amount:0, note:d.writeOffReason});
+  try{ if(typeof logActivity==='function') logActivity('cod-writeoff',orderId+' '+d.writeOffReason); }catch(e){}
+  return { debts:list, debt:d };
+}
+
+function syncCodDebts(){
+  var feed=(typeof buildUnifiedFeed==='function')?buildUnifiedFeed():{projected:[],excluded:[]};
+  var debts=buildCodDebts(feed,loadCodDebts());
+  saveCodDebts(debts);
+  return debts;
+}
+
+// COD management view: every debt row with its state, paid/remaining,
+// and the two owner actions (record a payment, write off with a reason).
+function showCodDebts(){
+  var debts=syncCodDebts();
+  if(!debts.length){ toast('مفيش ديون COD'); return; }
+  var stateLbl={created:'جديد', 'partially-paid':'مدفوع جزئياً', paid:'مدفوع', 'written-off':'مشطوب', voided:'ملغي (قيد عكسي)'};
+  var rows=debts.map(function(d){
+    var remain=d.amountDue-(d.paid||0);
+    var open=d.state==='created'||d.state==='partially-paid';
+    return '<tr><td><span class="ci">#'+escHtml(String(d.orderId||'').slice(-6))+'</span><br><span style="font-size:11px;color:var(--t3)">'+escHtml(d.customerName||'')+'</span></td>'
+      +'<td class="mn-t mg">'+curr(d.amountDue)+'</td>'
+      +'<td class="mn-t mo2">'+curr(d.paid||0)+'</td>'
+      +'<td class="mn-t mr" style="font-weight:700">'+curr(remain)+'</td>'
+      +'<td>'+(stateLbl[d.state]||d.state)+(d.writeOffReason?'<br><span style="font-size:11px;color:var(--t3)">'+escHtml(d.writeOffReason)+'</span>':'')+'</td>'
+      +'<td>'+(open
+        ?'<div style="display:flex;gap:6px;align-items:center"><input type="number" id="codPay_'+escHtml(d.orderId)+'" placeholder="المبلغ" min="1" style="width:90px;padding:6px 8px"><button class="btn btn-p btn-sm" onclick="recordCodPaymentUI(\''+escHtml(d.orderId)+'\')">دفعة</button></div>'
+          +'<div style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="text" id="codReason_'+escHtml(d.orderId)+'" placeholder="سبب الشطب" style="width:90px;padding:6px 8px"><button class="btn btn-g btn-sm" onclick="writeOffCodDebtUI(\''+escHtml(d.orderId)+'\')">شطب</button></div>'
+        :'<span style="font-size:12px;color:var(--t3)">مغلق</span>')+'</td></tr>';
+  }).join('');
+  showInfoModal('ديون الدفع عند الاستلام (COD)',
+    '<div style="font-size:13px;color:var(--t2);margin-bottom:10px">طلبات اتوصلت ولسه فلوسها متجمعتش. سجّل الدفعات هنا، والشطب لازم يكون بسبب مكتوب وبيتسجل في سجل النشاط.</div>'
+    +'<table><thead><tr><th>الطلب</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>'+rows+'</tbody></table>');
+}
+function recordCodPaymentUI(orderId){
+  var inp=$(('codPay_'+orderId));
+  var amt=inp?parseFloat(inp.value)||0:0;
+  var debts=loadCodDebts();
+  var r=recordCodPayment(debts,orderId,amt);
+  if(r.error==='not-found'){ toast('الدين مش موجود','err'); return; }
+  if(r.error==='closed'){ toast('الدين ده مقفول','err'); return; }
+  if(r.error==='amount'){ toast('اكتب مبلغ صحيح أكبر من صفر','err'); return; }
+  saveCodDebts(r.debts);
+  toast(r.debt.state==='paid'?'تم تحصيل الدين بالكامل':'تم تسجيل الدفعة');
+  showCodDebts();
+}
+function writeOffCodDebtUI(orderId){
+  var inp=$(('codReason_'+orderId));
+  var reason=inp?inp.value:'';
+  var debts=loadCodDebts();
+  var r=writeOffCodDebt(debts,orderId,reason);
+  if(r.error==='not-found'){ toast('الدين مش موجود','err'); return; }
+  if(r.error==='closed'){ toast('الدين ده مقفول','err'); return; }
+  if(r.error==='reason'){ toast('اكتب سبب الشطب الأول','err'); return; }
+  saveCodDebts(r.debts);
+  toast('تم شطب الدين');
+  showCodDebts();
+}
+
+// ---- Per-KPI source splits, drill-down view (Task 2) ----
+function showSourceSplit(metric){
+  if(typeof kpiSourceSplit!=='function'){ toast('تقسيم المصادر غير متاح','err'); return; }
+  var split=kpiSourceSplit(metric);
+  var title={revenue:'الإيراد حسب المصدر', realised:'المحقق حسب المصدر', customers:'العملاء حسب المصدر', orders:'الطلبات حسب المصدر'}[metric]||('تقسيم المصدر: '+metric);
+  function partHtml(label, part){
+    var rows=(part.records||[]).map(function(r){
+      return '<tr><td><span class="ci">'+escHtml(String(r.id||'').slice(-6)||'-')+'</span>'+(r.source==='store'?' <span class="bx bx-b" style="font-size:9px">متجر</span>':'')+'</td><td>'+escHtml(r.customer||'-')+'</td><td class="mn-t mg">'+curr(r.amount||0)+'</td><td style="font-size:12px;color:var(--t3)">'+escHtml(r.date?r.date.slice(0,10):'')+'</td></tr>';
+    }).join('')||'<tr><td colspan="4" style="text-align:center;color:var(--t3)">لا توجد سجلات</td></tr>';
+    return '<div style="font-weight:700;margin:12px 0 6px">'+label+' — '+part.count+' · '+curr(part.amount)+'</div><table><thead><tr><th>المعرّف</th><th>العميل</th><th>المبلغ</th><th>التاريخ</th></tr></thead><tbody>'+rows+'</tbody></table>';
+  }
+  showInfoModal(title, partHtml('محلي (يدوي)',split.local)+partHtml('متجر (مسقط)',split.projected));
 }
 
 // ════════════════════════════════════════
@@ -1253,6 +1449,16 @@ App.sales = {
   calculateProfit: calcPr,
   renderStoreProfit,
   showMissingCostList,
+  buildCodDebts,
+  loadCodDebts,
+  saveCodDebts,
+  recordCodPayment,
+  writeOffCodDebt,
+  syncCodDebts,
+  showCodDebts,
+  recordCodPaymentUI,
+  writeOffCodDebtUI,
+  showSourceSplit,
   openSupplierHistory: openSupHistory,
   calculateDebt: calcDebt,
   initMonthlyYear,

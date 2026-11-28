@@ -72,7 +72,20 @@ test('App.diagnostics exists with its named functions after load', () => {
   const ctx = loadModules();
   const diagnostics = vm.runInContext('App.diagnostics', ctx);
   assert.equal(typeof diagnostics, 'object', 'App.diagnostics must exist');
-  for (const fn of ['getLog', 'saveLog', 'storeIdentity', 'logActivity', 'wrapWithLog', 'patchLoggers', 'renderFullActivityLog', 'filterActivityLog', 'renderActivityLogPage', 'exportActivityLogCsv', 'clearActivityLog', 'toast', 'confirmAction', 'showInfoModal', 'buildNotifications', 'renderNotifications', 'toggleNotification', 'clearNotifications']) {
+  for (const fn of ['getLog', 'saveLog', 'storeIdentity', 'logActivity', 'wrapWithLog', 'patchLoggers', 'renderFullActivityLog', 'filterActivityLog', 'renderActivityLogPage', 'exportActivityLogCsv', 'clearActivityLog', 'toast', 'confirmAction', 'showInfoModal', 'buildNotifications', 'renderNotifications', 'toggleNotification', 'clearNotifications', 'quarantineBadgeHtml', 'renderQuarantineBadge', 'showQuarantine']) {
     assert.equal(typeof diagnostics[fn], 'function', 'App.diagnostics.' + fn + ' must be a function');
   }
+});
+
+// ---- Task 2: quarantine badge + page ----
+test('quarantineBadgeHtml is empty with no failures, shows the count after one', () => {
+  const ctx = loadModules();
+  const d = vm.runInContext('App.diagnostics', ctx);
+  assert.equal(d.quarantineBadgeHtml(), '', 'no failures, no badge');
+  const p = vm.runInContext('App.projection', ctx);
+  p.storeOrderToSale({ status: 'shipped', clientOrderId: 'ORD-weird' });
+  const html = d.quarantineBadgeHtml();
+  assert.ok(html.includes('quarantineBadge'), 'badge carries its id for the update path');
+  assert.ok(html.includes('1'), 'badge shows the failure count');
+  assert.ok(html.includes('showQuarantine()'), 'badge opens the quarantine view');
 });

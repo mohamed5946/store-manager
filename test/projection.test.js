@@ -337,6 +337,93 @@ test('rCusts merges phone-derived store customers with the local list', () => {
   assert.ok(html.includes('متجر'), 'derived rows are marked as store customers');
 });
 
+// ---- Task 2: quarantine ledger + reconciliation + source splits ----
+
+test('an order with an unknown status lands in quarantine with its reason code', () => {
+  const ctx = loadModules();
+  const p = proj(ctx);
+  const s = p.storeOrderToSale(order({ status: 'shipped', clientOrderId: 'ORD-weird' }));
+  assert.equal(s, null);
+  const q = p.getQuarantine();
+  assert.equal(q.length, 1);
+  assert.equal(q[0].orderId, 'ORD-weird');
+  assert.equal(q[0].reasonCode, 'unknown-status');
+  assert.equal(q[0].offendingField, 'status');
+  assert.equal(q[0].rawValues.status, 'shipped');
+  assert.equal(typeof q[0].timestamp, 'string');
+  // A second projection of the same bad order does not duplicate the row.
+  p.storeOrderToSale(order({ status: 'shipped', clientOrderId: 'ORD-weird' }));
+  assert.equal(p.getQuarantine().length, 1);
+});
+
+test('buildReconciliation lists every live order exactly once', () => {
+  const ctx = loadModules();
+  const p = proj(ctx);
+  p.resetProjectionState();
+  vm.runInContext('sales = []; customers = []; products = [];', ctx);
+  vm.runInContext('storeProducts = []; storeInventoryMap = {};', ctx);
+  const o1 = order({ status: 'delivered', paymentStatus: 'cod_paid', clientOrderId: 'ORD-A' });
+  const o2 = order({ status: 'cancelled', clientOrderId: 'ORD-B' });
+  const o3 = order({ status: 'expired', clientOrderId: 'ORD-C' });
+  const o4 = order({ status: 'shipped', clientOrderId: 'ORD-D' });
+  vm.runInContext('storeOrders = [' + [o1, o2, o3, o4].map((o) => JSON.stringify(o)).join(',') + '];', ctx);
+  const rec = p.buildReconciliation();
+  assert.equal(rec.rows.length, 4, 'one row per live order, no more, no less');
+  const byId = {};
+  rec.rows.forEach((r) => { assert.ok(!byId[r.orderId], r.orderId + ' appears twice'); byId[r.orderId] = r; });
+  assert.equal(byId['ORD-A'].state, 'projected');
+  assert.equal(byId['ORD-B'].state, 'excluded');
+  assert.equal(byId['ORD-B'].reason, 'cancelled');
+  assert.equal(byId['ORD-C'].state, 'excluded');
+  assert.equal(byId['ORD-C'].reason, 'expired');
+  assert.equal(byId['ORD-D'].state, 'failed');
+  assert.equal(byId['ORD-D'].reason, 'unknown-status');
+  assert.deepEqual(Object.keys(rec.counts).sort(), ['excluded', 'failed', 'projected']);
+  assert.equal(rec.counts.projected, 1);
+  assert.equal(rec.counts.excluded, 2);
+  assert.equal(rec.counts.failed, 1);
+  assert.equal(rec.total, 4);
+});
+
+test('kpiSourceSplit revenue drills down to records with source IDs', () => {
+  const ctx = loadModules();
+  const p = proj(ctx);
+  p.resetProjectionState();
+  vm.runInContext('sales = [{ id: "s1", customerId: "c1", customerName: "عميل محلي", total: 500, date: "2026-11-20T09:00:00", items: [], payStatus: "paid" }];', ctx);
+  vm.runInContext('customers = [{ id: "c1", name: "عميل محلي", phone: "01000000001" }];', ctx);
+  vm.runInContext('products = []; storeProducts = []; storeInventoryMap = {};', ctx);
+  const o1 = order({ status: 'delivered', paymentStatus: 'cod_paid', clientOrderId: 'ORD-A' });
+  vm.runInContext('storeOrders = [' + JSON.stringify(o1) + '];', ctx);
+  const split = p.kpiSourceSplit('revenue');
+  assert.equal(split.local.count, 1);
+  assert.equal(split.local.amount, 500);
+  assert.equal(split.local.records[0].id, 's1');
+  assert.equal(split.local.records[0].source, 'local');
+  assert.equal(split.projected.count, 1);
+  assert.equal(split.projected.amount, 230);
+  assert.equal(split.projected.records[0].id, 'ORD-A', 'projected records carry the clientOrderId');
+  assert.equal(split.projected.records[0].sourceOrderId, 'fs-001');
+  assert.equal(split.projected.records[0].source, 'store');
+  assert.equal(split.merged.count, 2);
+  assert.equal(split.merged.amount, 730);
+});
+
+test('kpiSourceSplit realised counts local sales + delivered-and-paid only', () => {
+  const ctx = loadModules();
+  const p = proj(ctx);
+  p.resetProjectionState();
+  vm.runInContext('sales = [{ id: "s1", total: 500, date: "2026-11-20T09:00:00", items: [], payStatus: "paid" }];', ctx);
+  vm.runInContext('customers = []; products = []; storeProducts = []; storeInventoryMap = {};', ctx);
+  const paid = order({ status: 'delivered', paymentStatus: 'cod_paid', clientOrderId: 'ORD-A' });
+  const pending = order({ status: 'delivered', paymentStatus: 'cod_pending', clientOrderId: 'ORD-B' });
+  vm.runInContext('storeOrders = [' + JSON.stringify(paid) + ',' + JSON.stringify(pending) + '];', ctx);
+  const split = p.kpiSourceSplit('realised');
+  assert.equal(split.projected.count, 1, 'only the delivered+cod_paid order is realised');
+  assert.equal(split.projected.amount, 230);
+  assert.equal(split.merged.amount, 730, 'local sales are realised by nature');
+  assert.equal(split.merged.count, 2);
+});
+
 test('calcPr reads the unified feed and drops the per-product merge double-count', () => {
   const ctx = loadModules(true);
   vm.runInContext('sales = [{ id: "s1", customerId: "c1", customerName: "عميل محلي", total: 500, date: "2026-11-28T09:00:00", items: [{ productId: "p1", qty: 1, unitPrice: 500, unitCost: 300, subtotal: 500 }], payStatus: "paid" }];', ctx);

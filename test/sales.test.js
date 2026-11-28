@@ -72,7 +72,102 @@ test('App.sales exists with its named functions after load', () => {
   const ctx = loadModules();
   const sales = vm.runInContext('App.sales', ctx);
   assert.equal(typeof sales, 'object', 'App.sales must exist');
-  for (const fn of ['render', 'renderDashboard', 'renderStoreDashboard', 'calculateProfit', 'renderStoreProfit', 'calculateDebt', 'renderMonthly', 'setSalesPeriod', 'renderSalesByPeriod', 'renderPurchases', 'renderSuppliers', 'openSupplierHistory', 'renderReturns', 'renderExpenses', 'openSale', 'editSale', 'saveSale', 'deleteSale', 'printInvoice', 'printPurchInvoice', 'printQuote', 'openQuote', 'convertQuoteToSale', 'exportSalesCSV', 'animateCounters', 'drawCurveChart', 'drawDonut']) {
+  for (const fn of ['render', 'renderDashboard', 'renderStoreDashboard', 'calculateProfit', 'renderStoreProfit', 'calculateDebt', 'renderMonthly', 'setSalesPeriod', 'renderSalesByPeriod', 'renderPurchases', 'renderSuppliers', 'openSupplierHistory', 'renderReturns', 'renderExpenses', 'openSale', 'editSale', 'saveSale', 'deleteSale', 'printInvoice', 'printPurchInvoice', 'printQuote', 'openQuote', 'convertQuoteToSale', 'exportSalesCSV', 'animateCounters', 'drawCurveChart', 'drawDonut', 'showMissingCostList', 'buildCodDebts', 'loadCodDebts', 'saveCodDebts', 'recordCodPayment', 'writeOffCodDebt', 'syncCodDebts', 'showCodDebts', 'showSourceSplit']) {
     assert.equal(typeof sales[fn], 'function', 'App.sales.' + fn + ' must be a function');
   }
+});
+
+// ---- Task 2: COD debt lifecycle ----
+// A delivered-but-unpaid COD sale is a debt row: created -> paid |
+// partially-paid | written-off (owner action, reason, logged);
+// cancellation after delivery voids it with a reversing entry.
+function codFeed() {
+  return {
+    projected: [
+      { orderId: 'ORD-A', sourceOrderId: 'fs-A', customerName: 'أحمد', phone: '201557887719', amountDue: 230, status: 'delivered', paymentStatus: 'cod_pending', codDebt: true },
+    ],
+    excluded: [],
+  };
+}
+
+test('buildCodDebts creates a created row for a delivered-unpaid COD order', () => {
+  const ctx = loadModules();
+  const s = vm.runInContext('App.sales', ctx);
+  const debts = s.buildCodDebts(codFeed(), []);
+  assert.equal(debts.length, 1);
+  assert.equal(debts[0].orderId, 'ORD-A');
+  assert.equal(debts[0].state, 'created');
+  assert.equal(debts[0].paid, 0);
+  assert.equal(debts[0].amountDue, 230);
+  assert.equal(debts[0].history[0].type, 'created');
+  // A second build does not duplicate the row.
+  assert.equal(s.buildCodDebts(codFeed(), debts).length, 1);
+});
+
+test('recordCodPayment moves created -> partially-paid -> paid, clamping overpay', () => {
+  const ctx = loadModules();
+  const s = vm.runInContext('App.sales', ctx);
+  let debts = s.buildCodDebts(codFeed(), []);
+  let r = s.recordCodPayment(debts, 'ORD-A', 100);
+  assert.equal(r.debt.state, 'partially-paid');
+  assert.equal(r.debt.paid, 100);
+  assert.equal(r.debt.history.length, 2);
+  r = s.recordCodPayment(debts, 'ORD-A', 500);
+  assert.equal(r.debt.state, 'paid');
+  assert.equal(r.debt.paid, 230, 'overpay clamps to the remaining amount');
+  r = s.recordCodPayment(debts, 'ORD-A', 10);
+  assert.equal(r.error, 'closed', 'a paid debt takes no more payments');
+  // Zero is not a payment — checked against an OPEN debt (a closed
+  // debt rejects first, whatever the amount).
+  const fresh = s.buildCodDebts(codFeed(), []);
+  r = s.recordCodPayment(fresh, 'ORD-A', 0);
+  assert.equal(r.error, 'amount', 'zero is not a payment');
+  r = s.recordCodPayment(debts, 'ORD-NOPE', 10);
+  assert.equal(r.error, 'not-found');
+});
+
+test('writeOffCodDebt needs a reason and closes the row', () => {
+  const ctx = loadModules();
+  const s = vm.runInContext('App.sales', ctx);
+  let debts = s.buildCodDebts(codFeed(), []);
+  let r = s.writeOffCodDebt(debts, 'ORD-A', '');
+  assert.equal(r.error, 'reason');
+  r = s.writeOffCodDebt(debts, 'ORD-A', 'العميل مش موجود');
+  assert.equal(r.debt.state, 'written-off');
+  assert.equal(r.debt.writeOffReason, 'العميل مش موجود');
+  assert.equal(r.debt.history[r.debt.history.length - 1].type, 'written-off');
+  r = s.recordCodPayment(debts, 'ORD-A', 10);
+  assert.equal(r.error, 'closed', 'a written-off debt takes no payments');
+});
+
+test('buildCodDebts transitions: cod_paid -> paid, cancelled-after-delivery -> voided', () => {
+  const ctx = loadModules();
+  const s = vm.runInContext('App.sales', ctx);
+  const stored = s.buildCodDebts(codFeed(), []);
+  // The order is now paid in full on the storefront.
+  const paidFeed = codFeed();
+  paidFeed.projected[0] = Object.assign({}, paidFeed.projected[0], { paymentStatus: 'cod_paid', codDebt: false });
+  const afterPay = s.buildCodDebts(paidFeed, stored);
+  assert.equal(afterPay[0].state, 'paid');
+  assert.equal(afterPay[0].paid, 230);
+  // A different debt, cancelled after delivery, is voided — never deleted.
+  const stored2 = s.buildCodDebts(codFeed(), []);
+  const cancFeed = { projected: [], excluded: [{ orderId: 'ORD-A', reason: 'cancelled' }] };
+  const afterCancel = s.buildCodDebts(cancFeed, stored2);
+  assert.equal(afterCancel.length, 1, 'the voided row is kept, with its history');
+  assert.equal(afterCancel[0].state, 'voided');
+  const rev = afterCancel[0].history[afterCancel[0].history.length - 1];
+  assert.equal(rev.type, 'void');
+  assert.equal(rev.amount, -230, 'reversing entry, linked to the original order');
+});
+
+test('COD debts persist across load/save', () => {
+  const ctx = loadModules();
+  const s = vm.runInContext('App.sales', ctx);
+  const debts = s.buildCodDebts(codFeed(), []);
+  s.saveCodDebts(debts);
+  const back = s.loadCodDebts();
+  assert.equal(back.length, 1);
+  assert.equal(back[0].orderId, 'ORD-A');
+  assert.equal(back[0].state, 'created');
 });

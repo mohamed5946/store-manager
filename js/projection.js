@@ -316,7 +316,7 @@ function buildUnifiedFeed() {
   (cachedOrders || []).forEach(function (o) {
     var s = storeOrderToSale(o);
     if (!s) return; // failed -> quarantine ledger
-    if (s.excluded) { excluded.push({ orderId: s.orderId, sourceOrderId: s.sourceOrderId, reason: s.excludeReason, status: s.status }); return; }
+    if (s.excluded) { excluded.push({ orderId: s.orderId, sourceOrderId: s.sourceOrderId, reason: s.excludeReason, status: s.status, customer: s.customerName || '', amountDue: s.amountDue || 0 }); return; }
     projected.push(s);
   });
   var feedSales = (localSales || []).concat(projected);
@@ -348,6 +348,63 @@ function buildUnifiedFeed() {
   };
 }
 
+// ---- Reconciliation (Task 2) ----
+// Every live order appears exactly once: projected, explicitly
+// excluded with its reason (cancelled/expired), or failed (quarantine).
+// A duplicated document (same clientOrderId twice) is one row — the
+// projection idempotency rule — so the row count matches the live
+// order count whenever the ids are unique.
+function buildReconciliation() {
+  var feed = buildUnifiedFeed();
+  var rows = [];
+  feed.projected.forEach(function (s) {
+    rows.push({ orderId: s.orderId, sourceOrderId: s.sourceOrderId, customer: s.customerName || '', amount: s.amountDue || 0, state: 'projected', reason: '' });
+  });
+  feed.excluded.forEach(function (e) {
+    rows.push({ orderId: e.orderId, sourceOrderId: e.sourceOrderId, customer: e.customer || '', amount: e.amountDue || 0, state: 'excluded', reason: e.reason });
+  });
+  getQuarantine().forEach(function (q) {
+    rows.push({ orderId: q.orderId || '(بدون رقم)', sourceOrderId: '', customer: '', amount: 0, state: 'failed', reason: q.reasonCode });
+  });
+  var total = (typeof storeOrders !== 'undefined') ? storeOrders.length : rows.length;
+  return {
+    rows: rows,
+    counts: { projected: feed.projected.length, excluded: feed.excluded.length, failed: getQuarantine().length },
+    total: total,
+  };
+}
+
+// ---- Per-KPI source splits with drill-down (Task 2) ----
+// Each split carries its contributing records with their source IDs
+// (local sale id / Firestore clientOrderId), so any KPI number can be
+// traced back to the records that made it.
+function kpiSourceSplit(metric) {
+  var feed = buildUnifiedFeed();
+  var localSales = (typeof sales !== 'undefined') ? sales : [];
+  var localCustomers = (typeof customers !== 'undefined') ? customers : [];
+  function saleRecs(list) {
+    return (list || []).map(function (s) {
+      return { id: (s.source === 'store') ? (s.orderId || '') : (s.id || ''), source: s.source || 'local', sourceOrderId: s.sourceOrderId || '', customer: s.customerName || '', amount: s.total || 0, date: s.date || '' };
+    });
+  }
+  function sum(list) { return (list || []).reduce(function (a, s) { return a + (s.total || 0); }, 0); }
+  var out = { metric: metric };
+  if (metric === 'customers') {
+    var derived = deriveCustomers(localCustomers, (typeof storeOrders !== 'undefined') ? storeOrders : []);
+    out.local = { count: localCustomers.length, amount: 0, records: localCustomers.map(function (c) { return { id: c.id || '', source: 'local', sourceOrderId: '', customer: c.name || '', amount: 0, date: '' }; }) };
+    out.projected = { count: derived.length, amount: 0, records: derived.map(function (c) { return { id: c.id || '', source: 'store', sourceOrderId: c.orderId || '', customer: c.name || '', amount: 0, date: '' }; }) };
+    out.merged = { count: localCustomers.length + derived.length, amount: 0, records: out.local.records.concat(out.projected.records) };
+    return out;
+  }
+  var projected = feed.projected;
+  var realised = projected.filter(function (s) { return s.realised; });
+  var projList = (metric === 'realised') ? realised : projected;
+  out.local = { count: localSales.length, amount: sum(localSales), records: saleRecs(localSales) };
+  out.projected = { count: projList.length, amount: sum(projList), records: saleRecs(projList) };
+  out.merged = { count: localSales.length + projList.length, amount: sum(localSales) + sum(projList), records: out.local.records.concat(out.projected.records) };
+  return out;
+}
+
 // ---- App namespace (1.1.6 Step 0): named interface for other modules ----
 App.projection = {
   storeOrderToSale,
@@ -365,4 +422,6 @@ App.projection = {
   addQuarantine,
   resetProjectionState,
   beginProjectionRun,
+  buildReconciliation,
+  kpiSourceSplit,
 };

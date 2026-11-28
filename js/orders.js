@@ -381,6 +381,28 @@ function rStoreOrders(){
     <div class="sc co" style="padding:14px 16px;cursor:default"><div class="sc-iw" style="width:36px;height:36px;font-size:18px;margin-bottom:8px">${icOrDot('star')}</div><div class="sc-v" style="font-size:18px">${pend}</div><div class="sc-l">جديدة</div><div class="sc-bar"></div></div>
     <div class="sc cb" style="padding:14px 16px;cursor:default"><div class="sc-iw" style="width:36px;height:36px;font-size:18px;margin-bottom:8px">${icOrDot('chart')}</div><div class="sc-v mb" style="font-size:18px">${rate}%</div><div class="sc-l">نسبة التوصيل</div><div class="sc-bar"></div></div>
   </div>`;
+  // 1.1.6 Task 2: reconciliation summary strip — every live order
+  // accounted for once: projected / excluded / failed. The button
+  // opens the full reconciliation view (showReconciliation).
+  try{
+    if(typeof buildReconciliation==='function'){
+      var rec=buildReconciliation();
+      var old=document.getElementById('reconStrip');
+      if(old&&old.remove) old.remove();
+      var strip=document.createElement('div');
+      strip.id='reconStrip';
+      strip.style.cssText='display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:13px;color:var(--t2)';
+      var txt=document.createTextNode('المطابقة: '+rec.counts.projected+' مسقطة · '+rec.counts.excluded+' مستبعدة · '+rec.counts.failed+' فاشلة');
+      strip.appendChild(txt);
+      var btn=document.createElement('button');
+      btn.className='btn btn-g btn-sm';
+      btn.textContent='عرض المطابقة';
+      btn.setAttribute('onclick','showReconciliation()');
+      if(btn.addEventListener) btn.addEventListener('click',showReconciliation);
+      strip.appendChild(btn);
+      $('storeOrdReport').appendChild(strip);
+    }
+  }catch(e){}
   listEl.innerHTML=l.length?l.map(function(o){
     const st=o.status||'new';
     const next=(window.StoreFBFactory?window.StoreFBFactory.ORDER_TRANSITIONS[st]:[])||[];
@@ -979,6 +1001,28 @@ function doPrintWaybill(id){
   pw.document.close();
   $('mInfo').classList.add('hidden');
 }
+// ════════════════════════════════════════
+// RECONCILIATION VIEW (1.1.6 Task 2)
+// One row per live order: projected (counted in the reports), excluded
+// with its reason (cancelled/expired), or failed (quarantine). If the
+// row count here does not equal the live order count, something was
+// dropped — that is the point of the view.
+// ════════════════════════════════════════
+function showReconciliation(){
+  if(typeof buildReconciliation!=='function'){ toast('المطابقة غير متاحة','err'); return; }
+  var rec=buildReconciliation();
+  var stateLbl={projected:'مسقطة', excluded:'مستبعدة', failed:'فاشلة'};
+  var rows=rec.rows.map(function(r){
+    return '<tr><td><span class="ci">#'+escHtml(String(r.orderId||'').slice(-6))+'</span></td>'
+      +'<td>'+escHtml(r.customer||'-')+'</td>'
+      +'<td class="mn-t mg">'+curr(r.amount||0)+'</td>'
+      +'<td>'+(stateLbl[r.state]||r.state)+(r.reason?' <span style="font-size:11px;color:var(--t3)">('+escHtml(r.reason)+')</span>':'')+'</td></tr>';
+  }).join('')||'<tr><td colspan="4" style="text-align:center;color:var(--t3)">لا توجد طلبات</td></tr>';
+  showInfoModal('مطابقة الطلبات — كل طلب مسقط أو مستبعد أو فاشل',
+    '<div style="font-size:13px;color:var(--t2);margin-bottom:10px">المطابقة: '+rec.counts.projected+' مسقطة · '+rec.counts.excluded+' مستبعدة · '+rec.counts.failed+' فاشلة — من أصل '+rec.total+' طلب. أي طلب مش موجود هنا يبقى ضايع.</div>'
+    +'<table><thead><tr><th>الطلب</th><th>العميل</th><th>المبلغ</th><th>الحالة</th></tr></thead><tbody>'+rows+'</tbody></table>');
+}
+
 // ---- App namespace (1.1.6 Step 0): named interface for other modules ----
 App.orders = {
   getOrderStatus,
@@ -1030,4 +1074,5 @@ App.orders = {
   printStoreOrder,
   printWaybill,
   doPrintWaybill,
+  showReconciliation,
 };
