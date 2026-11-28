@@ -596,7 +596,7 @@ test('failed snapshot save is a diagnostics entry, never silent', async () => {
   api._setFailWrites(true);
   const ok = await sync.saveSnapshot();
   assert.equal(ok, false, 'a failed save reports false');
-  const log = vm.runInContext('JSON.parse(localStorage.getItem("sb_actlog_v1")||"[]")', ctx);
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
   const entry = log.find((e) => e.action === 'cache-save-failed');
   assert.ok(entry, 'the failure is a diagnostics entry, got: ' + JSON.stringify(log.map((e) => e.action)));
   assert.ok(entry.detail.includes('disk full'), 'the entry names the reason');
@@ -615,7 +615,7 @@ test('circular values are dropped with a diagnostics entry, the save still succe
   })()`, ctx);
   const ok = await sync.saveSnapshot();
   assert.equal(ok, true, 'one bad value must not lose the whole snapshot');
-  const log = vm.runInContext('JSON.parse(localStorage.getItem("sb_actlog_v1")||"[]")', ctx);
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
   const entry = log.find((e) => e.action === 'cache-save-dropped');
   assert.ok(entry, 'the drop is a diagnostics entry');
   assert.ok(entry.detail.includes('circular'), 'the entry names the dropped value');

@@ -198,6 +198,18 @@ async function saveGovernoratesSettings(){
   });
   try{
     await fb.saveGovernorates(entries);
+    // 1.1.6 Task 5: the toggle writes an activity-log entry per
+    // CHANGED governorate (governorate, before → after, timestamp) —
+    // category write-through, entity = the governorate id. Unchanged
+    // governorates log nothing; a failed save logs nothing either.
+    entries.forEach(function(g){
+      const prev=base.find(function(b){return b.id===g.id;});
+      const before=prev?prev.active!==false:true;
+      if(before!==g.active && typeof logActivity==='function'){
+        logActivity('تغيير محافظة', g.name+': '+(before?'مفعّلة':'موقوفة')+' → '+(g.active?'مفعّلة':'موقوفة'),
+          {category:'write-through', entityId:g.id, fields:{before:before, after:g.active}});
+      }
+    });
     toast('تم حفظ المحافظات');
   }catch(e){ toast(e.message||'تعذر الحفظ','err'); }
 }

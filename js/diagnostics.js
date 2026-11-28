@@ -106,30 +106,151 @@ function confirmAction(msg, opts={}){
 // ════════════════════════════════════════
 // AUTH SYSTEM
 // ════════════════════════════════════════
-const LOG_KEY  = 'sb_actlog_v1';
+// Activity log — 1.1.6 Task 5: file-backed (one localStorage key per
+// day — Chromium persists localStorage to disk, so the log survives a
+// restart), daily rotation, 30-day retention, entry taxonomy, and
+// export-before-clear. The cap is 200 rows PER DAY, not per lifetime:
+// a busy day no longer eats another day's entries. No new IPC channel
+// (main.js/preload.js are outside the Task 5 boundary); a dedicated
+// userData file would need one — see the Task 5 report.
+const LOG_KEY  = 'sb_actlog_v1'; // legacy single key — migration only
+const LOG_DAY_PREFIX = 'sb_actlog_';
+const LOG_INDEX_KEY = 'sb_actlog_index'; // JSON list of day strings in use
+const LOG_EXPORT_KEY = 'sb_actlog_exported'; // {throughId, count, at}
+const LOG_PER_DAY_CAP = 200;
+const LOG_RETENTION_DAYS = 30;
+// Entry taxonomy (1.1.6): every log entry carries one of these
+// categories + the entity id + key fields. 'general' is the fallback
+// for the older two-arg call sites, which stay valid.
+const LOG_CATEGORIES = ['projection', 'sync', 'auth', 'permission', 'write-through', 'general'];
 
+// Cairo calendar day (YYYY-MM-DD) for a timestamp — the rotation and
+// the retention window both run on Africa/Cairo, like the rest of the
+// app's dates.
+function actLogDay(time){
+  try{
+    var d = (time instanceof Date) ? time : new Date(time);
+    if (isNaN(d.getTime())) return null;
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(d);
+  }catch(e){
+    try{
+      var d2 = (time instanceof Date) ? time : new Date(time);
+      if (isNaN(d2.getTime())) return null;
+      var c = new Date(d2.getTime() + 2 * 60 * 60 * 1000);
+      return c.toISOString().slice(0, 10);
+    }catch(e2){ return null; }
+  }
+}
+function readLogIndex(){
+  try{
+    var raw = localStorage.getItem(LOG_INDEX_KEY);
+    if (!raw) return [];
+    var list = JSON.parse(raw);
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (s) { return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s); });
+  }catch(e){ return []; }
+}
+function writeLogIndex(days){
+  try{ localStorage.setItem(LOG_INDEX_KEY, JSON.stringify(days)); }catch(e){ /* storage full — the log degrades, it never throws */ }
+}
+let legacyLogMigrated = false;
+// One-time: re-file the pre-1.1.6 single-key log under its own days.
+function migrateLegacyLog(){
+  if (legacyLogMigrated) return;
+  legacyLogMigrated = true;
+  try{
+    var raw = localStorage.getItem(LOG_KEY);
+    if (!raw) return;
+    var old = JSON.parse(raw);
+    if (!Array.isArray(old) || !old.length) { localStorage.removeItem(LOG_KEY); return; }
+    var byDay = {};
+    old.forEach(function (e) {
+      var day = actLogDay(e.time) || actLogDay(Date.now());
+      (byDay[day] = byDay[day] || []).push(e);
+    });
+    var days = readLogIndex();
+    Object.keys(byDay).forEach(function (day) {
+      var existing = [];
+      try{ existing = JSON.parse(localStorage.getItem(LOG_DAY_PREFIX + day) || '[]'); }catch(e){ existing = []; }
+      var merged = byDay[day].concat(Array.isArray(existing) ? existing : []);
+      merged.sort(function (a, b) { return new Date(b.time || 0) - new Date(a.time || 0); });
+      localStorage.setItem(LOG_DAY_PREFIX + day, JSON.stringify(merged.slice(0, LOG_PER_DAY_CAP)));
+      if (days.indexOf(day) === -1) days.push(day);
+    });
+    writeLogIndex(days);
+    localStorage.removeItem(LOG_KEY);
+  }catch(e){ /* a corrupt legacy log never blocks the app */ }
+}
 // ── Activity log ──
 // The log records the STORE identity (the only sign-in now): the
 // admin/manager email + role from Firebase. The local user records
 // in storage are never read — they stay in storage,
 // untouched, as dead data. Old log rows (local names) still render.
-function getLog(){ try{ return JSON.parse(localStorage.getItem(LOG_KEY)||'[]'); }catch(e){return[];} }
-function saveLog(log){ localStorage.setItem(LOG_KEY, JSON.stringify(log.slice(-200))); }
+function getLog(){
+  migrateLegacyLog();
+  var days = readLogIndex();
+  var cutoff = actLogDay(Date.now() - LOG_RETENTION_DAYS * 86400000);
+  var kept = [], pruned = false;
+  var all = [];
+  days.forEach(function (day) {
+    if (cutoff && day < cutoff) { try{ localStorage.removeItem(LOG_DAY_PREFIX + day); }catch(e){} pruned = true; return; }
+    kept.push(day);
+    try{
+      var rows = JSON.parse(localStorage.getItem(LOG_DAY_PREFIX + day) || '[]');
+      if (Array.isArray(rows)) all = all.concat(rows);
+    }catch(e){ /* a corrupt day key is skipped, not fatal */ }
+  });
+  if (pruned) writeLogIndex(kept);
+  all.sort(function (a, b) { return new Date(b.time || 0) - new Date(a.time || 0); });
+  return all;
+}
+// Replaces the whole log with the given entries (grouped per day,
+// capped at LOG_PER_DAY_CAP per day). saveLog([]) clears everything.
+function saveLog(log){
+  try{
+    var byDay = {};
+    (log || []).forEach(function (e) {
+      var day = actLogDay(e.time) || actLogDay(Date.now());
+      (byDay[day] = byDay[day] || []).push(e);
+    });
+    var days = Object.keys(byDay);
+    days.forEach(function (day) {
+      byDay[day].sort(function (a, b) { return new Date(b.time || 0) - new Date(a.time || 0); });
+      localStorage.setItem(LOG_DAY_PREFIX + day, JSON.stringify(byDay[day].slice(0, LOG_PER_DAY_CAP)));
+    });
+    // Drop day keys that are no longer in the log (incl. clear-all).
+    readLogIndex().forEach(function (day) {
+      if (days.indexOf(day) === -1) { try{ localStorage.removeItem(LOG_DAY_PREFIX + day); }catch(e){} }
+    });
+    writeLogIndex(days);
+    return true;
+  }catch(e){ return false; }
+}
 function storeIdentity(){
   const st=window.StoreFB&&window.StoreFB.state;
   if(!st||!st.connected||!st.user) return null;
   return { user: st.user.email||'', username: st.user.email||'', role: st.role||'', isAdmin: st.role==='admin' };
 }
-function logActivity(action, detail=''){
+// opts: {category, entityId, fields} — category must be one of
+// LOG_CATEGORIES (unknown → 'general'); fields are the key fields
+// for the entry (e.g. {from, to} for a change). Returns the entry,
+// or null when signed out / the save failed.
+function logActivity(action, detail='', opts){
   const idn=storeIdentity();
-  if(!idn) return;
-  const log = getLog();
-  log.unshift({
+  if(!idn) return null;
+  var o = opts || {};
+  var cat = LOG_CATEGORIES.indexOf(o.category) !== -1 ? o.category : 'general';
+  var entry = {
     id: uid(), user: idn.user, username: idn.username,
     role: idn.role, isAdmin: idn.isAdmin, action, detail,
-    time: new Date().toISOString()
-  });
-  saveLog(log);
+    time: new Date().toISOString(),
+    category: cat, entityId: (o.entityId != null) ? String(o.entityId) : '',
+    fields: (o.fields && typeof o.fields === 'object') ? o.fields : {}
+  };
+  const log = getLog();
+  log.unshift(entry);
+  if (!saveLog(log)) return null;
+  return entry;
 }
 
 // ── Patch save functions to log activity ──
@@ -165,7 +286,8 @@ function filterActLog(){
   const u=$('actUserFilter')?.value||'';
   actLogFiltered=log.filter(e=>{
     if(u && e.username!==u) return false;
-    if(q && !e.action?.toLowerCase().includes(q) && !e.detail?.toLowerCase().includes(q) && !e.username?.toLowerCase().includes(q)) return false;
+    if(q && !e.action?.toLowerCase().includes(q) && !e.detail?.toLowerCase().includes(q) && !e.username?.toLowerCase().includes(q)
+      && !(e.category||'').toLowerCase().includes(q) && !(e.entityId||'').toLowerCase().includes(q)) return false;
     return true;
   });
   actLogPage=0;
@@ -186,10 +308,12 @@ function renderActLogPage(){
     const t=new Date(e.time);
     const dateStr=t.toLocaleDateString('ar-EG',{month:'short',day:'numeric',year:'numeric'});
     const timeStr=t.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    // The taxonomy badge (named categories only — 'general' rows stay plain).
+    const cat=(e.category && e.category!=='general') ? '<span class="bx" style="margin-left:6px">'+escHtml(e.category)+'</span>' : '';
     return `<tr>
       <td style="white-space:nowrap;color:var(--t3);font-size:12px">${dateStr}<br><span style="color:var(--t2)">${timeStr}</span></td>
       <td><span style="font-weight:700;color:var(--acctx)">@${e.username||'-'}</span><br><span style="font-size:11px;color:var(--t3)">${e.user||''}</span></td>
-      <td><span style="margin-left:6px">${icOrDot(icons[e.action]||'file')}</span>${e.action||'-'}</td>
+      <td>${cat}<span style="margin-left:6px">${icOrDot(icons[e.action]||'file')}</span>${e.action||'-'}</td>
       <td style="color:var(--t2);font-size:12px">${e.detail||'—'}</td>
     </tr>`;
   }).join('');
@@ -207,7 +331,7 @@ function renderActLogPage(){
 
 function exportActLogCSV(){
   const log=actLogFiltered.length?actLogFiltered:getLog();
-  const rows=[['التاريخ','الوقت','المستخدم','اسم المستخدم','العملية','التفاصيل']];
+  const rows=[['التاريخ','الوقت','المستخدم','اسم المستخدم','العملية','التفاصيل','التصنيف','المعرف']];
   log.forEach(function(e){
     var t=new Date(e.time);
     rows.push([
@@ -216,7 +340,9 @@ function exportActLogCSV(){
       e.user||'',
       e.username||'',
       e.action||'',
-      e.detail||''
+      e.detail||'',
+      e.category||'general',
+      e.entityId||''
     ]);
   });
   var lines=rows.map(function(row){
@@ -226,12 +352,29 @@ function exportActLogCSV(){
   var blob=new Blob([bom+lines.join('\n')],{type:'text/csv;charset=utf-8'});
   var url=URL.createObjectURL(blob);
   var a=document.createElement('a');a.href=url;a.download='سجل_النشاط_'+td()+'.csv';a.click();URL.revokeObjectURL(url);
+  // Export receipt — the clear gate only accepts an export that
+  // covers every entry currently in the log (newest id + count).
+  if(log.length){
+    try{ localStorage.setItem(LOG_EXPORT_KEY, JSON.stringify({ throughId: log[0].id, count: log.length, at: new Date().toISOString() })); }catch(e){}
+  }
   toast('تم تصدير السجل');
 }
 
+// Clear is refused unless an export covers the current log — a new
+// entry after the export re-arms the gate. Returns true when the
+// log was actually cleared.
 async function clearActivityLog(){
-  const ok=await confirmAction('مسح كل سجل النشاط نهائياً؟',{ico:'trash',ok:'مسح',danger:true});if(!ok)return;
-  saveLog([]); rFullActLog();
+  const log=getLog();
+  if(!log.length){ toast('مفيش سجل أصلًا','warn'); return false; }
+  let receipt=null;
+  try{ receipt=JSON.parse(localStorage.getItem(LOG_EXPORT_KEY)||'null'); }catch(e){ receipt=null; }
+  if(!receipt || receipt.throughId!==log[0].id || receipt.count!==log.length){
+    toast('صدّر السجل (CSV) الأول قبل المسح — المسح مسموح بس بعد تصدير يغطي كل الإدخالات الحالية','warn');
+    return false;
+  }
+  const ok=await confirmAction('مسح كل سجل النشاط نهائياً؟',{ico:'trash',ok:'مسح',danger:true});if(!ok)return false;
+  saveLog([]); try{ localStorage.removeItem(LOG_EXPORT_KEY); }catch(e){}
+  rFullActLog(); toast('تم مسح السجل'); return true;
 }
 
 // ── Inject log calls into existing save/del functions ──
@@ -297,6 +440,71 @@ function showQuarantine(){
     +'<table><thead><tr><th>الطلب</th><th>سبب الفشل</th><th>الحقل</th><th>الوقت</th><th>القيم</th></tr></thead><tbody>'+body+'</tbody></table>');
 }
 
+// ════════════════════════════════════════
+// STORE-ACCOUNT BOX GATE (1.1.6 Task 5)
+// The unified feed and the 'store account' box (computeStoreProfit)
+// must agree on the same data set — tolerance 0 for counts, 0.01 EGP
+// for amounts — before the box is demoted to a reconciliation line.
+// The box has no order/customer count of its own, so those checks
+// compare unified vs console (direct counts over the cached docs);
+// the realised checks compare all three. The box's realised rule is
+// mirrored here (delivered OR cod_paid — computeStoreProfit's filter)
+// and the mirror is self-checked against the box's own revenue: if
+// the box's rule ever changes, mirrorOk goes false and the gate
+// reports 'mirror-drift' instead of comparing the wrong thing.
+// boxFn defaults to the factory's computeStoreProfit; products is
+// passed through to it (COGS is not part of the gate).
+function compareStoreGate(boxFn, products){
+  var box = boxFn || (window.StoreFBFactory && window.StoreFBFactory.computeStoreProfit);
+  if (typeof box !== 'function') return { pass: false, reason: 'box-unavailable', checks: [] };
+  if (typeof storeOrders === 'undefined' || !storeOrders) return { pass: false, reason: 'no-orders', checks: [] };
+  var feed = (typeof App !== 'undefined' && App.projection) ? App.projection.buildUnifiedFeed() : null;
+  if (!feed) return { pass: false, reason: 'projection-unavailable', checks: [] };
+  var orders = storeOrders;
+  function isExcluded(o){ return o.status === 'cancelled' || o.status === 'expired'; }
+  // Canonical realised: delivered AND cod_paid (a delivered-but-unpaid
+  // COD order is a debt, not collected cash).
+  function isRealised(o){ return o.status === 'delivered' && o.paymentStatus === 'cod_paid'; }
+  // The box's realised rule, mirrored from computeStoreProfit.
+  function isBoxRealised(o){ return o.status === 'delivered' || o.paymentStatus === 'cod_paid'; }
+  function amt(o){ return (o.amountDue != null) ? o.amountDue : (o.total || 0); }
+  var booked = orders.filter(function (o) { return !isExcluded(o); });
+  var consoleRealised = orders.filter(isRealised);
+  var boxRealised = orders.filter(isBoxRealised);
+  var boxRes = box(orders, products || []);
+  var mirrorRevenue = boxRealised.reduce(function (a, o) { return a + (o.total || 0); }, 0);
+  var mirrorOk = Math.abs(mirrorRevenue - (boxRes.revenue || 0)) <= 0.01;
+  var norm = (App.projection && App.projection.normalizePhone) ? App.projection.normalizePhone : function (p) { return String(p || ''); };
+  var consolePhones = {};
+  booked.forEach(function (o) {
+    var c = o.customer || {};
+    var k = norm(c.phone || o.phone || '');
+    if (k) consolePhones[k] = true;
+  });
+  var unifiedCustomers = (feed.customers || []).filter(function (c) { return c.source === 'store'; }).length;
+  function check(metric, unified, boxV, consoleV, tol){
+    var uOk = (boxV == null) ? true : Math.abs(unified - boxV) <= tol;
+    var cOk = (consoleV == null) ? true : Math.abs(unified - consoleV) <= tol;
+    var bOk = (boxV == null || consoleV == null) ? true : Math.abs(boxV - consoleV) <= tol;
+    return { metric: metric, unified: unified, box: boxV, console: consoleV, tol: tol,
+      delta: (boxV == null) ? null : +(unified - boxV).toFixed(2), pass: uOk && cOk && bOk };
+  }
+  var checks = [
+    check('realised-count', feed.splits.realised.count, boxRealised.length, consoleRealised.length, 0),
+    check('realised-revenue', feed.splits.realised.amount, boxRes.revenue || 0,
+      consoleRealised.reduce(function (a, o) { return a + amt(o); }, 0), 0.01),
+    check('booked-count', feed.splits.booked.count, null, booked.length, 0),
+    check('booked-revenue', feed.splits.booked.amount, null,
+      booked.reduce(function (a, o) { return a + amt(o); }, 0), 0.01),
+    check('customers', unifiedCustomers, null, Object.keys(consolePhones).length, 0),
+  ];
+  return {
+    pass: mirrorOk && checks.every(function (c) { return c.pass; }),
+    mirrorOk: mirrorOk, mirrorRevenue: mirrorRevenue, boxRevenue: boxRes.revenue || 0,
+    checks: checks,
+  };
+}
+
 // ---- App namespace (1.1.6 Step 0): named interface for other modules ----
 App.diagnostics = {
   showInfoModal,
@@ -320,4 +528,5 @@ App.diagnostics = {
   quarantineBadgeHtml,
   renderQuarantineBadge,
   showQuarantine,
+  compareStoreGate,
 };

@@ -150,3 +150,88 @@ test('renderQuotaSettings: an owner on a build without counters still gets write
   assert.ok(el.innerHTML.includes('12'), 'writes estimate renders, got: ' + el.innerHTML);
   assert.ok(el.innerHTML.includes('1 GiB'), 'storage estimate renders without counters');
 });
+
+// ---- 1.1.6 Task 5: governorates (verify-only + toggle log entry) ----
+const StoreFB = require(path.join(__dirname, '..', 'firebase-store.js'));
+function seedGovWorld(ctx, saved) {
+  vm.runInContext(`escHtml = function(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');};
+  uid = function(){ return 'uid-' + Math.random().toString(36).slice(2) + '-' + Date.now(); };
+  ic = function(name){ return '<i>' + name + '</i>'; };
+  icOrDot = function(name){ return '<i>' + name + '</i>'; };
+  SFX = { error(){}, notify(){}, success(){}, login(){}, lowStock(){} };`, ctx);
+  ctx.window.StoreFBFactory = StoreFB;
+  ctx.window.StoreFB = {
+    saveGovernorates: async (entries) => { saved.push(entries); },
+    state: { connected: true, user: { uid: 'uid-owner', email: 'o@x' }, role: 'owner' },
+  };
+  const dot = ctx._makeEl();
+  const toastEl = ctx._makeEl();
+  toastEl.querySelector = () => dot;
+  ctx._els.toast = toastEl;
+  ctx._els.toastTxt = ctx._makeEl();
+  ctx._els.toastIco = ctx._makeEl();
+}
+
+test('governorates render: 27 checkboxes with the active count; no saved doc falls back to all active', () => {
+  const ctx = loadModules();
+  const settings = vm.runInContext('App.settings', ctx);
+  seedGovWorld(ctx, []);
+  vm.runInContext('storeGovernorates = null;', ctx);
+  ctx._els.govList = ctx._makeEl();
+  ctx._els.govStatus = ctx._makeEl();
+  settings.renderGovernoratesSettings();
+  assert.equal(ctx._els.govStatus.textContent, '27 مفعّلة من 27');
+  assert.equal((ctx._els.govList.innerHTML.match(/type="checkbox"/g) || []).length, 27, 'one checkbox per governorate');
+  assert.equal((ctx._els.govList.innerHTML.match(/ checked/g) || []).length, 27, 'all active by default');
+});
+
+test('governorates render: a saved doc drives the checkboxes and the count', () => {
+  const ctx = loadModules();
+  const settings = vm.runInContext('App.settings', ctx);
+  seedGovWorld(ctx, []);
+  vm.runInContext('storeGovernorates = { entries: [{id:"cairo",name:"القاهرة",active:true},{id:"giza",name:"الجيزة",active:true},{id:"alexandria",name:"الإسكندرية",active:false}] };', ctx);
+  ctx._els.govList = ctx._makeEl();
+  ctx._els.govStatus = ctx._makeEl();
+  settings.renderGovernoratesSettings();
+  assert.equal(ctx._els.govStatus.textContent, '2 مفعّلة من 3');
+  assert.equal((ctx._els.govList.innerHTML.match(/type="checkbox"/g) || []).length, 3);
+  assert.equal((ctx._els.govList.innerHTML.match(/ checked/g) || []).length, 2);
+  assert.ok(ctx._els.govList.innerHTML.includes('data-gov="cairo"'), 'checkboxes carry the governorate id');
+});
+
+test('governorates save: persists the checkbox state and logs only the changed governorate (write-through)', async () => {
+  const ctx = loadModules();
+  const settings = vm.runInContext('App.settings', ctx);
+  const saved = [];
+  seedGovWorld(ctx, saved);
+  vm.runInContext('storeGovernorates = { entries: [{id:"cairo",name:"القاهرة",active:true},{id:"giza",name:"الجيزة",active:true},{id:"alexandria",name:"الإسكندرية",active:false}] };', ctx);
+  const cbs = { cairo: { checked: false }, giza: { checked: true }, alexandria: { checked: false } };
+  ctx.document.querySelector = (sel) => {
+    const m = /data-gov="([^"]+)"/.exec(sel || '');
+    return m ? (cbs[m[1]] || null) : null;
+  };
+  await settings.saveGovernoratesSettings();
+  assert.equal(saved.length, 1, 'one save call');
+  assert.equal(saved[0].find((g) => g.id === 'cairo').active, false, 'cairo was toggled off');
+  assert.equal(saved[0].find((g) => g.id === 'giza').active, true);
+  assert.equal(saved[0].find((g) => g.id === 'alexandria').active, false);
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
+  const govLogs = log.filter((e) => e.category === 'write-through' && e.entityId === 'cairo');
+  assert.equal(govLogs.length, 1, 'exactly one log entry for the changed governorate');
+  assert.equal(govLogs[0].fields.before, true);
+  assert.equal(govLogs[0].fields.after, false);
+  assert.equal(log.filter((e) => e.category === 'write-through').length, 1, 'unchanged governorates log nothing');
+});
+
+test('governorates save: a failed save logs nothing', async () => {
+  const ctx = loadModules();
+  const settings = vm.runInContext('App.settings', ctx);
+  const saved = [];
+  seedGovWorld(ctx, saved);
+  ctx.window.StoreFB.saveGovernorates = async () => { throw new Error('offline'); };
+  vm.runInContext('storeGovernorates = { entries: [{id:"cairo",name:"القاهرة",active:true}] };', ctx);
+  ctx.document.querySelector = () => ({ checked: false });
+  await settings.saveGovernoratesSettings();
+  assert.equal(saved.length, 0);
+  assert.equal(vm.runInContext('App.diagnostics.getLog().length', ctx), 0, 'a failed write leaves no log entry');
+});
