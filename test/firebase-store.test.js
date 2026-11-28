@@ -727,7 +727,7 @@ test('dead listeners removed: subscribeProducts / subscribeInventory are not exp
   assert.equal(fb.subscribeProducts, undefined, 'subscribeProducts must not exist');
   assert.equal(fb.subscribeInventory, undefined, 'subscribeInventory must not exist');
   assert.equal(typeof fb.subscribeCategories, 'function', 'the live categories listener stays');
-  assert.equal(typeof fb.subscribeAdmins, 'function', 'the live admins listener stays');
+  assert.equal(typeof fb.subscribeTeam, 'function', 'the live admins listener stays');
 });
 
 test('fetchOrdersPage: returns the seeded orders with ids', async () => {
