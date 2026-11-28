@@ -525,6 +525,14 @@ async function delRet(id){
 // ════════════════════════════════════════
 // PROFITS
 // ════════════════════════════════════════
+// 1.1.6 Task 4c: cost figures are gated by cost.view — the same
+// check Task 4b uses for the products cost column and the order
+// detail. Fail-open when the team module is not loaded (pre-sign-in
+// the resolver itself is fail-open; see js/team.js can()).
+function canSeeCost(){
+  try { if (typeof App !== 'undefined' && App.team && typeof App.team.can === 'function') return App.team.can('cost.view'); } catch (e) {}
+  return true;
+}
 function calcPr(){
   const fr=$('prFrom')?.value,to=$('prTo')?.value;
   // 1.1.6 Task 1: profits read the unified feed (local + projected).
@@ -559,16 +567,36 @@ function calcPr(){
   const exp=fE.reduce((a,e)=>a+(parseFloat(e.amount)||0),0);
   const cost=netCogs;
   const gr=netRev-cost,net=gr-exp,mg=netRev?((net/netRev)*100).toFixed(1):0;
+  // 1.1.6 Task 4c: without cost.view the cost-derived cards are
+  // dashes, not numbers — a shown net profit would let the cost be
+  // derived (cost = revenue - expenses - net). Revenue and expenses
+  // are not cost figures and still show.
+  var showCost = canSeeCost();
+  var _costCard = showCost
+    ? `<div class="pr-c"><div class="pr-l">${icOrDot('box')} تكلفة البضاعة المباعة</div><div class="pr-v dn" data-count="${cost}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div></div>`
+    : `<div class="pr-c"><div class="pr-l">${icOrDot('box')} تكلفة البضاعة المباعة</div><div class="pr-v dn">—</div></div>`;
+  var _grossCard = showCost
+    ? `<div class="pr-c"><div class="pr-l">${icOrDot('chart')} إجمالي الربح</div><div class="pr-v ${gr>=0?'up':'dn'}" data-count="${Math.abs(gr)}" data-prefix="${gr<0?'-':''}" data-suffix=" ${cfg.currency||'ج.م'}">0</div></div>`
+    : `<div class="pr-c"><div class="pr-l">${icOrDot('chart')} إجمالي الربح</div><div class="pr-v">—</div></div>`;
+  var _netCard = showCost
+    ? `<div class="pr-c gld"><div class="pr-l">${icOrDot('money')} صافي الربح</div><div class="pr-v gl" data-count="${Math.abs(net)}" data-prefix="${net<0?'-':''}" data-suffix=" ${cfg.currency||'ج.م'}">0</div></div>`
+    : `<div class="pr-c gld"><div class="pr-l">${icOrDot('money')} صافي الربح</div><div class="pr-v gl">—</div></div>`;
+  var _mgCard = showCost
+    ? `<div class="pr-c"><div class="pr-l">${icOrDot('chart')} هامش الربح</div><div class="pr-v ${net>=0?'up':'dn'}" data-count="${Math.abs(mg)}" data-prefix="${net<0?'-':''}" data-suffix="%">0</div></div>`
+    : `<div class="pr-c"><div class="pr-l">${icOrDot('chart')} هامش الربح</div><div class="pr-v">—</div></div>`;
   $('prCards').innerHTML=`
     <div class="pr-c"><div class="pr-l">${icOrDot('money')} إجمالي الإيرادات</div><div class="pr-v up" data-count="${netRev}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div style="font-size:10px;color:var(--t3);margin-top:4px">${retSaleAmt>0?'بعد خصم مرتجعات:'+curr(retSaleAmt):''}</div></div>
-    <div class="pr-c"><div class="pr-l">${icOrDot('box')} تكلفة البضاعة المباعة</div><div class="pr-v dn" data-count="${cost}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div></div>
+    ${_costCard}
     <div class="pr-c"><div class="pr-l">${icOrDot('wallet')} المصروفات</div><div class="pr-v dn" data-count="${exp}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div></div>
-    <div class="pr-c"><div class="pr-l">${icOrDot('chart')} إجمالي الربح</div><div class="pr-v ${gr>=0?'up':'dn'}" data-count="${Math.abs(gr)}" data-prefix="${gr<0?'-':''}" data-suffix=" ${cfg.currency||'ج.م'}">0</div></div>
-    <div class="pr-c gld"><div class="pr-l">${icOrDot('money')} صافي الربح</div><div class="pr-v gl" data-count="${Math.abs(net)}" data-prefix="${net<0?'-':''}" data-suffix=" ${cfg.currency||'ج.م'}">0</div></div>
-    <div class="pr-c"><div class="pr-l">${icOrDot('chart')} هامش الربح</div><div class="pr-v ${net>=0?'up':'dn'}" data-count="${Math.abs(mg)}" data-prefix="${net<0?'-':''}" data-suffix="%">0</div></div>`;
+    ${_grossCard}
+    ${_netCard}
+    ${_mgCard}`;
   animateCounters();
-  // donut chart
-  drawDonut(rev, cost, exp, net);
+  // 1.1.6 Task 4c: the donut's segments are net/cost/expenses —
+  // without cost.view it is cleared, not drawn with a cost segment
+  // or a net label (both would expose the cost).
+  if (showCost) drawDonut(rev, cost, exp, net);
+  else { const _ds=$('donutSvg'); if(_ds) _ds.innerHTML=''; const _dl=$('donutLabel'); if(_dl) _dl.textContent='—'; const _dg=$('donutLegend'); if(_dg) _dg.innerHTML=''; }
   // Per-product table — built from the unified feed only (the old
   // store merge is gone, and cost now comes from the sale lines'
   // stamped unitCost, the same rule as the headline COGS above —
@@ -611,7 +639,9 @@ function calcPr(){
   }catch(e){}
   renderSalesByPeriod();
   const bpSorted=Object.entries(bp).sort((a,b)=>(b[1].rev-b[1].cost)-(a[1].rev-a[1].cost));
-  $('prByProd').innerHTML=bpSorted.map(([pid,d],i)=>{const prod=products.find(p=>p.id===pid),pr=d.rev-d.cost;return`<tr><td style="font-weight:700">${prod?.name||pid}</td><td style="text-align:center">${d.qty}</td><td class="mn-t mg">${curr(d.rev)}</td><td class="mn-t mr">${d.missingCost?'—':curr(d.cost)}</td><td class="mn-t ${d.missingCost?'':(pr>=0?'mo2':'mr')}" style="font-weight:700" title="${d.missingCost?'سعر التكلفة ناقص لصنف أو أكثر — الربح غير محسوب':''}">${d.missingCost?'—':curr(pr)}</td></tr>`;}).join('')||'<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--t3)">لا توجد بيانات</td></tr>';
+  // 1.1.6 Task 4c: without cost.view the cost and profit cells are
+  // dashes, not figures (revenue still shows).
+  $('prByProd').innerHTML=bpSorted.map(([pid,d],i)=>{const prod=products.find(p=>p.id===pid),pr=d.rev-d.cost;return`<tr><td style="font-weight:700">${prod?.name||pid}</td><td style="text-align:center">${d.qty}</td><td class="mn-t mg">${curr(d.rev)}</td><td class="mn-t mr">${(!showCost||d.missingCost)?'—':curr(d.cost)}</td><td class="mn-t ${(!showCost||d.missingCost)?'':(pr>=0?'mo2':'mr')}" style="font-weight:700" title="${(showCost&&d.missingCost)?'سعر التكلفة ناقص لصنف أو أكثر — الربح غير محسوب':''}">${(!showCost||d.missingCost)?'—':curr(pr)}</td></tr>`;}).join('')||'<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--t3)">لا توجد بيانات</td></tr>';
   const bc={};fE.forEach(e=>{bc[e.category]=(bc[e.category]||0)+parseFloat(e.amount||0);});
   $('expSum').innerHTML=Object.entries(bc).map(([c,a])=>`<tr><td>${c}</td><td class="mn-t mr">${curr(a)}</td></tr>`).join('')||'<tr><td colspan="2" style="text-align:center;padding:20px;color:var(--t3)">لا توجد مصروفات</td></tr>';
   calcDebt();
@@ -632,12 +662,17 @@ function renderStoreProfit(sp){
   }
   if(!sp){ badge.textContent='—'; body.innerHTML=''; return; }
   badge.textContent='متصل';
-  const costHtml=(sp.cogs>0||sp.missingCount===0)?curr(sp.cogs):'—';
+  // 1.1.6 Task 4c: without cost.view the store cost and gross are
+  // dashes; the revenue is not a cost figure and still shows. The
+  // missing-cost note carries no figures, so it stays.
+  const showCost = canSeeCost();
+  const costHtml = !showCost ? '—' : ((sp.cogs>0||sp.missingCount===0)?curr(sp.cogs):'—');
+  const grossHtml = !showCost ? '—' : curr(sp.gross);
   body.innerHTML=`
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">
       <div class="pr-c"><div class="pr-l">إيراد المتجر</div><div class="pr-v up" style="font-size:20px">${curr(sp.revenue)}</div></div>
       <div class="pr-c"><div class="pr-l">تكلفة بضاعة المتجر</div><div class="pr-v dn" style="font-size:20px">${costHtml}</div></div>
-      <div class="pr-c"><div class="pr-l">إجمالي ربح المتجر${sp.missingCount>0?' (تقريبي)':''}</div><div class="pr-v ${sp.gross>=0?'up':'dn'}" style="font-size:20px">${curr(sp.gross)}</div></div>
+      <div class="pr-c"><div class="pr-l">إجمالي ربح المتجر${(showCost&&sp.missingCount>0)?' (تقريبي)':''}</div><div class="pr-v ${!showCost?'':(sp.gross>=0?'up':'dn')}" style="font-size:20px">${grossHtml}</div></div>
     </div>
     ${sp.missingCount>0?`<div style="font-size:12px;color:var(--t3);margin-top:12px">${sp.missingCount} صنف في طلبات المتجر بدون سعر تكلفة — مستبعدة من التكلفة وتظهر بشرطة (—) بدل رقم مخترع.</div>`:''}`;
 }
@@ -912,6 +947,11 @@ function initMonthlyYear(list){
   sel.innerHTML=[...years].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${y==curY?'selected':''}>${y}</option>`).join('');
 }
 function renderMonthly(list){
+  // 1.1.6 Task 4c: the monthly table's COGS, net and margin columns
+  // are cost-derived — without cost.view they render as dashes.
+  // Revenue and expenses still show. (Called from calcPr and
+  // directly from the year select, so the check lives here.)
+  const showCost = canSeeCost();
   const yr=$('monthlyYear')?.value||new Date().getFullYear();
   const months=['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
   let totRev=0,totCogs=0,totExp=0;
@@ -941,18 +981,18 @@ function renderMonthly(list){
   $('monthlyTbl').innerHTML=(rows.length?rows.map(r=>`<tr>
     <td style="font-weight:600">${r.mName}</td>
     <td class="mn-t mg">${curr(r.netRev)}</td>
-    <td class="mn-t mr">${curr(r.cogs)}</td>
+    <td class="mn-t mr">${showCost?curr(r.cogs):'—'}</td>
     <td class="mn-t mr">${curr(r.exp)}</td>
-    <td class="mn-t ${r.net>=0?'mo2':'mr'}" style="font-weight:700">${curr(r.net)}</td>
-    <td><span class="bx ${r.net>=0?'bx-g':'bx-r'}">${r.mg}%</span></td>
+    <td class="mn-t ${showCost?(r.net>=0?'mo2':'mr'):''}" style="font-weight:700">${showCost?curr(r.net):'—'}</td>
+    <td><span class="bx ${showCost?(r.net>=0?'bx-g':'bx-r'):''}">${showCost?r.mg+'%':'—'}</span></td>
   </tr>`).join(''):'<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--t3)">لا توجد بيانات لهذه السنة</td></tr>')
   +(rows.length?`<tr style="background:var(--bg2);font-weight:700;border-top:2px solid var(--br)">
     <td style="padding:10px 14px">${icOrDot('chart')} الإجمالي ${yr}</td>
     <td class="mn-t mg" style="padding:10px 14px">${curr(totRev)}</td>
-    <td class="mn-t mr" style="padding:10px 14px">${curr(totCogs)}</td>
+    <td class="mn-t mr" style="padding:10px 14px">${showCost?curr(totCogs):'—'}</td>
     <td class="mn-t mr" style="padding:10px 14px">${curr(totExp)}</td>
-    <td class="mn-t ${totNet>=0?'mo2':'mr'}" style="padding:10px 14px;font-weight:900">${curr(totNet)}</td>
-    <td style="padding:10px 14px"><span class="bx ${totNet>=0?'bx-g':'bx-r'}">${totMg}%</span></td>
+    <td class="mn-t ${showCost?(totNet>=0?'mo2':'mr'):''}" style="padding:10px 14px;font-weight:900">${showCost?curr(totNet):'—'}</td>
+    <td style="padding:10px 14px"><span class="bx ${showCost?(totNet>=0?'bx-g':'bx-r'):''}">${showCost?totMg+'%':'—'}</span></td>
   </tr>`:'');
 }
 

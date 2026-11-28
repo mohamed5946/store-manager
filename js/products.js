@@ -555,7 +555,26 @@ function openWebProductM(){
   fillWebProductSelects();
   $('wpCat').value='';
   $('mWebProductT').textContent='منتج جديد';
+  // 1.1.6 Task 4c: the cost field is hidden without cost.view.
+  setWpCostVisible(canSeeCost());
   $('mWebProduct').classList.remove('hidden');
+}
+// 1.1.6 Task 4c: the website-product cost field is gated by
+// cost.view — the same check Task 4b uses for the products-page cost
+// column. Fail-open when the team module is not loaded (see rProds).
+function canSeeCost(){
+  var showCost = true;
+  try { if (typeof App !== 'undefined' && App.team && typeof App.team.can === 'function') showCost = App.team.can('cost.view'); } catch (e) {}
+  return showCost;
+}
+// Hide/show the cost field's row in the website-product modal (the
+// row itself has no id in index.html, so it is reached from the
+// input — no markup change needed).
+function setWpCostVisible(show){
+  try {
+    var row = $('wpCost') && $('wpCost').closest ? $('wpCost').closest('.fgr') : null;
+    if (row) row.style.display = show ? '' : 'none';
+  } catch (e) {}
 }
 function editWebProduct(id){
   const p=storeProducts.find(function(x){return x.id===id;});
@@ -566,7 +585,9 @@ function editWebProduct(id){
   $('wpCat').value=p.categoryId||p.category||'';
   $('wpPrice').value=p.price||'';
   $('wpBasePrice').value=(p.basePrice!=null)?p.basePrice:'';
-  $('wpCost').value=p.costPrice||'';
+  // 1.1.6 Task 4c: without cost.view the field stays blank — the
+  // recorded cost is never shown in the input.
+  $('wpCost').value=canSeeCost()?(p.costPrice||''):'';
   const inv=storeInventoryMap[p.id]||{};
   $('wpStock').value=(inv.stock!=null)?inv.stock:'';
   $('wpMinStock').value=(p.minStock!=null)?p.minStock:5;
@@ -575,6 +596,7 @@ function editWebProduct(id){
   $('wpImgPreview').innerHTML=$('wpImg').value?`<img src="${escHtml($('wpImg').value)}" style="width:90px;height:90px;object-fit:cover;border-radius:10px">`:'';
   $('wpFeatured').checked=!!p.featured;
   $('mWebProductT').textContent='تعديل المنتج';
+  setWpCostVisible(canSeeCost());
   $('mWebProduct').classList.remove('hidden');
 }
 async function uploadWebProductImage(input){
@@ -613,14 +635,22 @@ async function saveWebProduct(){
     if(basePrice===price) basePrice=null;
   }
   const id=$('wpId').value||fb.newUuid();
-  const cost=parseFloat($('wpCost').value)||0;
+  // 1.1.6 Task 4c: without cost.view the cost field is hidden and
+  // blank, so its value must NOT be saved — it would wipe the
+  // recorded cost to 0. Keep the recorded cost on edit (product,
+  // then inventory record), 0 on a new product. The below-cost
+  // warning is skipped too: its message prints the cost figure.
+  const showCost = canSeeCost();
+  const existingProd = $('wpId').value ? storeProducts.find(function(x){return x.id===id;}) : null;
+  const cost = showCost ? (parseFloat($('wpCost').value)||0)
+    : ((existingProd && existingProd.costPrice) || (storeInventoryMap[id]||{}).costPrice || 0);
   // Below-cost warning (decision D4): the saved price is below the
   // recorded cost — explicit second confirmation, recorded in the
   // audit. No warning when no cost is recorded. The cost is the one
   // typed in this form, falling back to the inventory record.
   const costForCheck=cost>0?cost:((storeInventoryMap[id]||{}).costPrice||0);
   let belowCostConfirmed=false;
-  if(costForCheck>0&&price<costForCheck){
+  if(showCost&&costForCheck>0&&price<costForCheck){
     const ok=await confirmAction('السعر '+curr(price)+' أقل من سعر التكلفة ('+curr(costForCheck)+') — متأكد إنك عايز تحفظه كده؟',{ico:'alert',ok:'تأكيد السعر أقل من التكلفة',danger:true});
     if(!ok) return;
     belowCostConfirmed=true;
@@ -646,7 +676,7 @@ async function saveWebProduct(){
   // first saved, cleared when removed; re-saving a different
   // discounted price does NOT reset it. Same resolve as the Flutter
   // backend (Backend.resolveDiscountSetAt).
-  const existing=$('wpId').value?storeProducts.find(function(x){return x.id===id;}):null;
+  const existing=existingProd;
   const oldBase=existing?existing.basePrice:null;
   const oldOnSale=oldBase!=null&&Number(oldBase)>price;
   const newOnSale=basePrice!=null;

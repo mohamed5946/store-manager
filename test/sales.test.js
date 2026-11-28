@@ -171,3 +171,126 @@ test('COD debts persist across load/save', () => {
   assert.equal(back[0].orderId, 'ORD-A');
   assert.equal(back[0].state, 'created');
 });
+
+// ---- 1.1.6 Task 4c: cost gating in calcPr reports ----
+// Without cost.view no cost/profit figure appears in any calcPr
+// report — the cards, the donut, the per-product table, the store
+// box, and the monthly table. Revenue and expenses still show, and
+// the blanked totals must not let the cost be derived (net/gross/
+// margin are blanked, not just the COGS card). With cost.view
+// everything shows exactly as before.
+const Y4C = new Date().getFullYear();
+function seedCalcPrWorld(ctx) {
+  const els = {
+    prFrom: { value: '' }, prTo: { value: '' },
+    prCards: { innerHTML: '' },
+    prByProd: { innerHTML: '' },
+    expSum: { innerHTML: '' },
+    donutSvg: { innerHTML: '' },
+    donutLabel: { textContent: '' },
+    donutLegend: { innerHTML: '' },
+    monthlyYear: { value: String(Y4C), innerHTML: '' },
+    monthlyTbl: { innerHTML: '' },
+    storeProfitBadge: { textContent: '' },
+    storeProfitBody: { innerHTML: '' },
+    debtList: { innerHTML: '', closest: () => null },
+  };
+  ctx.$ = (id) => els[id] || null;
+  ctx.curr = (n) => 'C' + (n || 0);
+  ctx.fmt = (n) => String(n || 0);
+  ctx.icOrDot = () => '';
+  ctx.es = (ico, text) => text;
+  ctx.requestAnimationFrame = (fn) => { try { fn(); } catch (e) {} };
+  vm.runInContext(`products = [
+    { id: 'p1', name: 'لمبة', costPrice: 60, price: 100, stock: 10 },
+  ];
+  cfg = { currency: 'ج.م', lowStockLimit: 5 };
+  sales = [];
+  purchases = [];
+  expenses = [ { id: 'e1', amount: 10, category: 'إيجار', date: '${Y4C}-01-05' } ];
+  returns = [];
+  orders = [];
+  storeOrders = [];
+  storeAttempts = [];
+  customers = [];
+  buildUnifiedFeed = () => ({ sales: [
+    { id: 's1', date: '${Y4C}-01-10T12:00:00', total: 200, source: 'local',
+      items: [ { productId: 'p1', qty: 2, unitPrice: 100, unitCost: 60, subtotal: 200 } ] }
+  ], customers: [], products: products, missingCostCount: 0, missingCostLines: [] });`, ctx);
+  return els;
+}
+function setNoCostMember(ctx) {
+  vm.runInContext(`App.team.setMyPermissions({ role: 'customer-replies', email: 'cr@store.test',
+    permissions: { pages: ['orders', 'customers', 'incomplete', 'feedback', 'profits'], actions: ['orders.view', 'orders.notes'] } })`, ctx);
+}
+
+test('calcPr: no cost.view → no cost/profit figure in cards, donut, per-product table, monthly table', () => {
+  const ctx = loadModules();
+  const els = seedCalcPrWorld(ctx);
+  setNoCostMember(ctx);
+  vm.runInContext('App.sales.calculateProfit()', ctx);
+  // Cards: revenue 200 + expenses 10 show; COGS 120, gross 80,
+  // net 70, margin 35 must not appear anywhere (a shown net would
+  // let the cost be derived: cost = revenue - expenses - net).
+  assert.ok(els.prCards.innerHTML.includes('data-count="200"'), 'revenue still shows, got: ' + els.prCards.innerHTML);
+  assert.ok(els.prCards.innerHTML.includes('data-count="10"'), 'expenses still show');
+  assert.ok(!els.prCards.innerHTML.includes('data-count="120"'), 'COGS 120 must not leak, got: ' + els.prCards.innerHTML);
+  assert.ok(!els.prCards.innerHTML.includes('data-count="80"'), 'gross profit 80 must not leak');
+  assert.ok(!els.prCards.innerHTML.includes('data-count="70"'), 'net profit 70 must not leak');
+  assert.ok(!els.prCards.innerHTML.includes('data-count="35"'), 'margin 35 must not leak');
+  assert.ok(els.prCards.innerHTML.includes('—'), 'blanked cards show a dash');
+  // Donut: cleared, not drawn with a cost segment or a net label.
+  assert.equal(els.donutSvg.innerHTML, '', 'donut has no segments without cost.view');
+  assert.equal(els.donutLabel.textContent, '—', 'donut label is a dash');
+  assert.equal(els.donutLegend.innerHTML, '', 'donut legend is empty');
+  // Per-product table: revenue shows, cost + profit are dashes.
+  assert.ok(els.prByProd.innerHTML.includes('C200'), 'product revenue still shows, got: ' + els.prByProd.innerHTML);
+  assert.ok(!els.prByProd.innerHTML.includes('C120'), 'product cost 120 must not leak');
+  assert.ok(!els.prByProd.innerHTML.includes('C80'), 'product profit 80 must not leak');
+  // Monthly table: revenue + expenses show, COGS/net/margin blanked.
+  assert.ok(els.monthlyTbl.innerHTML.includes('C200'), 'monthly revenue still shows, got: ' + els.monthlyTbl.innerHTML);
+  assert.ok(els.monthlyTbl.innerHTML.includes('C10'), 'monthly expenses still show');
+  assert.ok(!els.monthlyTbl.innerHTML.includes('C120'), 'monthly COGS 120 must not leak');
+  assert.ok(!els.monthlyTbl.innerHTML.includes('C70'), 'monthly net 70 must not leak');
+  assert.ok(!els.monthlyTbl.innerHTML.includes('35.0'), 'monthly margin must not leak');
+});
+
+test('calcPr: cost.view → all figures show exactly as before', () => {
+  const ctx = loadModules();
+  const els = seedCalcPrWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext('App.sales.calculateProfit()', ctx);
+  assert.ok(els.prCards.innerHTML.includes('data-count="120"'), 'COGS shows, got: ' + els.prCards.innerHTML);
+  assert.ok(els.prCards.innerHTML.includes('data-count="80"'), 'gross shows');
+  assert.ok(els.prCards.innerHTML.includes('data-count="70"'), 'net shows');
+  assert.ok(els.prCards.innerHTML.includes('data-count="35"'), 'margin shows');
+  assert.ok(els.donutSvg.innerHTML.includes('<path'), 'donut is drawn');
+  assert.equal(els.donutLabel.textContent, 'C70', 'donut label is the net profit');
+  assert.ok(els.prByProd.innerHTML.includes('C120'), 'product cost shows');
+  assert.ok(els.prByProd.innerHTML.includes('C80'), 'product profit shows');
+  assert.ok(els.monthlyTbl.innerHTML.includes('C120'), 'monthly COGS shows');
+  assert.ok(els.monthlyTbl.innerHTML.includes('C70'), 'monthly net shows');
+});
+
+test('renderStoreProfit: no cost.view → store revenue shows, cost + gross are dashes', () => {
+  const ctx = loadModules();
+  const els = seedCalcPrWorld(ctx);
+  ctx.StoreFB = { state: { connected: true } };
+  ctx.StoreFBFactory = { computeStoreProfit: () => ({ revenue: 500, cogs: 300, gross: 200, missingCount: 0 }) };
+  setNoCostMember(ctx);
+  vm.runInContext('App.sales.calculateProfit()', ctx);
+  assert.ok(els.storeProfitBody.innerHTML.includes('C500'), 'store revenue still shows, got: ' + els.storeProfitBody.innerHTML);
+  assert.ok(!els.storeProfitBody.innerHTML.includes('C300'), 'store cost 300 must not leak');
+  assert.ok(!els.storeProfitBody.innerHTML.includes('C200'), 'store gross 200 must not leak');
+});
+
+test('renderStoreProfit: cost.view → store cost + gross show', () => {
+  const ctx = loadModules();
+  const els = seedCalcPrWorld(ctx);
+  ctx.StoreFB = { state: { connected: true } };
+  ctx.StoreFBFactory = { computeStoreProfit: () => ({ revenue: 500, cogs: 300, gross: 200, missingCount: 0 }) };
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext('App.sales.calculateProfit()', ctx);
+  assert.ok(els.storeProfitBody.innerHTML.includes('C300'), 'store cost shows, got: ' + els.storeProfitBody.innerHTML);
+  assert.ok(els.storeProfitBody.innerHTML.includes('C200'), 'store gross shows');
+});

@@ -133,3 +133,142 @@ test('rProds: empty-state colspan follows the cost column (9 with, 8 without)', 
   vm.runInContext('App.products.render()', ctx);
   assert.ok(w.pList.innerHTML.includes('colspan="8"'), 'without cost: 8 columns, got: ' + w.pList.innerHTML);
 });
+
+// ---- 1.1.6 Task 4c: website-product edit modal cost gating ----
+// Without cost.view the modal shows no cost field (the row is
+// hidden, the input is blank) and saving an edit keeps the recorded
+// cost — it must never be wiped to 0 by the blanked field. The
+// below-cost confirmation must not run either: its message prints
+// the cost figure. With cost.view the field shows and saves as
+// before, including the below-cost warning.
+function seedWpModalWorld(ctx) {
+  // Real inputs stringify assigned values; the stub must too, or a
+  // number assigned by editWebProduct (e.g. stock 10) breaks the
+  // `.trim()` calls in saveWebProduct.
+  function strEl(v) {
+    let _v = (v == null ? '' : String(v));
+    return {
+      get value() { return _v; },
+      set value(x) { _v = (x == null ? '' : String(x)); },
+      innerHTML: '', style: {}, checked: false,
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    };
+  }
+  const wpCostRow = { style: {} };
+  const wpCost = strEl('');
+  wpCost.closest = () => wpCostRow;
+  const els = {
+    wpId: strEl(''), wpName: strEl(''), wpPrice: strEl(''),
+    wpBasePrice: strEl(''), wpCost,
+    wpStock: strEl(''), wpMinStock: strEl('5'), wpDesc: strEl(''),
+    wpImg: strEl(''), wpImgPreview: { innerHTML: '' },
+    wpFeatured: { checked: false }, wpCat: strEl(''),
+    mWebProductT: { textContent: '' },
+    mWebProduct: { classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } } },
+  };
+  ctx.$ = (id) => els[id] || null;
+  ctx.curr = (n) => 'C' + (n || 0);
+  ctx.escHtml = (s) => String(s == null ? '' : s);
+  ctx.icOrDot = () => '';
+  let lastWrite = null;
+  const confirmCalls = [];
+  ctx.window.StoreFB = {
+    state: { connected: true },
+    newUuid: () => 'wp-new',
+    auditedWrite: async (args) => { lastWrite = args; },
+  };
+  ctx.toast = () => {};
+  ctx.closeM = () => {};
+  ctx.confirmAction = async (msg) => { confirmCalls.push(msg); return true; };
+  vm.runInContext(`storeProducts = [
+    { id: 'wp1', name: 'لمبة', price: 100, basePrice: null, costPrice: 60, description: '', categoryId: 'c1', imageUrl: '', images: [], featured: false, minStock: 5 },
+  ];
+  storeInventoryMap = { wp1: { stock: 10, reserved: 0, costPrice: 60 } };
+  storeCategories = [];`, ctx);
+  return { els, wpCost, wpCostRow, getLastWrite: () => lastWrite, confirmCalls };
+}
+function setNoCostMember4c(ctx) {
+  vm.runInContext(`App.team.setMyPermissions({ role: 'customer-replies', email: 'cr@store.test',
+    permissions: { pages: ['orders', 'customers', 'incomplete', 'feedback', 'website-products'], actions: ['orders.view', 'orders.notes', 'products.edit'] } })`, ctx);
+}
+
+test('editWebProduct: no cost.view → cost field hidden and blank', () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  setNoCostMember4c(ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  assert.equal(w.wpCostRow.style.display, 'none', 'the cost row is hidden');
+  assert.equal(w.wpCost.value, '', 'the cost input is blank, not filled with 60');
+});
+
+test('editWebProduct: cost.view → cost field shown with the recorded cost', () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  assert.notEqual(w.wpCostRow.style.display, 'none', 'the cost row stays visible');
+  assert.equal(String(w.wpCost.value), '60', 'the recorded cost 60 fills the field');
+});
+
+test('openWebProductM: no cost.view → cost field hidden for a new product', () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  setNoCostMember4c(ctx);
+  vm.runInContext('App.products.openWebProduct()', ctx);
+  assert.equal(w.wpCostRow.style.display, 'none', 'the cost row is hidden');
+  assert.equal(w.wpCost.value, '', 'the cost input is blank');
+});
+
+test('saveWebProduct: no cost.view → edit keeps the recorded cost, no below-cost prompt', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  setNoCostMember4c(ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  // The member edits the name/price only; the cost field is blank.
+  vm.runInContext(`$('wpName').value = 'لمبة'; $('wpPrice').value = '100';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  const write = w.getLastWrite();
+  assert.ok(write, 'the save went through');
+  assert.equal(write.writes['products/wp1'].costPrice, 60, 'the recorded cost 60 is preserved, not wiped to 0');
+  assert.equal(w.confirmCalls.length, 0, 'no confirmation ran');
+});
+
+test('saveWebProduct: no cost.view → a below-cost price saves silently, cost figure never shown', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  setNoCostMember4c(ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  // Price 50 is below the recorded cost 60 — the member cannot see
+  // the cost, so no warning may print it.
+  vm.runInContext(`$('wpName').value = 'لمبة'; $('wpPrice').value = '50';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  const write = w.getLastWrite();
+  assert.ok(write, 'the save went through');
+  assert.equal(write.writes['products/wp1'].costPrice, 60, 'the recorded cost is preserved');
+  assert.equal(w.confirmCalls.length, 0, 'no below-cost prompt ran (its message prints the cost)');
+});
+
+test('saveWebProduct: cost.view → below-cost price prompts with the cost, field value saves', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  vm.runInContext(`$('wpName').value = 'لمبة'; $('wpPrice').value = '50'; $('wpCost').value = '60';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  assert.equal(w.confirmCalls.length, 1, 'the below-cost warning ran once');
+  assert.ok(w.confirmCalls[0].includes('C60'), 'the warning shows the cost to a cost.view member: ' + w.confirmCalls[0]);
+  const write = w.getLastWrite();
+  assert.equal(write.writes['products/wp1'].costPrice, 60, 'the field cost saves');
+});
+
+test('saveWebProduct: no cost.view → a new product saves with cost 0', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  setNoCostMember4c(ctx);
+  vm.runInContext('App.products.openWebProduct()', ctx);
+  vm.runInContext(`$('wpName').value = 'لمبة جديدة'; $('wpPrice').value = '100';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  const write = w.getLastWrite();
+  assert.ok(write, 'the save went through');
+  assert.equal(write.writes['products/wp-new'].costPrice, 0, 'a member who cannot see cost cannot set one');
+});
