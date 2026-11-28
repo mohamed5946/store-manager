@@ -8,6 +8,13 @@ globalThis.App = globalThis.App || {};
 function rCusts(){
   const q=($('custSearch')?.value||'').toLowerCase();
   const list=customers.filter(c=>!q||c.name?.toLowerCase().includes(q)||c.phone?.includes(q)||c.email?.toLowerCase().includes(q));
+  // 1.1.6 Task 1: phone-derived store customers (latest non-cancelled
+  // order wins) merge into the same list, marked as store customers
+  // and read-only — their data lives on the order document, so the
+  // eye opens the source order; nothing is copied locally.
+  const derived=(typeof deriveCustomers==='function')
+    ? deriveCustomers(customers, (typeof storeOrders!=='undefined')?storeOrders:[]).filter(c=>!q||c.name?.toLowerCase().includes(q)||c.phone?.includes(q)||c.email?.toLowerCase().includes(q))
+    : [];
   // Cancelled-order store customers (B3): not in the local CRUD — they
   // are listed so they are never dropped, with a dash for any missing
   // field. The row is editable through its source order: the eye opens
@@ -17,8 +24,9 @@ function rCusts(){
   // never copied into the local customers file.
   const storeList=cancelledStoreCustomers().filter(c=>!q||c.name?.toLowerCase().includes(q)||c.phone?.includes(q)||c.email?.toLowerCase().includes(q));
   const localHtml=list.map((c,i)=>`<tr data-id="${c.id}"><td class="ci">${i+1}</td><td style="font-weight:700;cursor:pointer" onclick="openCustHistory('${c.id}')" data-field="name" class="qe-cell" title="اضغط لعرض التاريخ">${c.name}</td><td data-field="phone" class="qe-cell" title="دبل كليك للتعديل">${c.phone||'-'}</td><td data-field="email" class="qe-cell" title="دبل كليك للتعديل">${c.email||'-'}</td><td>${c.address||'-'}</td><td><div class="row-acts"><button class="ra edit" onclick="editCust('${c.id}')">${icOrDot('edit')}</button><button class="ra del" onclick="delCust('${c.id}')">${icOrDot('trash')}</button></div></td></tr>`).join('');
-  const storeHtml=storeList.map((c,i)=>`<tr><td class="ci">${list.length+i+1}</td><td style="font-weight:700">${c.name||'—'} <span class="bx bx-b" style="font-size:9px">متجر · طلب ملغي</span></td><td>${c.phone||'—'}</td><td>${c.email||'—'}</td><td>${c.address||'—'}</td><td><div class="row-acts"><button class="ra view" onclick="showStoreOrderDetail('${c.orderId}')" title="عرض الطلب">${icOrDot('eye')}</button><button class="ra edit" onclick="reopenStoreOrder('${c.orderId}')" title="إعادة فتح الطلب">${icOrDot('undo')}</button></div></td></tr>`).join('');
-  $('cList').innerHTML=(list.length||storeList.length)?(localHtml+storeHtml):'<tr><td colspan="6">'+es(icOrDot('users'),q?'لا توجد نتائج':'لا يوجد عملاء بعد')+'</td></tr>';
+  const derivedHtml=derived.map((c,i)=>`<tr><td class="ci">${list.length+i+1}</td><td style="font-weight:700">${c.name||'—'} <span class="bx bx-b" style="font-size:9px">متجر</span></td><td>${c.phone||'—'}</td><td>${c.email||'—'}</td><td>${c.address||'—'}</td><td><div class="row-acts"><button class="ra view" onclick="showStoreOrderDetail('${c.orderId}')" title="عرض الطلب">${icOrDot('eye')}</button></div></td></tr>`).join('');
+  const storeHtml=storeList.map((c,i)=>`<tr><td class="ci">${list.length+derived.length+i+1}</td><td style="font-weight:700">${c.name||'—'} <span class="bx bx-b" style="font-size:9px">متجر · طلب ملغي</span></td><td>${c.phone||'—'}</td><td>${c.email||'—'}</td><td>${c.address||'—'}</td><td><div class="row-acts"><button class="ra view" onclick="showStoreOrderDetail('${c.orderId}')" title="عرض الطلب">${icOrDot('eye')}</button><button class="ra edit" onclick="reopenStoreOrder('${c.orderId}')" title="إعادة فتح الطلب">${icOrDot('undo')}</button></div></td></tr>`).join('');
+  $('cList').innerHTML=(list.length||derived.length||storeList.length)?(localHtml+derivedHtml+storeHtml):'<tr><td colspan="6">'+es(icOrDot('users'),q?'لا توجد نتائج':'لا يوجد عملاء بعد')+'</td></tr>';
   requestAnimationFrame(initQuickEdits);
 }
 function openCustM(){['cId','cNm','cPh','cEm','cAd','cNt'].forEach(id=>$(id).value='');$('mCustT').textContent='إضافة عميل';$('mCust').classList.remove('hidden');}
@@ -59,15 +67,34 @@ function storeDisc(o){
 // cancelled-order customer that matches nothing local is listed as a
 // store customer (read-only, source 'store'). Missing fields render
 // as a dash where the row is built.
+// 1.1.6 Task 1: the shared phone key. Accepts a customer object
+// ({phone, name}) or a bare phone string. Phones canonicalise
+// through normalizePhone (projection.js: Egyptian mobiles to the
+// 12-digit 20-form, so 015… / +20… / 155… merge to one key); a
+// customer with no phone keys by lowercase name. The key is computed,
+// never stored, so changing the rule re-keys both sides consistently.
 function storeCustKey(c){
-  const ph=String(c.phone||'').replace(/\D/g,'');
+  var ph='', nm='';
+  if(typeof c==='string'){
+    ph=(typeof normalizePhone==='function')?normalizePhone(c):String(c).replace(/\D/g,'');
+  }else if(c){
+    ph=(typeof normalizePhone==='function')?normalizePhone(c.phone||''):String(c.phone||'').replace(/\D/g,'');
+    nm=String(c.name||'').trim().toLowerCase();
+  }
   if(ph) return 'ph:'+ph;
-  const nm=String(c.name||'').trim().toLowerCase();
   return nm?'nm:'+nm:'';
 }
 function cancelledStoreCustomers(){
   const seen={};
   customers.forEach(function(c){ const k=storeCustKey(c); if(k) seen[k]=true; });
+  // 1.1.6 Task 1: a phone that already has a live (non-cancelled)
+  // order is listed once, as a derived customer — the cancelled-order
+  // row must not duplicate it.
+  if(typeof deriveCustomers==='function'&&typeof storeOrders!=='undefined'){
+    try{
+      deriveCustomers(customers, storeOrders).forEach(function(c){ const k=storeCustKey(c); if(k) seen[k]=true; });
+    }catch(e){ /* derivation is best-effort here; rCusts still lists */ }
+  }
   const out=[];
   storeOrders.forEach(function(o){
     if((o.status||'new')!=='cancelled') return;

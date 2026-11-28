@@ -1004,4 +1004,8 @@ App.products = {
   setPromoEndDate,
   saveWebsiteHomepage,
   reloadWebsitePreview,
+  // 1.1.6 Task 1: the unified products feed (local + Firestore +
+  // inventory). The products page merge itself waits for the Task 6
+  // migration; this is the feed the dashboard widgets read.
+  unifiedProducts: function(){ return App.projection.unifiedProducts(); },
 };

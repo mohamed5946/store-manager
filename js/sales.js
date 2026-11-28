@@ -7,14 +7,21 @@ globalThis.App = globalThis.App || {};
 // ════════════════════════════════════════
 function rDash(){
   $('dDate').textContent=new Date().toLocaleDateString('en-US',{weekday:'long',year:'numeric',month:'long',day:'numeric'});
+  // 1.1.6 Task 1: the dashboard reads the unified feed (local manual
+  // sales + projected website orders), never the local arrays alone.
+  const feed=(typeof buildUnifiedFeed==='function')?buildUnifiedFeed():{sales:sales,customers:customers,products:products};
+  const uSales=feed.sales;
   // current period
-  const ts=sales.filter(s=>s.date?.startsWith(td())).reduce((a,s)=>a+(s.total||0),0);
-  const rev=sales.reduce((a,s)=>a+(s.total||0),0);
-  // COGS = كمية مباعة × سعر تكلفة (نفس calcPr)
+  const ts=uSales.filter(s=>s.date?.startsWith(td())).reduce((a,s)=>a+(s.total||0),0);
+  const rev=uSales.reduce((a,s)=>a+(s.total||0),0);
+  // COGS = كمية مباعة × سعر تكلفة (نفس calcPr). A projected line with
+  // no stamped unitCost contributes 0 — never invent a cost from the
+  // local product; the missing-cost count lives on the feed.
   let _cogs=0;
-  sales.forEach(s=>s.items?.forEach(item=>{
+  uSales.forEach(s=>s.items?.forEach(item=>{
     const _p=products.find(p=>p.id===item.productId);
-    _cogs+=(item.unitCost||(_p?.costPrice||0))*(item.qty||0);
+    const _uc=(item.unitCost>0)?item.unitCost:((s.source==='store')?0:(_p?.costPrice||0));
+    _cogs+=_uc*(item.qty||0);
   }));
   // مرتجعات المبيعات تقلل الإيراد، مرتجعات المشتريات تقلل التكلفة
   const _retSaleAmt=returns.filter(r=>r.returnType==='sale').reduce((a,r)=>a+(r.total||0),0);
@@ -23,15 +30,15 @@ function rDash(){
   const netCogs=Math.max(0,_cogs-_retPurchAmt);
   const exp=expenses.reduce((a,e)=>a+(parseFloat(e.amount)||0),0);
   const pr=netRev-netCogs-exp;
-  const ls=products.filter(p=>(p.stock||0)<=(cfg.lowStockLimit||5));
+  const ls=feed.products.filter(p=>(p.stock||0)<=(cfg.lowStockLimit||5));
   const late=orders.filter(o=>getOrderStatus(o)==='late').length;
 
   // last 30 days vs previous 30 days comparison
   const now=new Date(),d30=new Date(now);d30.setDate(d30.getDate()-30);
   const d60=new Date(now);d60.setDate(d60.getDate()-60);
   const k30=d30.toISOString().split('T')[0],k60=d60.toISOString().split('T')[0],kNow=now.toISOString().split('T')[0];
-  const cur30=sales.filter(s=>s.date>=k30+'T00:00:00'&&s.date<=kNow+'T23:59:59').reduce((a,s)=>a+(s.total||0),0);
-  const prev30=sales.filter(s=>s.date>=k60+'T00:00:00'&&s.date<k30+'T00:00:00').reduce((a,s)=>a+(s.total||0),0);
+  const cur30=uSales.filter(s=>s.date>=k30+'T00:00:00'&&s.date<=kNow+'T23:59:59').reduce((a,s)=>a+(s.total||0),0);
+  const prev30=uSales.filter(s=>s.date>=k60+'T00:00:00'&&s.date<k30+'T00:00:00').reduce((a,s)=>a+(s.total||0),0);
   const cmpPct=(ref,cur)=>{
     if(!ref&&!cur) return {pct:0,cls:'eq',arrow:'—'};
     if(!ref) return {pct:100,cls:'up',arrow:ic('arrowUp')};
@@ -41,9 +48,10 @@ function rDash(){
   const cRev=cmpPct(prev30,cur30);
   const prevProds=products.length; // static comparison placeholder
 
-  // حساب الديون
-  const totalDebt=sales.filter(s=>s.payStatus==='unpaid'||s.payStatus==='partial').reduce((a,s)=>a+(s.payStatus==='unpaid'?s.total:(s.total-(s.partialAmt||0))),0);
-  const debtCount=sales.filter(s=>s.payStatus==='unpaid'||s.payStatus==='partial').length;
+  // حساب الديون — local unpaid/partial + delivered-but-unpaid COD
+  // (projected sales carry payStatus 'unpaid' only when delivered).
+  const totalDebt=uSales.filter(s=>s.payStatus==='unpaid'||s.payStatus==='partial').reduce((a,s)=>a+(s.payStatus==='unpaid'?s.total:(s.total-(s.partialAmt||0))),0);
+  const debtCount=uSales.filter(s=>s.payStatus==='unpaid'||s.payStatus==='partial').length;
   $('dStats').innerHTML=`
     <div class="sc cb" onclick="nav('sales')" style="cursor:pointer"><div class="sc-iw">${icOrDot('cart')}</div><div class="sc-v" data-count="${ts}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_today_sales')}</div><div class="sc-bar"></div></div>
     <div class="sc cg" onclick="nav('sales')" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v" data-count="${rev}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_total_rev')}</div><div class="sc-cmp ${cRev.cls}">${cRev.arrow} ${cRev.pct}% vs 30 ${isArabic?'يوم سابق':'days ago'}</div><div class="sc-bar"></div></div>
@@ -51,12 +59,12 @@ function rDash(){
     <div class="sc ${totalDebt>0?'cr':'cg'}" onclick="nav('profits')" style="cursor:pointer"><div class="sc-iw">${icOrDot('dot-r')}</div><div class="sc-v ${totalDebt>0?'mr':'mg'}" data-count="${totalDebt}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">الديون المستحقة</div>${totalDebt>0?`<div class="sc-cmp dn">${debtCount} فاتورة آجلة</div>`:''}<div class="sc-bar"></div></div>
     <div class="sc cp" onclick="nav('inventory')" style="cursor:pointer"><div class="sc-iw">${icOrDot('box')}</div><div class="sc-v" data-count="${products.length}" data-prefix="" data-suffix="">0</div><div class="sc-l">${t('stat_products')}</div><div class="sc-bar"></div></div>
     <div class="sc ${late>0?'cr':'cg'}" onclick="nav('orders')" style="cursor:pointer"><div class="sc-iw">${icOrDot('truck')}</div><div class="sc-v ${late>0?'mr':'mg'}" data-count="${late}" data-prefix="" data-suffix="${late>0?' '+t('stat_late'):' '+t('stat_updated')}">0</div><div class="sc-l">${t('stat_delivery')}</div><div class="sc-bar"></div></div>
-    <div class="sc cn" onclick="nav('customers')" style="cursor:pointer"><div class="sc-iw">${icOrDot('users')}</div><div class="sc-v" data-count="${customers.length+cancelledStoreCustomers().length}" data-prefix="" data-suffix="">0</div><div class="sc-l">${t('stat_customers')}</div><div class="sc-bar"></div></div>`;
+    <div class="sc cn" onclick="nav('customers')" style="cursor:pointer"><div class="sc-iw">${icOrDot('users')}</div><div class="sc-v" data-count="${feed.customers.length+cancelledStoreCustomers().length}" data-prefix="" data-suffix="">0</div><div class="sc-l">${t('stat_customers')}</div><div class="sc-bar"></div></div>`;
   // animate counters
   animateCounters();
   $('lsList').innerHTML=ls.length?ls.map(p=>`<div class="ls-i"><div class="ls-n"><span class="sd sd-r"></span>${p.name}</div><span class="bx bx-r">${p.stock||0} ${p.unit||t('unit_piece')}</span></div>`).join(''):es(icOrDot('check'),t('stock_ok'));
   // smooth curve chart
-  const days=[];for(let i=6;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);const k=d.toISOString().split('T')[0];days.push({l:d.toLocaleDateString(isArabic?'ar-EG':'en-US',{weekday:'short'}),v:sales.filter(s=>s.date?.startsWith(k)).reduce((a,s)=>a+(s.total||0),0)});}
+  const days=[];for(let i=6;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);const k=d.toISOString().split('T')[0];days.push({l:d.toLocaleDateString(isArabic?'ar-EG':'en-US',{weekday:'short'}),v:uSales.filter(s=>s.date?.startsWith(k)).reduce((a,s)=>a+(s.total||0),0)});}
   drawCurveChart('sCh', days);
   // delivery today — local orders + store orders due today
   const todayOrds=orders.filter(o=>o.dueDate===td());
@@ -64,26 +72,20 @@ function rDash(){
   const todayHtml=todayOrds.map(o=>{const c=customers.find(x=>x.id===o.customerId);return`<div class="ls-i"><div class="ls-n">${c?.name||o.customerName||'-'}</div>${statusPill(o)}</div>`;}).join('')
     +todayStore.map(o=>{const st=o.status||'new';return`<div class="ls-i"><div class="ls-n">${(o.customer&&o.customer.name)||'-'} <span class="bx bx-b" style="font-size:9px">متجر</span></div><span class="ds ${STORE_STATUS_CLASS[st]||'ds-pend'}"><span class="ds-dot"></span>${STORE_STATUS_LABEL[st]||st}</span></div>`;}).join('');
   $('dDelivery').innerHTML=(todayOrds.length||todayStore.length)?todayHtml:es(icOrDot('box'),t('no_deliveries_today'));
-  // delivery rate
-  const total=orders.length,delivered=orders.filter(o=>o.status==='delivered').length;
+  // delivery rate — local orders + live (non-cancelled) store orders
+  const total=orders.length+storeOrders.filter(o=>o.status!=='cancelled'&&o.status!=='expired').length;
+  const delivered=orders.filter(o=>o.status==='delivered').length+storeOrders.filter(o=>o.status==='delivered').length;
   const rate=total?Math.round((delivered/total)*100):0;
   $('dDeliveryRate').innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:14px;font-weight:700;color:var(--t2)">${t('delivery_rate_lbl')}</span><span style="font-size:28px;font-weight:900;font-family:'JetBrains Mono',monospace;color:${rate>=70?'var(--grn)':rate>=40?'var(--goldtx)':'var(--red)'}">${rate}%</span></div><div class="progress-wrap"><div class="progress-bar" style="width:${rate}%"></div></div><div style="display:flex;justify-content:space-between;margin-top:8px;font-size:11px;color:var(--t3)"><span>${icOrDot('check')} ${t('delivered_lbl')}: ${delivered}</span><span>${icOrDot('box')} ${t('total_lbl')}: ${total}</span></div>`;
-  // recent sales
-  const rec=[...sales].sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,8);
-  $('rSales').innerHTML=rec.length?rec.map(s=>{const c=customers.find(x=>x.id===s.customerId);return`<tr><td><span class="ci">#${s.id?.slice(-6)}</span></td><td style="font-weight:600">${c?.name||s.customerName||t('cash')}</td><td>${fdt(s.date)}</td><td class="mn-t mg">${curr(s.total)}</td><td><span class="bx bx-g">${icOrDot('check')} ${t('completed')}</span></td></tr>`;}).join(''):`<tr><td colspan="5" style="text-align:center;padding:30px;color:var(--t3)">${t('no_sales_yet')}</td></tr>`;
-  // top 5 customers — local sales + non-cancelled store orders
-  // (store customers keyed by phone, else name; cancelled orders
-  // never count as revenue, so they never rank here)
+  // recent sales — unified feed, projected rows marked as store sales
+  const rec=[...uSales].sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,8);
+  $('rSales').innerHTML=rec.length?rec.map(s=>{const c=customers.find(x=>x.id===s.customerId);return`<tr><td><span class="ci">#${s.source==='store'?String(s.orderId||'').slice(-6):s.id?.slice(-6)}</span></td><td style="font-weight:600">${c?.name||s.customerName||t('cash')}${s.source==='store'?' <span class="bx bx-b" style="font-size:9px">متجر</span>':''}</td><td>${fdt(s.date)}</td><td class="mn-t mg">${curr(s.total)}</td><td><span class="bx bx-g">${icOrDot('check')} ${t('completed')}</span></td></tr>`;}).join(''):`<tr><td colspan="5" style="text-align:center;padding:30px;color:var(--t3)">${t('no_sales_yet')}</td></tr>`;
+  // top 5 customers — one unified feed (the old per-source merges are
+  // gone: projected sales carry customerId 'store:<key>' and their
+  // amountDue as total, so one loop covers both sources).
   const custTotals={};
   const custNames={};
-  sales.forEach(s=>{if(s.customerId) custTotals[s.customerId]=(custTotals[s.customerId]||0)+(s.total||0);});
-  storeOrders.forEach(o=>{
-    if(o.status==='cancelled'||o.status==='expired') return;
-    const c=storeCust(o);
-    const key=storeCustKey(c)||('ord:'+(o.id||''));
-    custTotals[key]=(custTotals[key]||0)+(o.total||0);
-    custNames[key]=c.name||'عميل المتجر';
-  });
+  uSales.forEach(s=>{if(!s.customerId) return; custTotals[s.customerId]=(custTotals[s.customerId]||0)+(s.total||0); if(s.customerName) custNames[s.customerId]=s.customerName;});
   const top5=Object.entries(custTotals).sort((a,b)=>b[1]-a[1]).slice(0,5);
   const maxT=top5[0]?.[1]||1;
   $('dTopCusts').innerHTML=top5.length?top5.map(([cid,amt],i)=>{
@@ -110,7 +112,7 @@ function rDash(){
     const d=new Date(); d.setMonth(d.getMonth()-i);
     const mStr=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
     const mName=d.toLocaleDateString('ar-EG',{month:'long'});
-    const mRev=sales.filter(s=>s.date?.startsWith(mStr)).reduce((a,s)=>a+(s.total||0),0);
+    const mRev=uSales.filter(s=>s.date?.startsWith(mStr)).reduce((a,s)=>a+(s.total||0),0);
     const mExp=expenses.filter(e=>e.date?.startsWith(mStr)).reduce((a,e)=>a+(parseFloat(e.amount)||0),0);
     months3.push({mName,mRev,mExp});
   }
@@ -196,7 +198,13 @@ function rSales(){
   // populate customer filter
   const cf=$('sCustFilter');
   if(cf){const cv=cf.value;cf.innerHTML='<option value="">الكل</option>'+customers.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');cf.value=cv;}
-  let l=[...sales].sort((a,b)=>new Date(b.date)-new Date(a.date));
+  // 1.1.6 Task 1: manual sales + projected website orders in one
+  // list, source marked per row. The customer filter lists local
+  // customers only, so a set filter hides the projected rows (their
+  // customerId is 'store:<key>'); the date and payment filters apply
+  // to both sources (projected payStatus is paid/unpaid/pending).
+  const feed=(typeof buildUnifiedFeed==='function')?buildUnifiedFeed():{sales:sales};
+  let l=[...feed.sales].sort((a,b)=>new Date(b.date)-new Date(a.date));
   const fr=$('sfr')?.value,to=$('sto')?.value;
   const custF=$('sCustFilter')?.value, payF=$('sPayFilter')?.value;
   if(fr)l=l.filter(s=>s.date>=fr);
@@ -204,8 +212,21 @@ function rSales(){
   if(custF)l=l.filter(s=>s.customerId===custF);
   if(payF)l=l.filter(s=>(s.payStatus||'paid')===payF);
   const grandTotal=l.reduce((a,s)=>a+(s.total||0),0);
-  const payLbl={paid:'<span class="bx bx-g">'+ic('check')+'مدفوع</span>',partial:'<span class="bx bx-o"><span class="dot dot-o"></span> جزئي</span>',unpaid:'<span class="bx bx-r"><span class="dot dot-r"></span> آجل</span>'};
-  $('sList').innerHTML=(l.length?l.map(s=>{const c=customers.find(x=>x.id===s.customerId);const ps=s.payStatus||'paid';return`<tr>
+  const payLbl={paid:'<span class="bx bx-g">'+ic('check')+'مدفوع</span>',partial:'<span class="bx bx-o"><span class="dot dot-o"></span> جزئي</span>',unpaid:'<span class="bx bx-r"><span class="dot dot-r"></span> آجل</span>',pending:'<span class="bx bx-o"><span class="dot dot-o"></span> قيد التنفيذ</span>'};
+  $('sList').innerHTML=(l.length?l.map(s=>{
+    if(s.source==='store'){
+      const ps=s.payStatus||'pending';
+      return`<tr>
+        <td><span class="ci">${getInvDisplay(s.orderId)}</span> <span class="bx bx-b" style="font-size:9px">متجر</span></td>
+        <td style="font-weight:600">${s.customerName||'عميل المتجر'}</td>
+        <td>${fdt(s.date)}</td><td>${s.items?.length||0} صنف</td>
+        <td class="mn-t mg">${curr(s.total)}</td>
+        <td>${payLbl[ps]||payLbl.pending}</td>
+        <td style="color:var(--t2)">طلب متجر ${s.status||''}</td>
+        <td><div class="row-acts"><button class="ra view" onclick="showStoreOrderDetail('${s.sourceOrderId}')" title="عرض الطلب">${icOrDot('eye')}</button><button class="ra view" onclick="printStoreOrder('${s.sourceOrderId}')" title="طباعة">${icOrDot('printer')}</button></div></td>
+      </tr>`;
+    }
+    const c=customers.find(x=>x.id===s.customerId);const ps=s.payStatus||'paid';return`<tr>
     <td><span class="ci">${getInvDisplay(s.id,s.invNum)}</span></td>
     <td style="font-weight:600;cursor:pointer" onclick="openCustHistory('${s.customerId}')" title="تاريخ العميل">${c?.name||s.customerName||'نقدي'}</td>
     <td>${fdt(s.date)}</td><td>${s.items?.length||0} صنف</td>
@@ -501,16 +522,21 @@ async function delRet(id){
 // ════════════════════════════════════════
 function calcPr(){
   const fr=$('prFrom')?.value,to=$('prTo')?.value;
-  let fS=[...sales],fP=[...purchases],fE=[...expenses];
+  // 1.1.6 Task 1: profits read the unified feed (local + projected).
+  const feed=(typeof buildUnifiedFeed==='function')?buildUnifiedFeed():{sales:sales,missingCostCount:0,missingCostLines:[]};
+  let fS=[...feed.sales],fP=[...purchases],fE=[...expenses];
   if(fr){fS=fS.filter(s=>s.date>=fr);fP=fP.filter(p=>p.date>=fr);fE=fE.filter(e=>e.date>=fr);}
   if(to){fS=fS.filter(s=>s.date<=to+'T23:59:59');fP=fP.filter(p=>p.date<=to+'T23:59:59');fE=fE.filter(e=>e.date<=to+'T23:59:59');}
   const rev=fS.reduce((a,s)=>a+(s.total||0),0);
-  // تكلفة البضاعة المباعة فعلاً = كمية مباعة × سعر تكلفة المنتج
+  // تكلفة البضاعة المباعة فعلاً = كمية مباعة × سعر تكلفة المنتج.
+  // Projected lines use only their stamped unitCost: a missing stamp
+  // contributes 0 and is counted in the missing-cost note below —
+  // the local costPrice is never substituted for a store order.
   let cogs=0;
   fS.forEach(s=>s.items?.forEach(item=>{
     const prod=products.find(p=>p.id===item.productId);
     // unitCost محفوظ في الفاتورة وقت البيع — أدق من costPrice الحالي
-    const unitCost=(item.unitCost>0)?item.unitCost:(prod?.costPrice||0);
+    const unitCost=(item.unitCost>0)?item.unitCost:((s.source==='store')?0:(prod?.costPrice||0));
     cogs+=unitCost*(item.qty||0);
   }));
   // مرتجعات مبيعات في الفترة تقلل الإيراد
@@ -538,29 +564,45 @@ function calcPr(){
   animateCounters();
   // donut chart
   drawDonut(rev, cost, exp, net);
-  const bp={};fS.forEach(s=>s.items?.forEach(item=>{if(!bp[item.productId])bp[item.productId]={qty:0,rev:0,cost:0};bp[item.productId].qty+=item.qty;bp[item.productId].rev+=item.subtotal||0;}));fP.forEach(p=>p.items?.forEach(item=>{if(bp[item.productId])bp[item.productId].cost+=(item.unitCost||0)*item.qty;}));
-  // Store orders in the same period (B6): same cost rule — the item's
-  // unitCost, else the local product's costPrice. A missing cost is
-  // never invented: the product's cost/profit show a dash instead.
+  // Per-product table — built from the unified feed only (the old
+  // store merge is gone, and cost now comes from the sale lines'
+  // stamped unitCost, the same rule as the headline COGS above —
+  // not from total purchase cost, which overstated cost for products
+  // bought in bulk. A line without a cost flags the row approximate.
+  const bp={};
+  fS.forEach(s=>s.items?.forEach(item=>{
+    if(!bp[item.productId])bp[item.productId]={qty:0,rev:0,cost:0};
+    bp[item.productId].qty+=item.qty;
+    bp[item.productId].rev+=item.subtotal||0;
+    const prod=products.find(p=>p.id===item.productId);
+    const uc=(item.unitCost>0)?item.unitCost:((s.source==='store')?0:(prod?.costPrice||0));
+    if(uc>0) bp[item.productId].cost+=uc*item.qty;
+    else bp[item.productId].missingCost=true;
+  }));
+  // 1.1.6 Task 1: the per-product store merge is REMOVED (design:
+  // no screen merges local and store data outside the unified feed).
+  // The projected sales are already inside fS, so merging
+  // storeProfit.byProduct here would double-count them. The store
+  // box itself (renderStoreProfit) stays until the Task 5 gate
+  // demotes it to a reconciliation line.
   let storeProfit=null;
   if(window.StoreFBFactory&&window.StoreFBFactory.computeStoreProfit){
     storeProfit=window.StoreFBFactory.computeStoreProfit(storeOrders,products,{from:fr,to:to});
-    Object.entries(storeProfit.byProduct).forEach(function(entry){
-      var pid=entry[0], d=entry[1];
-      if(!bp[pid]) bp[pid]={qty:0,rev:0,cost:0};
-      bp[pid].qty+=d.qty; bp[pid].rev+=d.rev;
-      if(d.missingCost) bp[pid].missingCost=true; else bp[pid].cost+=d.cost;
-    });
   }
   renderStoreProfit(storeProfit);
+  // Missing-cost note: projected lines without a stamped unitCost are
+  // approximate — the count and the viewable list live here.
+  if(feed.missingCostCount>0){
+    $('prCards').innerHTML+=`<div class="pr-c"><div class="pr-l">${icOrDot('alert')} أصناف بدون سعر تكلفة (تقريبي)</div><div style="font-size:13px;color:var(--t2);margin-top:4px">${feed.missingCostCount} صنف في طلبات المتجر بدون سعر تكلفة — مستبعدة من التكلفة. <button class="btn btn-g btn-sm" onclick="showMissingCostList()">عرض القايمة</button></div></div>`;
+  }
   renderSalesByPeriod();
   const bpSorted=Object.entries(bp).sort((a,b)=>(b[1].rev-b[1].cost)-(a[1].rev-a[1].cost));
   $('prByProd').innerHTML=bpSorted.map(([pid,d],i)=>{const prod=products.find(p=>p.id===pid),pr=d.rev-d.cost;return`<tr><td style="font-weight:700">${prod?.name||pid}</td><td style="text-align:center">${d.qty}</td><td class="mn-t mg">${curr(d.rev)}</td><td class="mn-t mr">${d.missingCost?'—':curr(d.cost)}</td><td class="mn-t ${d.missingCost?'':(pr>=0?'mo2':'mr')}" style="font-weight:700" title="${d.missingCost?'سعر التكلفة ناقص لصنف أو أكثر — الربح غير محسوب':''}">${d.missingCost?'—':curr(pr)}</td></tr>`;}).join('')||'<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--t3)">لا توجد بيانات</td></tr>';
   const bc={};fE.forEach(e=>{bc[e.category]=(bc[e.category]||0)+parseFloat(e.amount||0);});
   $('expSum').innerHTML=Object.entries(bc).map(([c,a])=>`<tr><td>${c}</td><td class="mn-t mr">${curr(a)}</td></tr>`).join('')||'<tr><td colspan="2" style="text-align:center;padding:20px;color:var(--t3)">لا توجد مصروفات</td></tr>';
   calcDebt();
-  initMonthlyYear();
-  renderMonthly();
+  initMonthlyYear(fS);
+  renderMonthly(fS);
 }
 // Store account card (B6): revenue + cost of goods + gross for the
 // realised store orders in the period. Cost is '—' when every costed
@@ -618,25 +660,32 @@ function openSupHistory(supId){
 }
 
 function calcDebt(){
-  // اجمع الفواتير الآجلة أو الجزئية
+  // اجمع الفواتير الآجلة أو الجزئية — unified feed, so delivered-but-
+  // unpaid COD orders (projected, payStatus 'unpaid') count as debts
+  // next to the local ones. A store debt row opens its source order.
   const debtMap={};
-  sales.filter(s=>s.payStatus==='unpaid'||s.payStatus==='partial').forEach(s=>{
+  const uSales=(typeof buildUnifiedFeed==='function')?buildUnifiedFeed().sales:sales;
+  uSales.filter(s=>s.payStatus==='unpaid'||s.payStatus==='partial').forEach(s=>{
     const key=s.customerId||'cash';
-    if(!debtMap[key]) debtMap[key]={name:s.customerName||'نقدي',count:0,total:0,paid:0};
+    if(!debtMap[key]) debtMap[key]={name:s.customerName||'نقدي',count:0,total:0,paid:0,source:s.source||'local',orderId:s.sourceOrderId||''};
     debtMap[key].count++;
     debtMap[key].total+=s.total||0;
     debtMap[key].paid+=s.payStatus==='partial'?(s.partialAmt||0):0;
+    if(s.source==='store') debtMap[key].orderId=s.sourceOrderId||debtMap[key].orderId;
   });
   const rows=Object.entries(debtMap).sort((a,b)=>(b[1].total-b[1].paid)-(a[1].total-a[1].paid));
   $('debtList').innerHTML=rows.length?rows.map(([cid,d])=>{
     const remain=d.total-d.paid;
+    const viewBtn=d.source==='store'
+      ?`<button class="btn btn-g btn-sm" onclick="showStoreOrderDetail('${d.orderId}')">عرض الطلب</button>`
+      :`<button class="btn btn-g btn-sm" onclick="nav('sales');setTimeout(()=>{$('sCustFilter').value='${cid}';rSales()},100)">عرض الفواتير</button>`;
     return`<tr>
-      <td style="font-weight:700;cursor:pointer" onclick="openCustHistory('${cid}')" title="عرض التاريخ">${d.name}</td>
+      <td style="font-weight:700;cursor:pointer" onclick="openCustHistory('${cid}')" title="عرض التاريخ">${d.name}${d.source==='store'?' <span class="bx bx-b" style="font-size:9px">متجر</span>':''}</td>
       <td style="text-align:center">${d.count}</td>
       <td class="mn-t mg">${curr(d.total)}</td>
       <td class="mn-t mo2">${curr(d.paid)}</td>
       <td class="mn-t mr" style="font-weight:700">${curr(remain)}</td>
-      <td><button class="btn btn-g btn-sm" onclick="nav('sales');setTimeout(()=>{$('sCustFilter').value='${cid}';rSales()},100)">عرض الفواتير</button></td>
+      <td>${viewBtn}</td>
     </tr>`;
   }).join(''):`<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--t3)">${icOrDot('check')} لا توجد ديون مستحقة</td></tr>`;
 }
@@ -644,22 +693,36 @@ function calcDebt(){
 // ════════════════════════════════════════
 // MONTHLY / ANNUAL REPORT
 // ════════════════════════════════════════
-function initMonthlyYear(){
+// 1.1.6 Task 1: the viewable missing-cost list. Shows every
+// projected line without a stamped unitCost (order, product, qty) so
+// the owner can see exactly which lines the profit is approximate for.
+function showMissingCostList(){
+  const feed=(typeof buildUnifiedFeed==='function')?buildUnifiedFeed():null;
+  const list=feed?feed.missingCostLines:[];
+  if(!list.length){ toast('مفيش أصناف ناقصة تكلفة'); return; }
+  const rows=list.map(l=>`<tr><td><span class="ci">#${escHtml(String(l.orderId||'').slice(-6))}</span></td><td style="font-weight:700">${escHtml(l.name||l.productId||'-')}</td><td style="text-align:center">${l.qty||0}</td></tr>`).join('');
+  showInfoModal('أصناف بدون سعر تكلفة',
+    `<div style="font-size:13px;color:var(--t2);margin-bottom:10px">دي الطلبات اللي اتعملت قبل ما يتختم سعر التكلفة على السطور — الربح بتاعها تقريبي لأن التكلفة مستبعدة.</div>
+    <table><thead><tr><th>الطلب</th><th>الصنف</th><th>الكمية</th></tr></thead><tbody>${rows}</tbody></table>`);
+}
+
+function initMonthlyYear(list){
   const sel=$('monthlyYear'); if(!sel) return;
   const years=new Set();
   const curY=new Date().getFullYear();
-  sales.forEach(s=>{if(s.date) years.add(s.date.slice(0,4));});
+  (list||sales).forEach(s=>{if(s.date) years.add(s.date.slice(0,4));});
   expenses.forEach(e=>{if(e.date) years.add(e.date.slice(0,4));});
   if(!years.size) years.add(String(curY));
   sel.innerHTML=[...years].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${y==curY?'selected':''}>${y}</option>`).join('');
 }
-function renderMonthly(){
+function renderMonthly(list){
   const yr=$('monthlyYear')?.value||new Date().getFullYear();
   const months=['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
   let totRev=0,totCogs=0,totExp=0;
+  const uSales=list||sales;
   const rows=months.map((mName,mi)=>{
     const mStr=yr+'-'+String(mi+1).padStart(2,'0');
-    const mSales=sales.filter(s=>s.date?.startsWith(mStr));
+    const mSales=uSales.filter(s=>s.date?.startsWith(mStr));
     const mExps=expenses.filter(e=>e.date?.startsWith(mStr));
     const rev=mSales.reduce((a,s)=>a+(s.total||0),0);
     const retAmt=returns.filter(r=>r.returnType==='sale'&&r.date?.startsWith(mStr)).reduce((a,r)=>a+(r.total||0),0);
@@ -667,7 +730,8 @@ function renderMonthly(){
     let cogs=0;
     mSales.forEach(s=>s.items?.forEach(item=>{
       const prod=products.find(p=>p.id===item.productId);
-      cogs+=(item.unitCost||(prod?.costPrice||0))*(item.qty||0);
+      const uc=(item.unitCost>0)?item.unitCost:((s.source==='store')?0:(prod?.costPrice||0));
+      cogs+=uc*(item.qty||0);
     }));
     const exp=mExps.reduce((a,e)=>a+(parseFloat(e.amount)||0),0);
     const net=netRev-cogs-exp;
@@ -1188,6 +1252,7 @@ App.sales = {
   delRet,
   calculateProfit: calcPr,
   renderStoreProfit,
+  showMissingCostList,
   openSupplierHistory: openSupHistory,
   calculateDebt: calcDebt,
   initMonthlyYear,
