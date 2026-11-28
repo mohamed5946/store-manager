@@ -221,6 +221,7 @@ function installPermissionRefresh() {
 // rule is isAdmin()-only, so a manager login sees the admin-only note.
 function rTeam(){
   renderTeamForm();
+  renderTeamLimitationNotice();
   const tb = $('teamList'); if (!tb) return;
   if (teamDenied) {
     tb.innerHTML='<tr><td colspan="5">'+es(icOrDot('lock'),'عرض الفريق متاح لحساب الأدمن فقط')+'</td></tr>';
@@ -232,6 +233,27 @@ function rTeam(){
   }).join(''):'<tr><td colspan="5">'+es(icOrDot('users'),'مفيش أعضاء فريق لسه')+'</td></tr>';
 }
 let teamMembers=[], teamDenied=false;
+
+// 1.1.6 fix round (N1): the Team page says in plain language that
+// page permissions hide pages inside the app — they do not block
+// data access for old app versions; update the app to enforce them.
+// Plain text (textContent), injected above the table like the form
+// host, so the page never implies the picks are access control.
+function renderTeamLimitationNotice(){
+  if (typeof document === 'undefined' || !document.getElementById) return;
+  var page = document.getElementById('pg-team');
+  if (!page) return;
+  var note = document.getElementById('teamLimitNote');
+  if (!note) {
+    note = document.createElement('div');
+    note.id = 'teamLimitNote';
+    note.style.cssText = 'font-size:12px;color:var(--t2);background:var(--bg2);border-radius:10px;padding:10px 14px;margin-bottom:12px;line-height:1.8';
+    var tableCard = page.querySelector('.cd');
+    if (tableCard) page.insertBefore(note, tableCard);
+    else page.appendChild(note);
+  }
+  note.textContent = 'صلاحيات الصفحات بتخفي الصفحات جوه البرنامج بس — مش بتمنع الوصول للبيانات من نسخة قديمة من البرنامج. حدّث البرنامج عند كل عضو عشان الصلاحيات تتطبق عليه.';
+}
 
 // ── Team form (owner only, JS-injected — index.html is not in Task 4's file list) ──
 // The UID comes from the Console creation receipt: the Auth account

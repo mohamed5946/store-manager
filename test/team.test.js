@@ -356,3 +356,31 @@ test('submitTeamForm: the whole submit goes through the outbox — no direct pro
   assert.equal(outbox[0].email, 'ahmed@store.test');
   assert.equal(outbox[0].role, 'sales-manager');
 });
+
+// ---- 1.1.6 fix round, N1: the Team page says in plain language
+// that page permissions hide pages inside the app but do not block
+// data access for old app versions — update the app to enforce them.
+test('rTeam: the page-permissions limitation notice shows in plain language (N1)', () => {
+  const ctx = loadModules();
+  const registry = {};
+  ctx.document.createElement = () => {
+    const el = ctx._makeEl();
+    Object.defineProperty(el, 'id', {
+      get() { return el._id; },
+      set(v) { el._id = v; if (v) registry[v] = el; },
+    });
+    return el;
+  };
+  const page = ctx._makeEl();
+  page.querySelector = () => null; // no table card: the notice appends to the page
+  page.appendChild = () => {};
+  page.insertBefore = () => {};
+  ctx._els['pg-team'] = page;
+  ctx._els.teamList = ctx._makeEl();
+  vm.runInContext('App.team.render()', ctx);
+  const note = registry.teamLimitNote;
+  assert.ok(note, 'rTeam renders the limitation notice');
+  assert.ok(note.textContent.includes('بتخفي الصفحات جوه البرنامج'), 'the notice says permissions only hide pages, got: ' + note.textContent);
+  assert.ok(note.textContent.includes('نسخة قديمة'), 'the notice says old versions are not blocked, got: ' + note.textContent);
+  assert.ok(note.textContent.includes('حدّث'), 'the notice says to update the app, got: ' + note.textContent);
+});
