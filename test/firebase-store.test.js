@@ -1443,6 +1443,19 @@ test('saveGovernorates: merge-only — an unrelated field on the doc survives; 2
   await assert.rejects(fb.saveGovernorates(tooMany), /27/);
 });
 
+test('saveWaybillData: merge-only — the waybill doc holds brand/company/phone; an unrelated field survives', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['storeSettings/waybill'] = { note: 'keep-me' };
+  await fb.saveWaybillData({ brandName: 'متجري', deliveryCompanyName: 'شركة النيل', contactPhone: '01000000000' });
+  const doc = fake._store['storeSettings/waybill'];
+  assert.equal(doc.brandName, 'متجري');
+  assert.equal(doc.deliveryCompanyName, 'شركة النيل');
+  assert.equal(doc.contactPhone, '01000000000');
+  assert.equal(doc.note, 'keep-me', 'merge-only: unrelated fields survive');
+  await fb.saveWaybillData({ brandName: '', deliveryCompanyName: '', contactPhone: '' });
+  assert.equal(fake._store['storeSettings/waybill'].contactPhone, '01557887719', 'an empty phone falls back to the default');
+});
+
 test('saveDeletionConfig: 0–365 accepted, out of range rejected; getDeletionConfig defaults to 0', async () => {
   const { fake, fb } = await signedInFb();
   assert.deepEqual(await fb.getDeletionConfig(), { autoDeleteDays: 0 });

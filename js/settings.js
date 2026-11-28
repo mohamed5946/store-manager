@@ -462,6 +462,235 @@ async function downloadAndInstallUpdate(){
 // SETTINGS
 // ════════════════════════════════════════
 async function saveCfg(){cfg.companyName=$('cfgCo').value.trim()||'Store Manager';cfg.currency=$('cfgCur').value;cfg.lowStockLimit=parseInt($('cfgLs').value)||5;cfg.address=$('cfgAd').value;cfg.phone=$('cfgPh').value;cfg.email=$('cfgEm').value;cfg.payTerms=$('cfgPayTerms')?.value||'';cfg.invNote=$('cfgInvNote')?.value||'';if(window.api)await window.api.saveConfig(cfg);applyBrand();saveAll();SFX.success();toast('تم حفظ الإعدادات');}
+// ════════════════════════════════════════
+// LOCAL-PRODUCTS MIGRATION (1.1.6 Task 6) — UI only, NOT run here.
+// The local products (the PC's own store) merge into the website
+// store so the unified products page has one source. This module
+// only PLANS the migration (dry-run), records the owner's per-product
+// picks, and guards the downgrade. The actual run — writing the
+// merged products to Firestore — is a deploy step (see D5/D6), not
+// code in this version. The pre-migration backup is the launch backup
+// main.js already takes (dataDir/backups/<stamp>/); the dry-run also
+// packs both local stores (smartbulse_v1 + sb_data_v1) into a dated
+// payload the run step writes to userData/backups/<date>/.
+// Marker + choices live in localStorage (sb_migration_v1); the
+// in-app updater must check the marker before any downgrade (main.js
+// wiring is a follow-up — the marker shape is defined here).
+// ════════════════════════════════════════
+const MIGRATION_KEY = 'sb_migration_v1';
+
+function migNorm(p) {
+  if (!p || !p.id) return null;
+  return {
+    id: String(p.id),
+    name: p.name || p.id,
+    price: (p.price != null) ? Number(p.price) || 0 : 0,
+    stock: (p.stock != null) ? Number(p.stock) || 0 : 0
+  };
+}
+function migSame(a, b) {
+  return Math.abs((a.price || 0) - (b.price || 0)) <= 0.01 && (a.stock || 0) === (b.stock || 0);
+}
+
+// Dry-run: a product in either store is a candidate; the same product
+// in both with a different price or stock is a conflict the owner
+// must pick for. Pure — takes both lists, returns the plan.
+function planMigration(localProducts, storeProducts) {
+  var localById = {}, storeById = {};
+  (localProducts || []).forEach(function (p) { var n = migNorm(p); if (n) localById[n.id] = n; });
+  (storeProducts || []).forEach(function (p) { var n = migNorm(p); if (n) storeById[n.id] = n; });
+  var ids = {};
+  Object.keys(localById).forEach(function (id) { ids[id] = true; });
+  Object.keys(storeById).forEach(function (id) { ids[id] = true; });
+  var candidates = [], conflicts = [], alreadyInSync = [], localOnly = [], storeOnly = [];
+  Object.keys(ids).sort().forEach(function (id) {
+    var l = localById[id], s = storeById[id];
+    if (l && s) {
+      candidates.push(l);
+      if (migSame(l, s)) alreadyInSync.push(l);
+      else conflicts.push({ productId: id, name: l.name || s.name, local: l, store: s });
+    } else if (l) { candidates.push(l); localOnly.push(l); }
+    else { candidates.push(s); storeOnly.push(s); }
+  });
+  return { candidates: candidates, conflicts: conflicts, alreadyInSync: alreadyInSync, localOnly: localOnly, storeOnly: storeOnly };
+}
+
+// Apply the owner's per-conflict picks. choices: {productId: 'local'|'store'}.
+// Returns the merged list (one row per productId — idempotent), the
+// per-product log, and any conflicts left without a pick.
+function applyMigrationChoices(plan, choices) {
+  var ch = choices || {};
+  var byId = {};
+  (plan.candidates || []).forEach(function (p) { byId[p.id] = { id: p.id, name: p.name, price: p.price, stock: p.stock }; });
+  var log = [], unresolved = [];
+  (plan.conflicts || []).forEach(function (c) {
+    var pick = ch[c.productId];
+    if (pick !== 'local' && pick !== 'store') { unresolved.push(c.productId); return; }
+    var win = (pick === 'local') ? c.local : c.store;
+    byId[c.productId] = { id: c.productId, name: win.name, price: win.price, stock: win.stock };
+    log.push({ productId: c.productId, name: c.name, picked: pick, local: c.local, store: c.store, at: new Date().toISOString() });
+  });
+  var merged = Object.keys(byId).sort().map(function (id) { return byId[id]; });
+  return { merged: merged, log: log, unresolved: unresolved };
+}
+
+// Pack both local stores into the dated backup payload the run step
+// writes to userData/backups/<date>/local-stores.json.
+function prepareMigrationBackup(localStores, dateStr) {
+  var stores = localStores || {};
+  function parse(v) { try { return (typeof v === 'string') ? JSON.parse(v) : (v || null); } catch (e) { return null; } }
+  var a = parse(stores.smartbulse_v1), b = parse(stores.sb_data_v1);
+  var count = 0;
+  [a, b].forEach(function (s) { if (s && Array.isArray(s.products)) count = Math.max(count, s.products.length); });
+  var day = dateStr || new Date().toISOString().slice(0, 10);
+  return {
+    path: 'backups/' + day + '/local-stores.json',
+    at: new Date().toISOString(),
+    productCount: count,
+    stores: { smartbulse_v1: a, sb_data_v1: b }
+  };
+}
+
+function getMigrationMarker() {
+  try { return JSON.parse(localStorage.getItem(MIGRATION_KEY) || 'null'); } catch (e) { return null; }
+}
+function saveMigrationMarker(marker) {
+  try { localStorage.setItem(MIGRATION_KEY, JSON.stringify(marker)); return true; } catch (e) { return false; }
+}
+
+// Downgrade guard (the updater checks this): a downgrade is refused
+// while a migration marker exists, until a restore has run from the
+// pre-migration backup. Never migrated → nothing blocks.
+function checkDowngradeAllowed(marker, restore) {
+  if (!marker || !marker.migrated) return { allowed: true, reason: 'no-migration' };
+  if (!restore || restore.restoredFrom !== marker.backupPath) {
+    return { allowed: false, reason: 'migration-marker' };
+  }
+  return { allowed: true, reason: 'restored' };
+}
+
+// ---- Migration card (settings page; owner/admin only) ----
+function renderMigrationSettings() {
+  var page = (typeof document !== 'undefined') ? document.getElementById('pg-settings') : null;
+  if (!page) return;
+  var host = document.getElementById('migrationHost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'migrationHost';
+    page.appendChild(host);
+  }
+  var role = (typeof App !== 'undefined' && App.team && typeof App.team.getMyPermissions === 'function')
+    ? (App.team.getMyPermissions() || {}).role : null;
+  if (role !== 'owner' && role !== 'admin') {
+    host.innerHTML = '<div class="cd" style="max-width:500px;margin-top:16px"><div style="padding:16px 22px;font-size:12px;color:var(--t3)">ترحيل المنتجات المحلية متاح لمالك البرنامج والأدمن بس.</div></div>';
+    return;
+  }
+  var marker = getMigrationMarker();
+  var status = !marker
+    ? 'لسه مفيش ترحيل متخطط له.'
+    : (marker.migrated
+      ? 'تم الترحيل ' + (marker.migratedAt || '') + ' — الرجوع لإصدار أقدم محظور لحد ما يتم استرجاع من النسخة الاحتياطية.'
+      : 'الاختيارات متأكدة (' + ((marker.choices || []).length) + ' منتج) — الترحيل نفسه لسه متنفذش.');
+  host.innerHTML = '<div class="cd" style="max-width:500px;margin-top:16px">' +
+    '<div class="cd-hd"><div class="cd-t"><div class="cd-ti" style="background:var(--accg)">' +
+    '<svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
+    '</div><span>ترحيل المنتجات المحلية</span></div></div>' +
+    '<div style="padding:22px">' +
+    '<div style="font-size:12px;color:var(--t3);margin-bottom:12px">بندمج منتجات البرنامج المحلية في منتجات المتجر عشان صفحة المنتجات الموحدة يبقى ليها مصدر واحد. الأول بنعمل نسخة احتياطية من المخزنين المحليين، وبعدين بنفحص التعارضات (نفس المنتج بسعر أو مخزون مختلف) وتختار لكل واحد القيمة اللي تكمل.</div>' +
+    '<div id="migrationStatus" style="font-size:13px;margin-bottom:12px">' + escHtml(status) + '</div>' +
+    '<div id="migrationPlan"></div>' +
+    '<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p" onclick="runMigrationDryRun()">فحص الترحيل</button></div>' +
+    '</div></div>';
+}
+
+// Dry-run: gather both product lists, plan, and render the conflicts
+// with a local/store picker per product. Returns the plan.
+async function runMigrationDryRun() {
+  var local = (typeof products !== 'undefined' && products) ? products.slice() : [];
+  try {
+    if (window.api && typeof window.api.getProducts === 'function') {
+      var fromFile = await window.api.getProducts();
+      if (Array.isArray(fromFile) && fromFile.length && !local.length) local = fromFile;
+    }
+  } catch (e) { /* the file read is a fallback — the in-memory list stands */ }
+  var store = (typeof storeProducts !== 'undefined' && storeProducts) ? storeProducts : [];
+  var invMap = (typeof storeInventoryMap !== 'undefined' && storeInventoryMap) ? storeInventoryMap : {};
+  var storeWithStock = store.map(function (p) {
+    var inv = invMap[p.id] || {};
+    return { id: p.id, name: p.name, price: p.price, stock: (inv.stock != null) ? inv.stock : p.stock };
+  });
+  var plan = planMigration(local, storeWithStock);
+  var planEl = $('migrationPlan');
+  if (planEl) {
+    var rows = plan.conflicts.map(function (c) {
+      return '<div style="border:1px solid var(--br);border-radius:10px;padding:10px 12px;margin-bottom:8px">' +
+        '<div style="font-weight:700;font-size:13px">' + escHtml(c.name) + ' <span style="color:var(--t3);font-weight:400">(' + escHtml(c.productId) + ')</span></div>' +
+        '<div style="font-size:12px;color:var(--t2);margin-top:4px">محلي: ' + escHtml(String(c.local.price)) + ' ج.م · مخزون ' + escHtml(String(c.local.stock)) +
+        ' — متجر: ' + escHtml(String(c.store.price)) + ' ج.م · مخزون ' + escHtml(String(c.store.stock)) + '</div>' +
+        '<div style="display:flex;gap:14px;margin-top:8px;font-size:13px">' +
+        '<label style="display:flex;gap:6px;align-items:center"><input type="radio" name="mig-' + escHtml(c.productId) + '" value="local"> القيمة المحلية</label>' +
+        '<label style="display:flex;gap:6px;align-items:center"><input type="radio" name="mig-' + escHtml(c.productId) + '" value="store"> قيمة المتجر</label>' +
+        '</div></div>';
+    }).join('');
+    planEl.innerHTML =
+      '<div style="font-size:13px;line-height:1.9">' +
+      'المرشحين: <b>' + plan.candidates.length + '</b> منتج · ' +
+      'متعارضين: <b>' + plan.conflicts.length + '</b> · ' +
+      'متطابقين أصلًا: <b>' + plan.alreadyInSync.length + '</b> · ' +
+      'محلي بس: <b>' + plan.localOnly.length + '</b> · متجر بس: <b>' + plan.storeOnly.length + '</b></div>' +
+      (plan.conflicts.length ? rows +
+        '<div style="margin-top:12px"><button class="btn btn-p" onclick="confirmMigrationChoices(readMigrationChoices())">تأكيد الاختيارات</button></div>'
+        : '<div style="font-size:12px;color:var(--t3);margin-top:8px">مفيش تعارضات — كل المنتجات متطابقة أو موجودة في مخزن واحد بس.</div>');
+  }
+  try { window.__migrationPlan = plan; } catch (e) {}
+  return plan;
+}
+
+// Read the per-conflict radio picks from the rendered plan.
+function readMigrationChoices() {
+  var plan = (typeof window !== 'undefined') ? window.__migrationPlan : null;
+  var choices = {};
+  if (!plan) return choices;
+  plan.conflicts.forEach(function (c) {
+    var sel = document.querySelector('input[name="mig-' + c.productId + '"]:checked');
+    if (sel) choices[c.productId] = sel.value;
+  });
+  return choices;
+}
+
+// Record the owner's picks in the migration log (marker). This does
+// NOT run the migration — the run itself is a deploy step.
+function confirmMigrationChoices(choices) {
+  var plan = (typeof window !== 'undefined') ? window.__migrationPlan : null;
+  if (!plan) { toast('اعمل فحص الترحيل الأول', 'warn'); return { ok: false, error: 'no-plan' }; }
+  var out = applyMigrationChoices(plan, choices || {});
+  if (out.unresolved.length) {
+    toast('لسه في ' + out.unresolved.length + ' منتج متعارض من غير اختيار', 'warn');
+    return { ok: false, error: 'unresolved', unresolved: out.unresolved };
+  }
+  var backup = prepareMigrationBackup({
+    smartbulse_v1: (typeof localStorage !== 'undefined') ? localStorage.getItem('smartbulse_v1') : null,
+    sb_data_v1: (typeof localStorage !== 'undefined') ? localStorage.getItem('sb_data_v1') : null
+  });
+  var marker = {
+    migrated: false,
+    plannedAt: new Date().toISOString(),
+    backupPath: backup.path,
+    choices: out.log,
+    mergedCount: out.merged.length
+  };
+  saveMigrationMarker(marker);
+  if (typeof logActivity === 'function') {
+    logActivity('تأكيد اختيارات الترحيل', out.log.length + ' منتج متعارض', {
+      category: 'general', entityId: 'migration',
+      fields: { conflicts: out.log.length, merged: out.merged.length, backupPath: backup.path }
+    });
+  }
+  toast('تم تأكيد اختيارات الترحيل — الترحيل نفسه لسه متنفذش');
+  renderMigrationSettings();
+  return { ok: true, marker: marker, merged: out.merged };
+}
+
 // ---- App namespace (1.1.6 Step 0): named interface for other modules ----
 App.settings = {
   toggleTheme,
@@ -489,4 +718,14 @@ App.settings = {
   downloadAndInstallUpdate,
   saveConfig: saveCfg,
   applyTheme,
+  planMigration,
+  applyMigrationChoices,
+  prepareMigrationBackup,
+  getMigrationMarker,
+  saveMigrationMarker,
+  checkDowngradeAllowed,
+  renderMigrationSettings,
+  runMigrationDryRun,
+  readMigrationChoices,
+  confirmMigrationChoices,
 };

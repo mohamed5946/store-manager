@@ -2621,6 +2621,25 @@
       });
     }
 
+    // Save the waybill data page (merge-only, audited): the brand /
+    // delivery-company / contact phone printed on every waybill.
+    // Mirrors saveGovernorates — one audited merge-only write to the
+    // storeSettings/waybill doc; the sync pulls it into the cache.
+    function saveWaybillData(data) {
+      requireAdmin();
+      var d = data || {};
+      var doc = {
+        brandName: String(d.brandName || '').trim(),
+        deliveryCompanyName: String(d.deliveryCompanyName || '').trim(),
+        contactPhone: String(d.contactPhone || '01557887719').trim() || '01557887719'
+      };
+      return auditedWrite({
+        writes: { 'storeSettings/waybill': doc },
+        sensitive: {},
+        operation: 'waybill_save'
+      });
+    }
+
     // One-shot read of the deletion config (autoDeleteDays, 0 = manual only).
     function getDeletionConfig() {
       requireAdmin();
@@ -3900,6 +3919,7 @@
       getJourneySummary: getJourneySummary,
       subscribeGovernorates: subscribeGovernorates,
       saveGovernorates: saveGovernorates,
+      saveWaybillData: saveWaybillData,
       subscribeDeletionConfig: subscribeDeletionConfig,
       getDeletionConfig: getDeletionConfig,
       saveDeletionConfig: saveDeletionConfig,

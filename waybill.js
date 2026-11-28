@@ -98,13 +98,21 @@
   // order: a storeOrders entry (customer object OR flat customer*
   // fields, items[], amountDue/total, deliveryFee, governorate,
   // detailedAddress, customerPhone2, notes, paymentStatus, id).
-  // shipName: resolved shipping-company name (storeShipName) — falls
-  // back to DEFAULT_SHIP_COMPANY when missing/'-'.
+  // shipName: resolved shipping-company name (storeShipName) — the
+  // per-order field; it is the FALLBACK for the shipping company.
   // opts: { dateStr, waybillDate, govName, currency, name, governorate,
-  //   address, phone, phone2, shipco, notes } — the last seven are
-  //   the fields the user may have edited in the preview; they win.
+  //   address, phone, phone2, shipco, notes, waybill } — the last seven
+  //   are the fields the user may have edited in the preview; they win.
+  //   opts.waybill is the waybill data page (storeSettings/waybill):
+  //   {brandName, deliveryCompanyName, contactPhone}. When opts.waybill
+  //   is not passed, the module reads the live page data through the
+  //   global getWaybillData() (js/waybill-data.js) when it exists.
+  //   Precedence — shipping company: preview edit → page data →
+  //   per-order field → DEFAULT_SHIP_COMPANY. Brand: page data →
+  //   'المتجر'. Contact phone: page data → CONTACT_PHONE.
   function buildWaybillData(order, shipName, opts) {
     opts = opts || {};
+    var wb = opts.waybill || ((typeof getWaybillData === 'function') ? getWaybillData() : null) || {};
     var o = order || {};
     var cust = (o.customer && typeof o.customer === 'object') ? o.customer : {};
     var items = (o.items || []).map(function (it) {
@@ -130,19 +138,22 @@
         phone: firstNonEmpty(opts.phone, cust.phone, o.customerPhone),
         phone2: firstNonEmpty(opts.phone2, o.customerPhone2)
       },
-      shipCompany: firstNonEmpty(opts.shipco, shipName) === '-' || !firstNonEmpty(opts.shipco, shipName)
-        ? DEFAULT_SHIP_COMPANY : firstNonEmpty(opts.shipco, shipName),
+      shipCompany: (function () {
+        var ship = firstNonEmpty(opts.shipco, wb.deliveryCompanyName, shipName);
+        return (!ship || ship === '-') ? DEFAULT_SHIP_COMPANY : ship;
+      })(),
       items: items,
       subtotal: subtotal,
       deliveryFee: fee,
       due: due,
       cod: cod,
       codWords: codWordsLine(cod),
+      brandName: firstNonEmpty(wb.brandName) || 'المتجر',
       // Notes: an explicit opts.notes (even '') wins — clearing the
       // notes in the preview really clears them on the printout.
       notes: (opts.notes !== undefined && opts.notes !== null) ? String(opts.notes) : firstNonEmpty(o.notes),
       currency: opts.currency || 'ج.م',
-      contactPhone: CONTACT_PHONE
+      contactPhone: firstNonEmpty(wb.contactPhone) || CONTACT_PHONE
     };
   }
 
@@ -220,7 +231,7 @@
     return '<style>' + SHEET_CSS + '</style>' +
       '<main class="wb-sheet" id="wbSheet" aria-label="بوليصة شحن">' +
       '<header class="wb-head">' +
-      '<div class="wb-brand"><h1>المتجر</h1></div>' +
+      '<div class="wb-brand"><h1>' + escHtml(d.brandName || 'المتجر') + '</h1></div>' +
       '<div class="wb-title"><p class="t">بوليصة شحن</p>' +
       '<div class="meta">رقم الطلب: <b>#' + escHtml(d.orderNo) + '</b><br>' +
       (d.orderDate ? 'تاريخ الطلب: <b>' + escHtml(d.orderDate) + '</b>' : '') +
