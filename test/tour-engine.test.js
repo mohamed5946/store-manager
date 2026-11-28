@@ -11,11 +11,15 @@ const vm = require('node:vm');
 
 const Tour = require(path.join(__dirname, '..', 'tour.js'));
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+// 1.1.6 Step 0: the tour engine moved to js/auth.js — extract it
+// from there. It ends where the store sign-in section begins (the
+// ripple block that used to follow it stayed in the page bootstrap).
+const authSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'auth.js'), 'utf8');
 
 const ENGINE_START = '// ONBOARDING TOUR — first-run overlay guide';
-const ENGINE_END = '// RIPPLE EFFECT';
-const engineCode = html.slice(html.indexOf(ENGINE_START), html.indexOf(ENGINE_END));
-assert.ok(engineCode.length > 500, 'tour engine block not found in index.html');
+const ENGINE_END = '// Core store sign-in';
+const engineCode = authSrc.slice(authSrc.indexOf(ENGINE_START), authSrc.indexOf(ENGINE_END));
+assert.ok(engineCode.length > 500, 'tour engine block not found in js/auth.js');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

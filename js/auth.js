@@ -1,0 +1,434 @@
+// Store Manager 1.1.6 — auth (Step 0 split from index.html; no behavior change).
+// Auth: splash/boot/login/logout, account panel, store sign-in, onboarding tour.
+globalThis.App = globalThis.App || {};
+
+// ════════════════════════════════════════
+// INIT
+// ════════════════════════════════════════
+async function init(){
+  loadLocal();
+  if(window.api){
+    cfg=await window.api.getConfig();
+    [products,sales,purchases,customers,suppliers,returns,expenses,orders]=await Promise.all([
+      window.api.getProducts(),window.api.getSales(),window.api.getPurchases(),
+      window.api.getCustomers(),window.api.getSuppliers(),window.api.getReturns(),window.api.getExpenses(),
+      window.api.getOrders()
+    ]);
+  }
+  applyCfg();nav('dashboard');updatePendBadge();patchLoggers();
+  setTimeout(maybeShowTour,1500); // first-run onboarding tour (once only)
+}
+
+function applyCfg(){
+  $('cfgCo').value=cfg.companyName||'Store Manager';
+  $('cfgCur').value=cfg.currency||'ج.م';
+  $('cfgLs').value=cfg.lowStockLimit||5;
+  $('cfgAd').value=cfg.address||'';
+  $('cfgPh').value=cfg.phone||'';
+  $('cfgEm').value=cfg.email||'';
+  if($('cfgPayTerms')) $('cfgPayTerms').value=cfg.payTerms||'';
+  if($('cfgInvNote')) $('cfgInvNote').value=cfg.invNote||'';
+  applyBrand();
+  if($('logoPreview')){
+    const logo=localStorage.getItem('sb_logo');
+    if(logo){$('logoPreview').innerHTML=`<img src="${logo}" style="width:100%;height:100%;object-fit:contain;border-radius:12px">`;}
+    else{$('logoPreview').innerHTML=ic('building');}
+  }
+}
+
+// ════════════════════════════════════════
+// ONBOARDING TOUR — first-run overlay guide (steps + storage in
+// tour.js / window.Tour). Shows automatically on first run only
+// (localStorage sb_tour_done), Skip on every step, "don't show
+// again" checkbox, restartable from Settings via startTour(true).
+// Overlay only — no existing feature behaviour is changed.
+// ════════════════════════════════════════
+let tourIdx=-1, tourActive=false, tourNavTimer=null, tourAutoTries=0;
+function tourStoreConnected(){ return !!(window.StoreFB&&window.StoreFB.state&&window.StoreFB.state.connected); }
+function startTour(manual){
+  if(!window.Tour||tourActive) return;
+  tourActive=true; tourIdx=0;
+  if($('tourNever')) $('tourNever').checked=false;
+  showTourStep();
+}
+function tourStepTarget(st){
+  // Gated pages refuse nav() while logged out: highlight the
+  // sidebar item instead so the step still lands somewhere real.
+  if(st.gated && !tourStoreConnected()){
+    const ni=document.querySelector('.ni[data-p="'+st.page+'"]');
+    if(ni) return {el:ni, gated:true};
+  }
+  return {el:document.querySelector(st.sel), gated:false};
+}
+function showTourStep(){
+  if(!window.Tour) return;
+  const steps=window.Tour.TOUR_STEPS;
+  if(tourIdx<0||tourIdx>=steps.length){ endTour(true); return; }
+  const st=steps[tourIdx];
+  const gatedBlocked=st.gated && !tourStoreConnected();
+  const pg=$('pg-'+st.page);
+  const alreadyThere=pg && !pg.classList.contains('hidden');
+  const delay=(gatedBlocked||alreadyThere)?60:260; // nav() animates out over ~160ms
+  if(st.page && !gatedBlocked && !alreadyThere){ try{ nav(st.page); }catch(e){} }
+  clearTimeout(tourNavTimer);
+  tourNavTimer=setTimeout(function(){ positionTourStep(st); }, delay);
+}
+function positionTourStep(st){
+  if(!tourActive||!window.Tour) return;
+  const t=tourStepTarget(st);
+  const ov=$('tourOverlay'), ring=$('tourRing'), card=$('tourCard');
+  if(!ov||!ring||!card) return;
+  ov.classList.remove('hidden');
+  const steps=window.Tour.TOUR_STEPS;
+  $('tourStepNo').textContent='خطوة '+(tourIdx+1)+' من '+steps.length;
+  $('tourTitle').textContent=st.title;
+  $('tourText').textContent=st.text+((st.gated&&t.gated)?window.Tour.TOUR_GATED_NOTE:'');
+  $('tourPrevBtn').style.visibility=tourIdx===0?'hidden':'visible';
+  $('tourNextBtn').textContent=tourIdx===steps.length-1?'إنهاء':'التالي';
+  $('tourDots').innerHTML=steps.map(function(_,i){
+    return '<span class="dt'+(i===tourIdx?' on':'')+'" onclick="tourGoTo('+i+')"></span>';
+  }).join('');
+  let el=t.el;
+  if(!el||!el.getBoundingClientRect||el.getBoundingClientRect().width===0){
+    el=document.querySelector('#pg-'+st.page+' .pg-hd')||document.querySelector('#pg-'+st.page)||document.body;
+  }
+  const r=el.getBoundingClientRect();
+  const pad=8;
+  ring.style.top=Math.max(4,r.top-pad)+'px';
+  ring.style.left=Math.max(4,r.left-pad)+'px';
+  ring.style.width=Math.min(window.innerWidth-8,r.width+pad*2)+'px';
+  ring.style.height=Math.min(window.innerHeight-8,r.height+pad*2)+'px';
+  const cw=Math.min(360,window.innerWidth-32);
+  const ch=card.offsetHeight||220;
+  let top=r.bottom+16, left=Math.min(Math.max(16,r.left),window.innerWidth-cw-16);
+  if(top+ch>window.innerHeight-12){ top=r.top-ch-16; }
+  if(top<12){ top=Math.max(12,window.innerHeight-ch-12); }
+  card.style.top=Math.max(12,top)+'px';
+  card.style.left=Math.max(16,left)+'px';
+  if(el.scrollIntoView&&(r.top<0||r.bottom>window.innerHeight)){
+    el.scrollIntoView({block:'nearest'});
+    setTimeout(function(){ if(tourActive) positionTourStep(st); },200);
+  }
+}
+function tourGoTo(i){ tourIdx=i; showTourStep(); }
+function tourNext(){
+  if($('tourNever')&&$('tourNever').checked){ endTour(true); return; }
+  if(tourIdx>=window.Tour.TOUR_STEPS.length-1){ endTour(true); return; }
+  tourIdx++; showTourStep();
+}
+function tourPrev(){ if(tourIdx>0){ tourIdx--; showTourStep(); } }
+function tourSkip(){ endTour(true); }
+function endTour(markDone){
+  tourActive=false; tourIdx=-1;
+  clearTimeout(tourNavTimer);
+  const ov=$('tourOverlay'); if(ov) ov.classList.add('hidden');
+  if(markDone&&window.Tour){ try{ Tour.markTourDone(localStorage); }catch(e){} }
+  try{ nav('dashboard'); }catch(e){}
+}
+// First-run auto-show: waits for the daily-summary modal to close
+// first (it pops 800ms after login), then starts — once only.
+function maybeShowTour(){
+  if(!window.Tour) return;
+  // Existing install (local state from past use) — never auto-show
+  // the tour on the user's real install; fresh installs still get
+  // it. Manual restart from Settings bypasses this entirely.
+  try{ if(Tour.seedTourDoneForExistingInstall) Tour.seedTourDoneForExistingInstall(localStorage); }catch(e){}
+  try{ if(!Tour.shouldShowTour(localStorage)) return; }catch(e){ return; }
+  if(tourActive) return;
+  const sum=$('mDailySummary');
+  if(sum&&!sum.classList.contains('hidden')){
+    if(tourAutoTries++<90){ setTimeout(maybeShowTour,1000); }
+    return;
+  }
+  startTour(false);
+}
+window.addEventListener('resize',function(){
+  if(tourActive&&window.Tour){
+    const st=window.Tour.TOUR_STEPS[tourIdx]; if(st) positionTourStep(st);
+  }
+});
+document.addEventListener('keydown',function(e){
+  if(tourActive&&e.key==='Escape'){ endTour(true); }
+});
+
+// Core store sign-in: persistence first (remember-me), then the
+// Firebase sign-in. Returns true on success. A failure never throws
+// out of here — the caller decides what to show.
+async function doStoreSignIn(email, pass, remember){
+  const fb=window.StoreFB;
+  if(!fb) throw new Error('مكتبة Firebase مش متوفرة');
+  email=(email||'').trim();
+  if(!email||!pass) throw new Error('اكتب الإيميل وكلمة السر');
+  try{ localStorage.setItem('sb_store_email',email); }catch(e){}
+  try{ localStorage.setItem('sb_store_remember',remember?'1':'0'); }catch(e){}
+  await fb.init();
+  if(fb.setPersistenceMode) await fb.setPersistenceMode(!!remember);
+  await fb.signIn(email,pass);
+  return true;
+}
+
+// The login screen's sign-in button: the store sign-in IS the program
+// sign-in. On success the auth state change enters the program; on
+// failure the message stays on the screen.
+async function storeSignInFromLogin(){
+  const email=($('loginStoreEmail').value||'').trim();
+  const pass=$('loginStorePass').value||'';
+  const remember=$('loginStoreRemember')?$('loginStoreRemember').checked:true;
+  const btn=$('loginStoreBtn'); if(btn) btn.disabled=true;
+  try{
+    await doStoreSignIn(email,pass,remember);
+    if($('loginStorePass')) $('loginStorePass').value='';
+    toast('تم تسجيل الدخول');
+  }catch(e){
+    const msg=$('loginStoreMsg'); if(msg) msg.textContent=e.message||'تعذر تسجيل الدخول';
+    toast(e.message||'تعذر تسجيل الدخول','err');
+  }finally{
+    if(btn) btn.disabled=false;
+  }
+}
+
+// ── Splash → boot ──
+// ONE SIGN-IN: the store (Firebase admin/manager) account is the only
+// gate. After the splash, the remembered session (Firebase persistence
+// LOCAL) is awaited: if it restores, the program opens straight away
+// with no login screen at all; otherwise the store login screen shows.
+// A fresh sign-in with no network cannot enter — there is no local
+// fallback anymore.
+let programEntered=false;
+function startSplash(){
+  setTimeout(()=>{
+    $('splash').classList.add('hide');
+    setTimeout(()=>{ $('splash').style.display='none'; bootAfterSplash(); }, 500);
+  }, 2000);
+}
+
+async function bootAfterSplash(){
+  try{
+    const p=initStoreFirebase();
+    if(p) await p;
+  }catch(e){ /* the login screen reports the failure */ }
+  if(window.StoreFB&&window.StoreFB.state.connected) enterProgram();
+  else showLogin();
+}
+
+// ── Store login screen ──
+function showLogin(){
+  programEntered=false;
+  $('loginScreen').classList.remove('hidden');
+  try{
+    const em=$('loginStoreEmail');
+    if(em&&!em.value) em.value=localStorage.getItem('sb_store_email')||'';
+    const rm=$('loginStoreRemember');
+    if(rm) rm.checked=localStorage.getItem('sb_store_remember')!=='0';
+    const pw=$('loginStorePass'); if(pw) pw.value='';
+  }catch(e){}
+  initStoreFirebase();
+  renderStoreConnection();
+}
+
+// ── Enter the program (idempotent) ──
+function enterProgram(){
+  if(programEntered) return; programEntered=true;
+  $('loginScreen').classList.add('hidden');
+  renderStoreUserCard();
+  init();
+  logActivity('تسجيل دخول','');
+  SFX.login();
+  // ملخص اليوم بعد ثانية من تسجيل الدخول
+  setTimeout(showDailySummary, 800);
+}
+
+function renderStoreUserCard(){
+  const st=window.StoreFB&&window.StoreFB.state;
+  const email=st&&st.user?st.user.email:'';
+  const prof=getAccProfile(email);
+  $('sbUserAv').textContent=(prof.name||email||'S').charAt(0).toUpperCase();
+  $('sbUserName').textContent=prof.name||email;
+  $('sbUserPhone').textContent=prof.phone||'أضف رقم الموبايل';
+}
+
+// ── Account profile: display name + mobile, per signed-in account ──
+// localStorage is the chip's source of truth (keyed by email, so each
+// account keeps its own name/phone); the Firestore admins/{uid} doc is
+// synced best-effort so the Team page and the mobile app show the same
+// name/phone. Default display name is "محمد" until he types his own.
+function accProfileKey(email){ return 'sb_profile_' + String(email || '').toLowerCase(); }
+function getAccProfile(email){
+  try{
+    var d=JSON.parse(localStorage.getItem(accProfileKey(email)) || 'null');
+    if(d && typeof d === 'object') return { name: (d.name || 'محمد'), phone: (d.phone || '') };
+  }catch(e){}
+  return { name: 'محمد', phone: '' };
+}
+function saveAccProfile(email, prof){
+  try{ localStorage.setItem(accProfileKey(email), JSON.stringify({ name: prof.name || 'محمد', phone: prof.phone || '' })); }catch(e){}
+}
+function openAccountM(){
+  const st=window.StoreFB&&window.StoreFB.state;
+  const email=st&&st.user?st.user.email:'';
+  const role=st?st.role:'';
+  const prof=getAccProfile(email);
+  $('accName').value=prof.name||'محمد';
+  $('accPhone').value=prof.phone||'';
+  $('accEmail').value=email;
+  $('accRole').value=role==='admin'?'أدمن':(role==='manager'?'مدير':'');
+  $('mAccount').classList.remove('hidden');
+}
+async function saveAccount(){
+  const st=window.StoreFB&&window.StoreFB.state;
+  const email=st&&st.user?st.user.email:'';
+  const prev=getAccProfile(email);
+  const name=($('accName').value||'').trim()||'محمد';
+  const phone=($('accPhone').value||'').trim();
+  saveAccProfile(email, { name: name, phone: phone });
+  renderStoreUserCard();
+  closeM('mAccount');
+  toast('تم حفظ بيانات حسابك');
+  // Sync to the admins/{uid} doc (best-effort, never blocks the chip).
+  try{
+    if(window.StoreFB && window.StoreFB.saveAccountProfile){
+      await window.StoreFB.saveAccountProfile({ name: name, phone: phone, prevPhone: prev.phone || '' });
+    }
+  }catch(e){}
+}
+
+// ── Sign out of the store ──
+// The store account is the only session: signing out returns to the
+// store login screen. The local data stays on disk untouched.
+async function doLogout(){
+  logActivity('تسجيل خروج','');
+  const fb=window.StoreFB;
+  if(fb){
+    try{ await fb.signOut(); }catch(e){ toast(e.message||'تعذر تسجيل الخروج','err'); }
+  }
+  showLogin();
+}
+
+// ════════════════════════════════════════
+// DAILY SUMMARY
+// ════════════════════════════════════════
+function showDailySummary(){
+  const todayStr = td();
+  const todaySales = sales.filter(s=>s.date?.startsWith(todayStr));
+  const todayPurchs = purchases.filter(p=>p.date?.startsWith(todayStr));
+  const todayExps = expenses.filter(e=>e.date?.startsWith(todayStr));
+  const todayOrders = orders.filter(o=>o.date?.startsWith(todayStr)||o.shipDate===todayStr);
+  const lateOrders = orders.filter(o=>getOrderStatus(o)==='late');
+  const lowStock = products.filter(p=>(p.stock||0)<=(cfg.lowStockLimit||5));
+  const unpaidSales = sales.filter(s=>s.payStatus==='unpaid'||s.payStatus==='partial');
+
+  const totalSalesRev = todaySales.reduce((a,s)=>a+(s.total||0),0);
+  const totalDebt = unpaidSales.reduce((a,s)=>a+(s.payStatus==='unpaid'?s.total:(s.total-(s.partialAmt||0))),0);
+
+  const rows = [];
+
+  // مبيعات اليوم
+  rows.push({
+    ico:'cart', color: 'var(--grng)', textColor: 'var(--grn)',
+    label: 'مبيعات اليوم',
+    value: todaySales.length + 'فاتورة',
+    sub: totalSalesRev > 0 ? 'إجمالي:' + curr(totalSalesRev) : 'لا توجد مبيعات اليوم',
+    good: todaySales.length > 0
+  });
+
+  // طلبات متأخرة
+  if(lateOrders.length > 0) rows.push({
+    ico:'alert', color: 'var(--redg)', textColor: 'var(--red)',
+    label: 'طلبات متأخرة',
+    value: lateOrders.length + 'طلب',
+    sub: 'يحتاج مراجعة فورية',
+    good: false, urgent: true
+  });
+
+  // ديون مستحقة
+  if(unpaidSales.length > 0) rows.push({
+    ico:'dot-r', color: 'var(--redg)', textColor: 'var(--red)',
+    label: 'ديون مستحقة',
+    value: unpaidSales.length + 'فاتورة',
+    sub: 'إجمالي:' + curr(totalDebt),
+    good: false
+  });
+
+  // مخزون منخفض
+  if(lowStock.length > 0) rows.push({
+    ico:'box', color: 'var(--orng)', textColor: 'var(--acctx)',
+    label: 'مخزون منخفض',
+    value: lowStock.length + 'منتج',
+    sub: lowStock.slice(0,3).map(p=>p.name).join('،') + (lowStock.length>3?'...':''),
+    good: false
+  });
+
+  // مشتريات اليوم
+  if(todayPurchs.length > 0) rows.push({
+    ico:'download', color: 'var(--accg)', textColor: 'var(--acc)',
+    label: 'مشتريات اليوم',
+    value: todayPurchs.length + 'فاتورة',
+    sub: 'إجمالي:' + curr(todayPurchs.reduce((a,p)=>a+(p.total||0),0)),
+    good: true
+  });
+
+  // مصروفات اليوم
+  if(todayExps.length > 0) rows.push({
+    ico:'wallet', color: 'var(--orng)', textColor: 'var(--acctx)',
+    label: 'مصروفات اليوم',
+    value: curr(todayExps.reduce((a,e)=>a+(parseFloat(e.amount)||0),0)),
+    sub: todayExps.length + 'عملية',
+    good: false
+  });
+
+  // إذا كل حاجة تمام
+  if(!lateOrders.length && !unpaidSales.length && !lowStock.length) rows.push({
+    ico:'check', color: 'var(--grng)', textColor: 'var(--grn)',
+    label: 'كل شيء على ما يرام',
+    value: 'لا توجد تنبيهات',
+    sub: 'استمر في العمل الرائع!',
+    good: true
+  });
+
+  $('dailySummaryContent').innerHTML = `
+    <div style="text-align:center;padding:4px 0 16px;border-bottom:1px solid var(--br);margin-bottom:4px">
+      <div style="font-size:14px;color:var(--t2)">مرحباً، <strong style="color:var(--t1)">${escHtml((storeIdentity()||{}).user||'')}</strong> </div>
+      <div style="font-size:12px;color:var(--t3);margin-top:4px">${new Date().toLocaleDateString('ar-EG',{weekday:'long',year:'numeric',month:'long',day:'numeric'})}</div>
+    </div>
+    ${rows.map(r=>`
+    <div style="display:flex;align-items:center;gap:14px;padding:12px 16px;background:${r.color};border-radius:12px;${r.urgent?'border:1px solid var(--red)':''}">
+      <div style="font-size:24px;width:36px;text-align:center;display:flex;align-items:center;justify-content:center">${icOrDot(r.ico)}</div>
+      <div style="flex:1">
+        <div style="font-size:13px;color:var(--t2);font-weight:600">${r.label}</div>
+        <div style="font-size:16px;font-weight:700;color:${r.textColor}">${r.value}</div>
+        <div style="font-size:11px;color:var(--t3);margin-top:2px">${r.sub}</div>
+      </div>
+    </div>`).join('')}`;
+
+  $('mDailySummary').classList.remove('hidden');
+}
+// ---- App namespace (1.1.6 Step 0): named interface for other modules ----
+App.auth = {
+  init,
+  applyConfig: applyCfg,
+  tourStoreConnected,
+  startTour,
+  tourStepTarget,
+  showTourStep,
+  positionTourStep,
+  tourGoTo,
+  tourNext,
+  tourPrev,
+  tourSkip,
+  endTour,
+  maybeShowTour,
+  signInToStore: doStoreSignIn,
+  signInFromLogin: storeSignInFromLogin,
+  startSplash,
+  bootAfterSplash,
+  showLogin,
+  enterProgram,
+  renderStoreUserCard,
+  accProfileKey,
+  getAccProfile,
+  saveAccProfile,
+  openAccountModal: openAccountM,
+  saveAccount,
+  logout: doLogout,
+  showDailySummary,
+};

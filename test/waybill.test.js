@@ -7,7 +7,12 @@ const path = require('node:path');
 const fs = require('node:fs');
 
 const Waybill = require(path.join(__dirname, '..', 'waybill.js'));
-const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+// 1.1.6 Step 0: the renderer moved from one inline <script> to js/
+// modules — this file asserts on the shipped renderer code (page +
+// js/orders.js), not on the old single-file location. The assertions
+// are unchanged; only the source they read moved with the code.
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'orders.js'), 'utf8');
 
 // ---- Arabic number-to-words (tafqeet) ----
 test('amountToArabicWords: ones, teens, tens', () => {

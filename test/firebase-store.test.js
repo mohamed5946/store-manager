@@ -2097,7 +2097,12 @@ test('markTemplatePreview: deep gateway pass moves draft -> preview; fail stays 
 
 test('index.html wires the template surfaces in: pointer box, cards, preview link, hero note, end-date editor', () => {
   const fs = require('node:fs');
-  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  // 1.1.6 Step 0: the template code moved to js/products.js (and the
+  // pointer subscription to js/sync.js) — assert on the shipped
+  // renderer code, not on the old single-file location.
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'products.js'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'sync.js'), 'utf8');
   for (const needle of [
     'id="tplPointerBox"', 'id="tplActivateSelect"', 'onclick="rollbackStoreTemplate()"',
     'function approveStoreTemplate(id)', 'function openTemplatePreview(id)',

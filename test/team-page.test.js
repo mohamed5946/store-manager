@@ -8,7 +8,13 @@ const assert = require('node:assert');
 const path = require('node:path');
 const fs = require('node:fs');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+// 1.1.6 Step 0: the renderer moved from one inline <script> to js/
+// modules — this file asserts on the shipped renderer code (page +
+// js/team.js, js/sync.js), not on the old single-file location. The
+// assertions are unchanged; only the source they read moved with the code.
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'team.js'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'sync.js'), 'utf8');
 const fbSrc = fs.readFileSync(path.join(__dirname, '..', 'firebase-store.js'), 'utf8');
 
 // ---- Sidebar + page exist under الإدارة ----
