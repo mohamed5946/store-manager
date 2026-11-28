@@ -40,13 +40,14 @@ const SHIPPED_JS = [
   'tour.js',
   'update-download.js',
 ];
-// The three inline blocks index.html is expected to carry:
+// The two inline blocks index.html is expected to carry:
 //   915  sound system (Web Audio API)
-//   2000 Firebase config (window.STORE_FIREBASE_CONFIG)
-//   2015 main app (splash, boot, login, init, all UI wiring)
-// If a fourth block is ever added, update this count deliberately —
+//   2018 Firebase config (window.STORE_FIREBASE_CONFIG)
+// (1.1.6 Step 0b: the third block — the 566-line inline bootstrap —
+// moved to js/core.js, so the count dropped from 3 to 2.)
+// If a block is ever added, update this count deliberately —
 // a silent drop to zero blocks must never pass.
-const EXPECTED_INLINE_BLOCKS = 3;
+const EXPECTED_INLINE_BLOCKS = 2;
 
 function extractInlineScripts(html) {
   const blocks = [];

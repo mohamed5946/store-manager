@@ -14,6 +14,7 @@ const fs = require('node:fs');
 // assertions are unchanged; only the source they read moved with the code.
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
   + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'team.js'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'core.js'), 'utf8')
   + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'sync.js'), 'utf8');
 const fbSrc = fs.readFileSync(path.join(__dirname, '..', 'firebase-store.js'), 'utf8');
 
