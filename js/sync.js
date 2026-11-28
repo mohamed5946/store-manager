@@ -51,6 +51,7 @@ const STORE_PAY_LABEL={cod_pending:'بانتظار الدفع',cod_paid:'مدف�
 const CACHE_SCHEMA_VERSION=1;
 const CACHE_PAGE_SIZE=500;          // documents per page, startAfter cursors, never offset
 const SYNC_READ_BUDGET=5000;        // reads per sync press; over it -> partial, resume next press
+const DAILY_READ_GUARDRAIL=40000;   // reads/day (Android storeDailyReadGuardrail): past it -> serve cache, no fresh reads until midnight Africa/Cairo
 const HISTORY_DAYS=90;              // the cache holds the 90-day window only
 const STALE_MS=24*60*60*1000;       // lastSyncAt older than this -> stale badge
 const CACHE_MAX_BYTES=10*1024*1024; // snapshot cap; eviction drops the oldest orders first
@@ -61,7 +62,7 @@ const SETTINGS_DOC_IDS=['governorates','deletion','quota','activeTemplate','sett
 const OUTBOX_KINDS=['order-status','order-payment','role-edit'];
 
 let storeCache=null; // the in-memory snapshot (schema v1)
-let syncStatus={ lastSyncAt:null, lastError:null, partial:false, readsUsed:0, perCollection:{}, outbox:{pending:0,retrying:0,failed:0,total:0}, stale:true };
+let syncStatus={ lastSyncAt:null, lastError:null, partial:false, guardrailHit:false, readsToday:0, readsUsed:0, perCollection:{}, outbox:{pending:0,retrying:0,failed:0,total:0}, stale:true };
 let syncInProgress=false;
 
 function emptySnapshot(){
@@ -78,6 +79,37 @@ function emptySnapshot(){
 function cairoDay(){
   try{ return new Date().toLocaleDateString('en-CA',{timeZone:'Africa/Cairo'}); }
   catch(e){ return new Date().toISOString().slice(0,10); }
+}
+// ---- Daily read guardrail (M1, mirrors Android QuotaStore) ----
+// Counted reads past 40,000 in a day trip it; exactly 40,000 does
+// not (Android: guardrailHit(reads) => reads > 40000). Checked once
+// at the start of a sync press, like Android's sync() — a press that
+// starts under the guardrail may still add up to one per-sync budget
+// (5,000) of reads; the next press then serves cache.
+function guardrailHit(readsToday){ return (readsToday||0) > DAILY_READ_GUARDRAIL; }
+function guardrailMessage(){ return 'قراءات اليوم تجاوزت 40,000 — نعرض النسخة المحفوظة حتى منتصف الليل'; }
+// Counted reads for today (Africa/Cairo day): the wrapper counters
+// from firebase-store (getUsageCounters — every counted Firestore
+// read on this device, reset at midnight Cairo) when available, else
+// the snapshot's own pull counters for the current Cairo day (0 on a
+// new day — the reset). Either shape is accepted: the wrapper reports
+// reads as {total}, the snapshot as a plain number.
+function readsToday(snap){
+  try{
+    var fb=window.StoreFB;
+    if(fb&&typeof fb.getUsageCounters==='function'){
+      var c=fb.getUsageCounters();
+      if(c&&c.reads!=null) return (typeof c.reads==='number') ? c.reads : (c.reads.total||0);
+    }
+  }catch(e){}
+  try{
+    if(snap&&snap.counters&&snap.counters.day===cairoDay()){
+      var r=snap.counters.reads;
+      if(typeof r==='number') return r;
+      if(r&&typeof r.total==='number') return r.total;
+    }
+  }catch(e){}
+  return 0;
 }
 function isValidSnapshot(s){
   if(!s||typeof s!=='object') return false;
@@ -299,6 +331,8 @@ function getSyncStatus(){
     lastSyncAt: s.lastSyncAt||(storeCache&&storeCache.lastSyncAt)||null,
     lastError: s.lastError||(storeCache&&storeCache.lastSyncError)||null,
     partial: !!(s.partial||(storeCache&&storeCache.sync&&storeCache.sync.partial)),
+    guardrailHit: !!(s.guardrailHit||(storeCache&&storeCache.sync&&storeCache.sync.guardrailHit)),
+    readsToday: s.readsToday||0,
     readsUsed: s.readsUsed||0,
     perCollection: s.perCollection||{},
     outbox: getOutboxBacklog(),
@@ -309,7 +343,8 @@ function getSyncStatus(){
 // Rendered into the dashboard header by renderSyncBadge().
 function syncBadgeHtml(st){
   var parts=[];
-  if(st.partial) parts.push('مزامنة جزئية — اضغط تاني لاستكمالها');
+  if(st.guardrailHit) parts.push('وصلنا لحد القراءات اليومي (40,000) — نعرض النسخة المحفوظة حتى منتصف الليل');
+  else if(st.partial) parts.push('مزامنة جزئية — اضغط تاني لاستكمالها');
   else if(st.stale) parts.push('البيانات قديمة — آخر مزامنة من فترة');
   if(st.backlog&&st.backlog>0) parts.push('بانتظار الإرسال: '+st.backlog);
   if(!parts.length) return '';
@@ -324,7 +359,7 @@ function renderSyncBadge(){
     var old=document.getElementById('syncBadge');
     if(old&&old.remove) old.remove();
     var st=getSyncStatus();
-    var html=syncBadgeHtml({ stale:st.stale, partial:st.partial, backlog:st.outbox.pending+st.outbox.retrying+st.outbox.failed });
+    var html=syncBadgeHtml({ stale:st.stale, partial:st.partial, guardrailHit:st.guardrailHit, backlog:st.outbox.pending+st.outbox.retrying+st.outbox.failed });
     if(!html) return;
     var btn=document.createElement('button');
     btn.id='syncBadge';
@@ -372,6 +407,7 @@ async function loadCacheIntoState(){
   syncStatus.lastSyncAt=snap.lastSyncAt||null;
   syncStatus.lastError=snap.lastSyncError||null;
   syncStatus.partial=!!(snap.sync&&snap.sync.partial);
+  syncStatus.guardrailHit=!!(snap.sync&&snap.sync.guardrailHit);
   syncStatus.outbox=getOutboxBacklog();
   renderSyncBadge();
   renderSyncButton();
@@ -656,6 +692,30 @@ async function runSync(opts){
   if(!storeCache) await loadCacheIntoState();
   var snap=storeCache;
   var nowIso=new Date().toISOString();
+  // (0) Daily read guardrail (M1): past 40,000 counted reads today
+  // the press issues NO fresh reads — not even the outbox push, like
+  // Android's sync() which returns before pushing — and serves the
+  // cache with a stale badge until midnight Africa/Cairo, when the
+  // counters reset and the next press syncs again. lastSyncAt does
+  // not move; the flag rides in snap.sync so it survives a restart.
+  var todayReads=readsToday(snap);
+  syncStatus.readsToday=todayReads;
+  if(guardrailHit(todayReads)){
+    var guardMsg=guardrailMessage();
+    syncLog('guardrail-hit','reads today '+todayReads+' > '+DAILY_READ_GUARDRAIL+' — serving cache');
+    snap.lastSyncError=guardMsg;
+    if(!snap.sync) snap.sync={ partial:false, cursors:{} };
+    snap.sync.guardrailHit=true;
+    syncStatus.lastError=guardMsg;
+    syncStatus.guardrailHit=true;
+    syncStatus.readsUsed=0;
+    await persistCache();
+    applySnapshotToState(snap);
+    renderSyncBadge();
+    renderSyncButton();
+    rerenderFromCache();
+    return { ok:false, step:'guardrail', guardrailHit:true, readsUsed:0, readsToday:todayReads };
+  }
   // (1) Push the outbox first, so the pull that follows sees the
   // server state AFTER our writes (no self-conflict on merge).
   var pushRes=await pushOutbox(fb, snap, opts||{});
@@ -731,6 +791,7 @@ async function runSync(opts){
   syncStatus.lastSyncAt=snap.lastSyncAt||null;
   syncStatus.lastError=snap.lastSyncError||null;
   syncStatus.partial=!!(snap.sync&&snap.sync.partial);
+  syncStatus.guardrailHit=!!(snap.sync&&snap.sync.guardrailHit);
   syncStatus.readsUsed=pullRes?pullRes.readsUsed:0;
   syncStatus.perCollection=pullRes?pullRes.perCollection:{};
   syncStatus.outbox=getOutboxBacklog();
@@ -1042,6 +1103,8 @@ App.sync = {
   updateCachedOrder,
   getSyncStatus,
   getOutboxBacklog,
+  guardrailHit,
+  readsToday,
   syncBadgeHtml,
   renderSyncBadge,
   renderSyncButton,

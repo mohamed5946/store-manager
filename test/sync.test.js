@@ -150,6 +150,13 @@ function makeFakeFb(opts) {
       return true;
     },
     runLazySweep: async () => { calls.push({ fn: 'runLazySweep' }); return { swept: 0 }; },
+    // Counted reads for today (the wrapper counters in production):
+    // the guardrail reads this, not the pull size.
+    getUsageCounters: () => ({
+      day: new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' }),
+      reads: { total: o.readsToday || 0, byCollection: {} },
+      writes: { total: 0, byCollection: {} },
+    }),
     // Test hooks: mutate the fake's data without breaking its closures.
     _setOrders: (list) => { o.orders = list; },
     _setFail: (k, v) => { o[k] = v; },
@@ -186,7 +193,7 @@ test('App.sync exists with the cache/sync interface after load', () => {
   const ctx = loadModules();
   const sync = vm.runInContext('App.sync', ctx);
   assert.equal(typeof sync, 'object', 'App.sync must exist');
-  for (const fn of ['initStoreFirebase', 'onStoreStateChange', 'startLiveListeners', 'stopLiveListeners', 'updateFbBadge', 'renderStoreConnection', 'openStoreSite', 'runStoreSweep', 'checkOrphanOrders', 'repairOrphanOrderRow', 'emptySnapshot', 'isValidSnapshot', 'isSnapshotStale', 'evictSnapshot', 'sanitizeSnapshotForSave', 'reviveSnapshotFromLoad', 'saveSnapshot', 'loadCacheIntoState', 'manualSync', 'runSync', 'retryOutbox', 'enqueueOutbox', 'pushOutbox', 'pullAll', 'applyPulledOrders', 'applyPulledById', 'updateCachedOrder', 'getSyncStatus', 'getOutboxBacklog', 'syncBadgeHtml', 'renderSyncBadge', 'renderSyncButton']) {
+  for (const fn of ['initStoreFirebase', 'onStoreStateChange', 'startLiveListeners', 'stopLiveListeners', 'updateFbBadge', 'renderStoreConnection', 'openStoreSite', 'runStoreSweep', 'checkOrphanOrders', 'repairOrphanOrderRow', 'emptySnapshot', 'isValidSnapshot', 'isSnapshotStale', 'evictSnapshot', 'sanitizeSnapshotForSave', 'reviveSnapshotFromLoad', 'saveSnapshot', 'loadCacheIntoState', 'manualSync', 'runSync', 'retryOutbox', 'enqueueOutbox', 'pushOutbox', 'pullAll', 'applyPulledOrders', 'applyPulledById', 'updateCachedOrder', 'getSyncStatus', 'getOutboxBacklog', 'syncBadgeHtml', 'renderSyncBadge', 'renderSyncButton', 'guardrailHit', 'readsToday']) {
     assert.equal(typeof sync[fn], 'function', 'App.sync.' + fn + ' must be a function');
   }
 });
@@ -328,6 +335,85 @@ test('stale badge: empty cache, old lastSyncAt, failed sync', () => {
   assert.ok(sync.syncBadgeHtml({ stale: false, partial: true, backlog: 0 }).includes('جزئية'), 'partial badge names the partial state');
   assert.ok(sync.syncBadgeHtml({ stale: false, partial: false, backlog: 3 }).includes('3'), 'backlog badge shows the count');
   assert.equal(sync.syncBadgeHtml({ stale: false, partial: false, backlog: 0 }), '', 'fresh + empty outbox shows no badge');
+});
+
+// ---- 1.1.6 fix round, M1: the 40,000/day read guardrail (Android
+// has it in sync_cache.dart — guardrailHit past 40,000, serve cache).
+// Past the guardrail a sync press issues NO fresh reads, serves the
+// cache with a stale badge, and leaves lastSyncAt where it was;
+// exactly 40,000 still syncs.
+test('guardrailHit: 39,999 and 40,000 pass, 40,001 trips', () => {
+  const ctx = loadModules();
+  const sync = vm.runInContext('App.sync', ctx);
+  assert.equal(sync.guardrailHit(39999), false);
+  assert.equal(sync.guardrailHit(40000), false, 'exactly 40,000 is still allowed (Android: reads > 40000)');
+  assert.equal(sync.guardrailHit(40001), true);
+  assert.equal(sync.guardrailHit(0), false);
+});
+
+test('guardrail: past 40,000 reads the sync press reads nothing and serves cache', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)], readsToday: 40001 });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  // A good sync first, so lastSyncAt has a value to protect.
+  fb._setFail('readsToday', 0);
+  const first = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(first.ok, true);
+  const mark = sync.getSyncStatus().lastSyncAt;
+  assert.ok(mark, 'the good sync advances lastSyncAt');
+  // Now the day's counted reads pass the guardrail.
+  fb._setFail('readsToday', 40001);
+  fb.calls.length = 0;
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, false);
+  assert.equal(res.guardrailHit, true);
+  assert.equal(fb.calls.length, 0, 'no fetch and no push past the guardrail, got: ' + JSON.stringify(fb.calls));
+  assert.equal(sync.getSyncStatus().lastSyncAt, mark, 'lastSyncAt must NOT advance past the guardrail');
+  assert.ok(sync.getSyncStatus().lastError, 'the guardrail is recorded as the last error');
+  assert.equal(sync.getSyncStatus().guardrailHit, true);
+  assert.equal(sync.isSnapshotStale(api._get(), Date.now()), true, 'the stale badge shows');
+  assert.ok(sync.syncBadgeHtml({ stale: true, partial: false, backlog: 0, guardrailHit: true }).includes('40,000'), 'the badge names the 40,000 limit');
+});
+
+test('guardrail: exactly 40,000 reads still syncs', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)], readsToday: 40000 });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, true, '40,000 reads must not trip the guardrail: ' + JSON.stringify(res));
+  assert.equal(vm.runInContext('storeOrders.length', ctx), 1);
+});
+
+test('guardrail fallback: no wrapper counters -> the snapshot counters for the current Cairo day', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)] });
+  delete fb.getUsageCounters; // an older factory without the counters
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const cairoToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+  const snap = sync.emptySnapshot();
+  snap.counters = { day: cairoToday, reads: 40001, writes: 0 };
+  api._set(snap);
+  await sync.loadCacheIntoState();
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.guardrailHit, true, 'the snapshot counters trip the guardrail too');
+  assert.equal(fb.calls.length, 0, 'no fresh reads');
+  // Yesterday's counters — however high — do not trip it: the count
+  // resets at midnight Africa/Cairo.
+  const yest = new Date(Date.now() - 24 * 3600 * 1000).toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+  const snap2 = sync.emptySnapshot();
+  snap2.counters = { day: yest, reads: 99999, writes: 0 };
+  api._set(snap2);
+  await sync.loadCacheIntoState();
+  const res2 = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res2.ok, true, 'a new Cairo day clears the guardrail: ' + JSON.stringify(res2));
+  assert.equal(vm.runInContext('storeOrders.length', ctx), 1);
 });
 
 test('outbox: order-status and payment pushes succeed and leave the queue', async () => {
