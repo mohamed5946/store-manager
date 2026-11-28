@@ -57,10 +57,20 @@ function rDash(){
   // (projected sales carry payStatus 'unpaid' only when delivered).
   const totalDebt=uSales.filter(s=>s.payStatus==='unpaid'||s.payStatus==='partial').reduce((a,s)=>a+(s.payStatus==='unpaid'?s.total:(s.total-(s.partialAmt||0))),0);
   const debtCount=uSales.filter(s=>s.payStatus==='unpaid'||s.payStatus==='partial').length;
+  // 1.1.6 Task 4d: the net-profit card is cost-derived (net =
+  // revenue - COGS - expenses) — without cost.view it is a dash,
+  // value, sign and colour class alike (the sign alone would bound
+  // the cost). Revenue, expenses and counts still show. The card
+  // still navigates to the profits page, whose figures are gated
+  // the same way (Task 4c), so it is not a dead button.
+  const showCost = canSeeCost();
+  const _netCard = showCost
+    ? `<div class="sc ${pr>=0?'co':'cr'}" onclick="nav('profits')" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v ${pr>=0?'mo2':'mr'}" data-count="${Math.abs(pr)}" data-prefix="${pr<0?'-':''}" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_net_profit')}</div><div class="sc-bar"></div></div>`
+    : `<div class="sc" onclick="nav('profits')" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v">—</div><div class="sc-l">${t('stat_net_profit')}</div><div class="sc-bar"></div></div>`;
   $('dStats').innerHTML=`
     <div class="sc cb" onclick="nav('sales')" style="cursor:pointer"><div class="sc-iw">${icOrDot('cart')}</div><div class="sc-v" data-count="${ts}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_today_sales')}</div><div class="sc-bar"></div></div>
     <div class="sc cg" onclick="nav('sales')" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v" data-count="${rev}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_total_rev')}</div><div class="sc-cmp ${cRev.cls}">${cRev.arrow} ${cRev.pct}% vs 30 ${isArabic?'يوم سابق':'days ago'}</div><div class="sc-bar"></div></div>
-    <div class="sc ${pr>=0?'co':'cr'}" onclick="nav('profits')" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v ${pr>=0?'mo2':'mr'}" data-count="${Math.abs(pr)}" data-prefix="${pr<0?'-':''}" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_net_profit')}</div><div class="sc-bar"></div></div>
+    ${_netCard}
     <div class="sc ${totalDebt>0?'cr':'cg'}" onclick="nav('profits')" style="cursor:pointer"><div class="sc-iw">${icOrDot('dot-r')}</div><div class="sc-v ${totalDebt>0?'mr':'mg'}" data-count="${totalDebt}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">الديون المستحقة</div>${totalDebt>0?`<div class="sc-cmp dn">${debtCount} فاتورة آجلة</div>`:''}<div class="sc-bar"></div></div>
     <div class="sc cp" onclick="nav('inventory')" style="cursor:pointer"><div class="sc-iw">${icOrDot('box')}</div><div class="sc-v" data-count="${products.length}" data-prefix="" data-suffix="">0</div><div class="sc-l">${t('stat_products')}</div><div class="sc-bar"></div></div>
     <div class="sc ${late>0?'cr':'cg'}" onclick="nav('orders')" style="cursor:pointer"><div class="sc-iw">${icOrDot('truck')}</div><div class="sc-v ${late>0?'mr':'mg'}" data-count="${late}" data-prefix="" data-suffix="${late>0?' '+t('stat_late'):' '+t('stat_updated')}">0</div><div class="sc-l">${t('stat_delivery')}</div><div class="sc-bar"></div></div>

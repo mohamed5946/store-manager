@@ -284,6 +284,7 @@ test('renderStoreProfit: no cost.view → store revenue shows, cost + gross are 
   assert.ok(!els.storeProfitBody.innerHTML.includes('C200'), 'store gross 200 must not leak');
 });
 
+
 test('renderStoreProfit: cost.view → store cost + gross show', () => {
   const ctx = loadModules();
   const els = seedCalcPrWorld(ctx);
@@ -293,4 +294,108 @@ test('renderStoreProfit: cost.view → store cost + gross show', () => {
   vm.runInContext('App.sales.calculateProfit()', ctx);
   assert.ok(els.storeProfitBody.innerHTML.includes('C300'), 'store cost shows, got: ' + els.storeProfitBody.innerHTML);
   assert.ok(els.storeProfitBody.innerHTML.includes('C200'), 'store gross shows');
+});
+
+// ---- 1.1.6 Task 4d: cost gating on the dashboard ----
+// The dashboard net-profit card is cost-derived (net = revenue -
+// COGS - expenses): a shown net would let the cost be derived
+// (cost = revenue - expenses - net). Without cost.view the card
+// must be a dash — value, sign and colour class alike (the sign
+// alone bounds the cost). Revenue, expenses and counts still show;
+// with cost.view everything shows exactly as before. The audit of
+// every other dashboard widget in js/sales.js (curve chart,
+// 3-month revenue-vs-expenses bars, delivery rate, recent sales,
+// top customers, renderStoreDash strip, sales-by-period bars)
+// found no other cost-derived figure: all of them are revenue,
+// expenses or counts, so only the net-profit card is gated.
+function seedDashWorld(ctx, opts) {
+  const expAmt = (opts && opts.expenses != null) ? opts.expenses : 10;
+  const today = new Date().toISOString().split('T')[0];
+  const els = {};
+  const makeEl = () => ({ innerHTML: '', textContent: '', value: '', style: {} });
+  ctx.$ = (id) => (els[id] || (els[id] = makeEl()));
+  ctx.td = () => today;
+  ctx.t = (k) => k;
+  ctx.isArabic = false;
+  ctx.icOrDot = () => '';
+  ctx.ic = () => '';
+  ctx.curr = (n) => 'C' + (n || 0);
+  ctx.fmt = (n) => String(n || 0);
+  ctx.fdt = (d) => String(d || '');
+  ctx.es = (ico, text) => text;
+  ctx.requestAnimationFrame = (fn) => { try { fn(); } catch (e) {} };
+  // Dashboard-only helpers the real page provides elsewhere.
+  ctx.animateCounters = () => {};
+  ctx.drawCurveChart = () => {};
+  ctx.renderStoreDash = () => {};
+  ctx.buildNotifs = () => {};
+  ctx.addSparklines = () => {};
+  ctx.initDragDrop = () => {};
+  vm.runInContext(`products = [
+    { id: 'p1', name: 'لمبة', costPrice: 60, price: 100, stock: 10 },
+  ];
+  cfg = { currency: 'ج.م', lowStockLimit: 5 };
+  sales = [];
+  purchases = [];
+  expenses = [ { id: 'e1', amount: ${expAmt}, category: 'إيجار', date: '${today}' } ];
+  returns = [];
+  orders = [];
+  storeOrders = [];
+  customers = [];
+  buildUnifiedFeed = () => ({ sales: [
+    { id: 's1', date: '${today}T12:00:00', total: 200, source: 'local',
+      items: [ { productId: 'p1', qty: 2, unitPrice: 100, unitCost: 60, subtotal: 200 } ] }
+  ], customers: [], products: products, missingCostCount: 0, missingCostLines: [] });`, ctx);
+  return els;
+}
+
+test('rDash: no cost.view → net-profit card is a dash, revenue/expenses/counts still show', () => {
+  const ctx = loadModules();
+  const els = seedDashWorld(ctx);
+  setNoCostMember(ctx);
+  vm.runInContext('App.sales.renderDashboard()', ctx);
+  const stats = els.dStats.innerHTML;
+  assert.ok(stats.includes('data-count="200"'), 'today sales + total revenue still show, got: ' + stats);
+  assert.ok(!stats.includes('data-count="70"'), 'net profit 70 must not leak, got: ' + stats);
+  assert.ok(stats.includes('—'), 'blanked net card shows a dash');
+  assert.ok(!stats.includes('class="sc co"'), 'positive-net colour must not leak the sign, got: ' + stats);
+  assert.ok(!stats.includes('mo2'), 'positive-net value colour must not leak the sign');
+  // The 3-month bars are revenue vs expenses only — both still show.
+  assert.ok(els.dMonthComp.innerHTML.includes('C200'), 'monthly revenue still shows, got: ' + els.dMonthComp.innerHTML);
+  assert.ok(els.dMonthComp.innerHTML.includes('C10'), 'monthly expenses still show');
+});
+
+test('rDash: no cost.view → a negative net profit leaks neither value nor sign', () => {
+  const ctx = loadModules();
+  const els = seedDashWorld(ctx, { expenses: 300 });
+  setNoCostMember(ctx);
+  vm.runInContext('App.sales.renderDashboard()', ctx);
+  const stats = els.dStats.innerHTML;
+  assert.ok(!stats.includes('data-count="220"'), 'net loss 220 must not leak, got: ' + stats);
+  assert.ok(!stats.includes('class="sc cr"'), 'negative-net colour must not leak the sign, got: ' + stats);
+  assert.ok(!stats.includes('data-prefix="-"'), 'negative-net minus sign must not leak');
+  assert.ok(stats.includes('—'), 'blanked net card shows a dash');
+  assert.ok(stats.includes('data-count="200"'), 'revenue still shows');
+});
+
+test('rDash: cost.view → net profit shows exactly as before', () => {
+  const ctx = loadModules();
+  const els = seedDashWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext('App.sales.renderDashboard()', ctx);
+  const stats = els.dStats.innerHTML;
+  assert.ok(stats.includes('data-count="70"'), 'net profit 70 shows, got: ' + stats);
+  assert.ok(stats.includes('class="sc co"'), 'positive-net colour shows');
+  assert.ok(stats.includes('data-count="200"'), 'revenue shows');
+});
+
+test('rDash: cost.view → a negative net profit shows value, sign and colour', () => {
+  const ctx = loadModules();
+  const els = seedDashWorld(ctx, { expenses: 300 });
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext('App.sales.renderDashboard()', ctx);
+  const stats = els.dStats.innerHTML;
+  assert.ok(stats.includes('data-count="220"'), 'net loss 220 shows, got: ' + stats);
+  assert.ok(stats.includes('data-prefix="-"'), 'minus sign shows');
+  assert.ok(stats.includes('class="sc cr"'), 'negative-net colour shows');
 });
