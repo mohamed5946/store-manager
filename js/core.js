@@ -213,12 +213,46 @@ function showPage(p){
 // ════════════════════════════════════════
 // STAGGERED ROWS
 // ════════════════════════════════════════
+// Standing rule (AGENTS.md 2026-11-21): every list enters with the
+// stagger, replaying on view re-open AND as items scroll into view,
+// in BOTH directions — scrolling up must not show items as one solid
+// block. Page open alone is not enough: rows below the fold would
+// otherwise finish their entrance off-screen and sit static.
+// With an IntersectionObserver the rows start paused and play when
+// they enter the viewport; re-entering (down or up) restarts the
+// entrance from the start. Without an observer the rows play once
+// at open, exactly as before. One shared observer: each page open
+// disconnects it and observes the new page's rows only (rows from a
+// previous page are detached and never fire again).
+let staggerObserver=null;
+let staggerSeen=null;
 function staggerRows(container){
   const rows=[...(container||document).querySelectorAll('tbody tr')];
   rows.forEach((tr,i)=>{
     tr.style.animationDelay=`${i*28}ms`;
     tr.style.animationFillMode='both';
   });
+  if(typeof IntersectionObserver==='undefined') return;
+  if(!staggerSeen) staggerSeen=new WeakSet();
+  rows.forEach((tr)=>{ tr.style.animationPlayState='paused'; });
+  if(!staggerObserver){
+    staggerObserver=new IntersectionObserver(function(entries){
+      entries.forEach(function(en){
+        const tr=en.target;
+        if(!en.isIntersecting) return;
+        if(staggerSeen.has(tr)){
+          // Re-entry, either direction: restart the entrance.
+          tr.style.animation='none';
+          void tr.offsetWidth;
+          tr.style.animation='';
+        }
+        tr.style.animationPlayState='running';
+        staggerSeen.add(tr);
+      });
+    },{threshold:0.01});
+  }
+  staggerObserver.disconnect();
+  rows.forEach(function(tr){ staggerObserver.observe(tr); });
 }
 
 // ════════════════════════════════════════

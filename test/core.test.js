@@ -116,3 +116,58 @@ test('index.html loads js/core.js and holds no inline bootstrap', () => {
   assert.ok(!html.includes("let cfg={companyName:'Store Manager'"), 'the bootstrap state must not remain inline in index.html');
   assert.ok(!html.includes('function showPage(p){'), 'showPage must not remain inline in index.html');
 });
+
+// ---- 1.1.6 fix round, M7: the staggered entrance replays on scroll,
+// both directions (standing rule, AGENTS.md 2026-11-21). Page open
+// alone is not enough: a row scrolling into view — down or up —
+// plays its entrance again. An IntersectionObserver drives it; with
+// no observer (old engine / the Node test world without one) the
+// rows play once at open, exactly as before.
+function staggerRowsWorld(rows) {
+  return { querySelectorAll: () => rows.slice() };
+}
+function staggerRowStub() {
+  return { style: {}, offsetWidth: 0 };
+}
+
+test('staggerRows: without IntersectionObserver the rows keep the open-only stagger', () => {
+  const ctx = loadModules();
+  const core = vm.runInContext('App.core', ctx);
+  assert.equal(typeof ctx.IntersectionObserver, 'undefined', 'this world has no observer');
+  const rows = [staggerRowStub(), staggerRowStub(), staggerRowStub()];
+  core.staggerRows(staggerRowsWorld(rows));
+  assert.equal(rows[0].style.animationDelay, '0ms');
+  assert.equal(rows[1].style.animationDelay, '28ms');
+  assert.equal(rows[2].style.animationDelay, '56ms');
+  assert.equal(rows[0].style.animationPlayState, undefined, 'no observer: nothing pauses the rows');
+});
+
+test('staggerRows: with IntersectionObserver rows pause until seen and replay on re-entry', () => {
+  const ctx = loadModules();
+  const core = vm.runInContext('App.core', ctx);
+  let observerCb = null;
+  const observed = [];
+  ctx.IntersectionObserver = class {
+    constructor(cb) { observerCb = cb; }
+    observe(el) { observed.push(el); }
+    disconnect() { observed.length = 0; }
+  };
+  const rows = [staggerRowStub(), staggerRowStub()];
+  core.staggerRows(staggerRowsWorld(rows));
+  assert.equal(rows[0].style.animationPlayState, 'paused', 'rows start paused until they enter the viewport');
+  assert.equal(rows[1].style.animationPlayState, 'paused');
+  assert.deepEqual(observed, rows, 'every row is observed');
+  assert.ok(observerCb, 'an observer callback is registered');
+  // First entry: the row plays (no restart — it has not played yet).
+  observerCb([{ target: rows[0], isIntersecting: true }]);
+  assert.equal(rows[0].style.animationPlayState, 'running', 'the row plays on entering the viewport');
+  assert.equal(rows[0].style.animation, undefined, 'first entry plays, it does not restart');
+  // Leaving changes nothing (the row stays visible); re-entering
+  // replays the entrance — the scroll-up direction too.
+  observerCb([{ target: rows[0], isIntersecting: false }]);
+  assert.equal(rows[0].style.animationPlayState, 'running', 'leaving does not hide the row');
+  observerCb([{ target: rows[0], isIntersecting: true }]);
+  assert.equal(rows[0].style.animation, '', 're-entry restarts the entrance animation');
+  assert.equal(rows[0].style.animationPlayState, 'running');
+  assert.equal(rows[1].style.animationPlayState, 'paused', 'a row that never entered stays paused');
+});
