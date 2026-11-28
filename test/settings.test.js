@@ -20,6 +20,8 @@ function makeWorld() {
     setItem: (k, v) => { store[k] = String(v); },
     removeItem: (k) => { delete store[k]; },
   };
+  // Element registry: tests place stub elements here by id.
+  const els = {};
   const makeEl = () => ({
     classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
     style: {}, textContent: '', innerHTML: '', value: '', checked: false,
@@ -32,7 +34,7 @@ function makeWorld() {
     remove() {}, click() {}, focus() {}, closest() { return null; },
   });
   const document = {
-    getElementById: () => null,
+    getElementById: (id) => els[id] || null,
     querySelector: () => null,
     querySelectorAll: () => [],
     addEventListener() {}, removeEventListener() {},
@@ -44,6 +46,10 @@ function makeWorld() {
   const ctx = {
     console, setTimeout, clearTimeout, localStorage, document,
     window: null, navigator: {}, location: { href: '' },
+    // core.js helper (not loaded here) used by settings.js.
+    $: (id) => document.getElementById(id),
+    _els: els,
+    _makeEl: makeEl,
   };
   ctx.window = ctx;
   ctx.window.addEventListener = () => {};
@@ -72,7 +78,75 @@ test('App.settings exists with its named functions after load', () => {
   const ctx = loadModules();
   const settings = vm.runInContext('App.settings', ctx);
   assert.equal(typeof settings, 'object', 'App.settings must exist');
-  for (const fn of ['toggleTheme', 'translate', 'applyLanguage', 'toggleLanguage', 'brandInitials', 'applyBrand', 'loadLogo', 'removeLogo', 'renderGovernoratesSettings', 'saveGovernoratesSettings', 'renderDeletionSettings', 'saveDeletionSettings', 'renderQuotaSettings', 'saveQuotaSettings', 'runDraftDeletion', 'renderDraftFunnel', 'saveWhatsAppSettings', 'saveDeliveryFeeSettings', 'saveConfig', 'checkForUpdate', 'downloadAndInstallUpdate']) {
+  for (const fn of ['toggleTheme', 'translate', 'applyLanguage', 'toggleLanguage', 'brandInitials', 'applyBrand', 'loadLogo', 'removeLogo', 'renderGovernoratesSettings', 'saveGovernoratesSettings', 'renderDeletionSettings', 'saveDeletionSettings', 'renderQuotaSettings', 'saveQuotaSettings', 'runDraftDeletion', 'renderDraftFunnel', 'saveWhatsAppSettings', 'saveDeliveryFeeSettings', 'saveConfig', 'checkForUpdate', 'downloadAndInstallUpdate', 'renderOwnerQuotaView', 'quotaBarHtml', 'formatBytes']) {
     assert.equal(typeof settings[fn], 'function', 'App.settings.' + fn + ' must be a function');
   }
+});
+
+// ---- 1.1.6 Task 4: owner quota view ----
+function seedQuotaEls(ctx) {
+  ctx._els.quotaInfo = ctx._makeEl();
+  ctx._els.quotaStatus = ctx._makeEl();
+  ctx._els.quotaCutoff = ctx._makeEl();
+  ctx._els.quotaCutoff.value = 'none';
+  return ctx._els.quotaInfo;
+}
+
+test('quotaBarHtml: fill percentage, capped at 100%', () => {
+  const ctx = loadModules();
+  const settings = vm.runInContext('App.settings', ctx);
+  const half = settings.quotaBarHtml(5000, 50000);
+  assert.ok(half.includes('width:10%'), '5000/50000 fills 10%, got: ' + half);
+  assert.ok(settings.quotaBarHtml(60000, 50000).includes('width:100%'), 'over the limit caps at 100%');
+  assert.ok(settings.quotaBarHtml(0, 20000).includes('width:0%'));
+  assert.equal(settings.formatBytes(500), '500 B');
+  assert.equal(settings.formatBytes(123456), '120.6 KB');
+  assert.equal(settings.formatBytes(1073741824), '1.0 GB');
+});
+
+test('renderQuotaSettings: the owner sees reads/writes/storage with fill bars; a non-owner sees only the writes estimate', async () => {
+  const ctx = loadModules();
+  const settings = vm.runInContext('App.settings', ctx);
+  const el = seedQuotaEls(ctx);
+  ctx.window.StoreFB = {
+    dailyWriteEstimate: async () => ({ estimatedWrites: 400, byCollection: { checkoutDrafts: 150, journeySummaries: 50 } }),
+    getUsageCounters: () => ({ day: '2026-11-28', reads: { total: 5000, byCollection: { orders: 4000, products: 1000 } }, writes: { total: 400, byCollection: {} } }),
+  };
+  vm.runInContext(`storeCache = { schemaVersion: 1, lastSyncAt: null, collections: { orders: [{ id: 'o1' }], products: [], inventory: [], productCosts: [], admins: [], settings: {} }, outbox: [] };`, ctx);
+  const expectedBytes = vm.runInContext('JSON.stringify(storeCache).length', ctx);
+  const expectedStorage = vm.runInContext('App.settings.formatBytes(JSON.stringify(storeCache).length)', ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  settings.renderQuotaSettings();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(el.innerHTML.includes('5000'), 'reads counted, got: ' + el.innerHTML);
+  assert.ok(el.innerHTML.includes('50,000'), 'reads limit shown');
+  assert.ok(el.innerHTML.includes('width:10%'), 'reads bar at 10%');
+  assert.ok(el.innerHTML.includes('400'), 'writes counted');
+  assert.ok(el.innerHTML.includes('20,000'), 'writes limit shown');
+  assert.ok(el.innerHTML.includes(expectedStorage), 'storage estimate from the snapshot bytes (' + expectedBytes + ' B), got: ' + el.innerHTML);
+  assert.ok(el.innerHTML.includes('1 GiB'), 'storage limit shown');
+  assert.ok(el.innerHTML.includes('هذا الجهاز'), 'labelled as this device’s counted usage');
+
+  // The same card for a non-owner: writes estimate only, no owner block.
+  vm.runInContext('App.team.setMyPermissions({ role: "sales-manager", email: "sm@store.test" })', ctx);
+  settings.renderQuotaSettings();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(el.innerHTML.includes('400'), 'the writes estimate stays');
+  assert.ok(!el.innerHTML.includes('قراءات النهارده'), 'no reads row for a non-owner, got: ' + el.innerHTML);
+  assert.ok(!el.innerHTML.includes('التخزين'), 'no storage row for a non-owner');
+});
+
+test('renderQuotaSettings: an owner on a build without counters still gets writes + storage, never a crash', async () => {
+  const ctx = loadModules();
+  const settings = vm.runInContext('App.settings', ctx);
+  const el = seedQuotaEls(ctx);
+  ctx.window.StoreFB = {
+    dailyWriteEstimate: async () => ({ estimatedWrites: 12, byCollection: {} }),
+  };
+  vm.runInContext(`storeCache = { schemaVersion: 1, lastSyncAt: null, collections: { orders: [], products: [], inventory: [], productCosts: [], admins: [], settings: {} }, outbox: [] };`, ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  settings.renderQuotaSettings();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(el.innerHTML.includes('12'), 'writes estimate renders, got: ' + el.innerHTML);
+  assert.ok(el.innerHTML.includes('1 GiB'), 'storage estimate renders without counters');
 });

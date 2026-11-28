@@ -1,6 +1,213 @@
-// Store Manager 1.1.6 — team (Step 0 split from index.html; no behavior change).
-// Team: read-only member list.
+// Store Manager 1.1.6 — team + permissions.
+// Team: the member list, the owner-only add/edit form, and the
+// permission model (role defaults, picks, default-allow) + its
+// runtime enforcement (nav hiding, revocation redirect).
+// Member creation itself is NOT here: the Auth account is created in
+// Firebase Console (owner, or Selena on request) and the Team page
+// only writes admins/{uid} — the UID comes from the Console receipt.
 globalThis.App = globalThis.App || {};
+
+// ── Pages & actions ──
+// Page ids are the sidebar data-p values (index.html #sb .ni) and the
+// pg-<id> page ids. Unlisted = denied (default-deny).
+const TEAM_PAGES = ['dashboard', 'sales', 'customers', 'orders', 'incomplete', 'templates', 'feedback', 'website-products', 'website-categories', 'website-homepage', 'website-preview', 'purchases', 'suppliers', 'inventory', 'returns', 'profits', 'expenses', 'settings', 'team', 'activitylog'];
+const TEAM_ACTIONS = ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view', 'cost.edit'];
+const TEAM_ROLES = ['owner', 'admin', 'sales-manager', 'customer-replies'];
+const PAGE_LABELS = {
+  dashboard: 'لوحة التحكم', sales: 'فواتير البيع', customers: 'العملاء',
+  orders: 'الطلبات والتوصيل', incomplete: 'طلبات ناقصة', templates: 'قوالب المتجر',
+  feedback: 'الشكاوى والاقتراحات', 'website-products': 'منتجات الموقع',
+  'website-categories': 'فئات الموقع', 'website-homepage': 'الرئيسية والتصميم',
+  'website-preview': 'معاينة الموقع', purchases: 'فواتير الشراء', suppliers: 'الموردون',
+  inventory: 'المنتجات', returns: 'المرتجعات', profits: 'الأرباح والتقارير',
+  expenses: 'المصروفات', settings: 'الإعدادات', team: 'الفريق', activitylog: 'سجل النشاط',
+};
+const ACTION_LABELS = {
+  'orders.view': 'عرض الطلبات', 'orders.changeStatus': 'تغيير حالة الطلب',
+  'orders.notes': 'ملاحظات الطلبات', 'products.edit': 'تعديل المنتجات',
+  'inventory.editPrice': 'تعديل الأسعار', 'cost.view': 'عرض عمود التكلفة',
+  'cost.edit': 'تعديل التكلفة',
+};
+const ROLE_LABELS = {
+  owner: 'مالك', admin: 'أدمن', 'sales-manager': 'مدير مبيعات',
+  'customer-replies': 'الرد على العملاء',
+};
+// Role defaults (design line 219 — proposed, author to confirm at the
+// gate). Owner/admin: everything. sales-manager: the selling +
+// stock + money pages, no team/settings/activity log, no purchases,
+// no templates/website-* pages. customer-replies: orders, customers,
+// incomplete, feedback; order notes only; no cost column.
+const ROLE_DEFAULTS = {
+  owner: { pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: true },
+  admin: { pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: false },
+  'sales-manager': {
+    pages: ['dashboard', 'orders', 'inventory', 'sales', 'customers', 'suppliers', 'returns', 'expenses', 'incomplete', 'feedback', 'profits'],
+    actions: ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view'],
+    quotaView: false,
+  },
+  'customer-replies': {
+    pages: ['orders', 'customers', 'incomplete', 'feedback'],
+    actions: ['orders.view', 'orders.notes'],
+    quotaView: false,
+  },
+};
+// Default-allow grace: the two named existing accounts (owner mohamed
+// + backup manager mhamed) keep FULL access until the owner sets
+// picks for them — no later than the release after 1.1.6. Everyone
+// else with no picks gets the role defaults (unlisted = denied).
+const LEGACY_DEFAULT_ALLOW_EMAILS = ['ma46701563@gmail.com', 'ma46701564@gmail.com'];
+
+function normalizeTeamRole(role) {
+  if (role === 'manager') return 'sales-manager'; // legacy role, pre-1.1.6
+  return TEAM_ROLES.indexOf(role) !== -1 ? role : 'customer-replies';
+}
+function roleLabel(role) { return ROLE_LABELS[normalizeTeamRole(role)] || '—'; }
+
+// Resolve one member's effective permissions. Picks (permissions.pages
+// / permissions.actions on the admins doc) override the role
+// defaults; either list alone replaces its own default. Owner/admin
+// always have everything, picks or not. A member with no picks at
+// all gets full access only if they are one of the two named
+// existing accounts, otherwise the role defaults.
+function resolvePermissions(member) {
+  member = member || {};
+  var role = normalizeTeamRole(member.role);
+  if (role === 'owner' || role === 'admin') {
+    return { role: role, pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: role === 'owner' };
+  }
+  var picks = member.permissions || {};
+  var pages = Array.isArray(picks.pages) ? picks.pages.slice() : (Array.isArray(member.pages) ? member.pages.slice() : null);
+  var actions = Array.isArray(picks.actions) ? picks.actions.slice() : (Array.isArray(member.actions) ? member.actions.slice() : null);
+  var def = ROLE_DEFAULTS[role];
+  if (pages === null && actions === null) {
+    if (LEGACY_DEFAULT_ALLOW_EMAILS.indexOf(String(member.email || '').toLowerCase()) !== -1) {
+      return { role: role, pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: false };
+    }
+    return { role: role, pages: def.pages.slice(), actions: def.actions.slice(), quotaView: false };
+  }
+  return {
+    role: role,
+    pages: pages || def.pages.slice(),
+    actions: actions || def.actions.slice(),
+    quotaView: false,
+  };
+}
+
+// ── Current member (null = unresolved, pre-sign-in) ──
+// Fail-open while unresolved: the login screen is the gate then, and
+// the program never reaches a page before the member resolves.
+let myPermissions = null;
+function setMyPermissions(member) {
+  myPermissions = member ? resolvePermissions(member) : null;
+  applyPageVisibility();
+}
+function getMyPermissions() { return myPermissions; }
+function canSee(page) { return !myPermissions || myPermissions.pages.indexOf(page) !== -1; }
+function can(action) { return !myPermissions || myPermissions.actions.indexOf(action) !== -1; }
+function isOwner() { return !!(myPermissions && myPermissions.role === 'owner'); }
+
+// Toast that never throws (the stub-DOM test worlds have no toast
+// element and no SFX; production keeps the real toast).
+function teamToast(msg, type) {
+  try { if (typeof toast === 'function') toast(msg, type); } catch (e) { /* logging must never break the flow */ }
+}
+
+// ── Runtime enforcement ──
+// Hide the sidebar items the member may not see (and any nav group
+// whose items are all hidden). Runs on sign-in and on every
+// permission refresh; the nav items live in index.html, so this is
+// DOM-level enforcement without touching index.html or core.js.
+function applyPageVisibility() {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  try {
+    var items = document.querySelectorAll('.ni');
+    items.forEach(function (el) {
+      var p = el.dataset && el.dataset.p;
+      if (!p) return;
+      el.style.display = canSee(p) ? '' : 'none';
+    });
+    var groups = document.querySelectorAll('.ng');
+    groups.forEach(function (g) {
+      var vis = false;
+      var children = g.querySelectorAll ? g.querySelectorAll('.ni') : [];
+      children.forEach(function (el) { if (el.style.display !== 'none') vis = true; });
+      g.style.display = vis ? '' : 'none';
+    });
+  } catch (e) { /* a missing sidebar is not a permission failure */ }
+}
+
+function currentMemberDoc() {
+  var fb = window.StoreFB;
+  var uid = fb && fb.state && fb.state.user && fb.state.user.uid;
+  var email = fb && fb.state && fb.state.user && fb.state.user.email;
+  if (!uid && !email) return null;
+  return (teamMembers || []).find(function (m) {
+    return (uid && m.id === uid) || (email && String(m.email || '').toLowerCase() === String(email).toLowerCase());
+  }) || null;
+}
+function currentPageId() {
+  if (typeof document === 'undefined' || !document.querySelector) return null;
+  var pg = document.querySelector('.pg:not(.hidden)');
+  if (!pg || !pg.id) return null;
+  return String(pg.id).replace(/^pg-/, '');
+}
+
+// Re-read the member's admins doc from the cached team list and
+// re-resolve. An open page that just became denied navigates to the
+// first permitted page, with a notice.
+function refreshMyPermissions() {
+  var me = currentMemberDoc();
+  if (!me) return;
+  myPermissions = resolvePermissions(me);
+  applyPageVisibility();
+  var cur = currentPageId();
+  if (cur && myPermissions.pages.indexOf(cur) === -1) {
+    var first = myPermissions.pages[0] || 'dashboard';
+    teamToast('اتغيرت صلاحياتك — اتنقلت لأول صفحة مسموحة ليك', 'err');
+    if (typeof nav === 'function') nav(first);
+  }
+}
+
+let permRefreshInstalled = false;
+function installPermissionRefresh() {
+  if (permRefreshInstalled) return;
+  permRefreshInstalled = true;
+  // Revocation takes effect at next focus and every sync press.
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('focus', function () { refreshMyPermissions(); });
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshMyPermissions(); });
+  }
+  // Sync press: wrap the global manualSync so permissions refresh
+  // after the pull lands. (sync.js is not in Task 4's file list, so
+  // the hook lives here instead of inside manualSync.)
+  if (typeof manualSync === 'function' && !manualSync.__permWrapped) {
+    var origSync = manualSync;
+    var wrappedSync = function () {
+      var r = origSync.apply(this, arguments);
+      if (r && typeof r.then === 'function') {
+        return r.then(function (v) { refreshMyPermissions(); return v; });
+      }
+      refreshMyPermissions();
+      return r;
+    };
+    wrappedSync.__permWrapped = true;
+    manualSync = wrappedSync;
+  }
+  // Navigation guard: a denied page is never opened, from the nav or
+  // from anywhere else that calls nav(). (core.js is not in Task 4's
+  // file list, so the guard wraps the global instead of editing it.)
+  if (typeof nav === 'function' && !nav.__permWrapped) {
+    var origNav = nav;
+    var wrappedNav = function (p) {
+      if (!canSee(p)) { teamToast('دي مش من صلاحياتك', 'err'); return; }
+      return origNav.apply(this, arguments);
+    };
+    wrappedNav.__permWrapped = true;
+    nav = wrappedNav;
+  }
+}
 
 // ── TEAM (1.1.5): read-only list of everyone registered with access ──
 // Source: the admins collection (doc id = Auth uid; fields email, phone,
@@ -8,18 +215,227 @@ globalThis.App = globalThis.App || {};
 // shows '—' until a member sets one in their account panel. The list
 // rule is isAdmin()-only, so a manager login sees the admin-only note.
 function rTeam(){
-  const tb=$('teamList'); if(!tb) return;
-  if(teamDenied){
+  renderTeamForm();
+  const tb = $('teamList'); if (!tb) return;
+  if (teamDenied) {
     tb.innerHTML='<tr><td colspan="5">'+es(icOrDot('lock'),'عرض الفريق متاح لحساب الأدمن فقط')+'</td></tr>';
     return;
   }
-  tb.innerHTML=teamMembers.length?teamMembers.map((m,i)=>{
-    const nm=(m.name||'').trim();
-    return '<tr><td class="ci">'+(i+1)+'</td><td style="font-weight:700">'+escHtml(nm||'—')+'</td><td dir="ltr" style="text-align:left">'+escHtml(m.email||'—')+'</td><td dir="ltr" style="text-align:left">'+escHtml(m.phone||'—')+'</td><td>'+(m.role==='admin'?'أدمن':(m.role==='manager'?'مدير':'—'))+'</td></tr>';
+  tb.innerHTML = teamMembers.length ? teamMembers.map((m, i) => {
+    const nm = (m.name || '').trim();
+    return '<tr><td class="ci">' + (i + 1) + '</td><td style="font-weight:700">' + escHtml(nm||'—') + '</td><td dir="ltr" style="text-align:left">' + escHtml(m.email||'—') + '</td><td dir="ltr" style="text-align:left">' + escHtml(m.phone||'—') + '</td><td>' + roleLabel(m.role) + '</td></tr>';
   }).join(''):'<tr><td colspan="5">'+es(icOrDot('users'),'مفيش أعضاء فريق لسه')+'</td></tr>';
 }
 let teamMembers=[], teamDenied=false;
+
+// ── Team form (owner only, JS-injected — index.html is not in Task 4's file list) ──
+// The UID comes from the Console creation receipt: the Auth account
+// must exist before the Team page writes admins/{uid}. No password
+// field anywhere — passwords live in Console only.
+function teamFormCheckbox(id, value, label, checked) {
+  return '<label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer"><input type="checkbox" id="' + id + '" value="' + value + '"' + (checked ? ' checked' : '') + '> ' + escHtml(label) + '</label>';
+}
+function renderTeamForm() {
+  if (typeof document === 'undefined' || !document.getElementById) return;
+  var page = document.getElementById('pg-team');
+  if (!page) return;
+  var host = document.getElementById('teamFormHost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'teamFormHost';
+    var tableCard = page.querySelector('.cd');
+    if (tableCard) page.insertBefore(host, tableCard);
+    else page.appendChild(host);
+  }
+  if (!isOwner()) { host.innerHTML = ''; return; }
+  var memberOpts = '<option value="">— عضو جديد —</option>' + (teamMembers || []).map(function (m) {
+    return '<option value="' + escHtml(m.id || '') + '">' + escHtml((m.name || m.email || m.id || '—')) + '</option>';
+  }).join('');
+  host.innerHTML = '<div class="cd" style="margin-bottom:16px"><div class="cd-hd"><div class="cd-t"><span>إضافة / تعديل عضو</span></div></div>'
+    + '<div style="padding:22px;display:flex;flex-direction:column;gap:14px">'
+    + '<div class="fg"><div class="fgr full"><label>العضو</label><select id="tfMember" onchange="onTeamMemberSelect()">' + memberOpts + '</select>'
+    + '<div style="font-size:11px;color:var(--t3);margin-top:6px">اختار عضو للتعديل، أو سيبها على «عضو جديد». حساب الدخول نفسه بيتعمل من Firebase Console الأول.</div></div></div>'
+    + '<div style="display:flex;gap:12px;flex-wrap:wrap">'
+    + '<div class="fg" style="flex:1;min-width:200px"><div class="fgr full"><label>الاسم</label><input id="tfName" placeholder="اسم العضو"></div></div>'
+    + '<div class="fg" style="flex:1;min-width:200px"><div class="fgr full"><label>الإيميل</label><input id="tfEmail" type="email" dir="ltr" style="text-align:left" placeholder="member@store.com"></div></div>'
+    + '</div>'
+    + '<div style="display:flex;gap:12px;flex-wrap:wrap">'
+    + '<div class="fg" style="flex:1;min-width:200px"><div class="fgr full"><label>UID — من إيصال إنشاء الحساب في Console</label><input id="tfUid" dir="ltr" style="text-align:left" placeholder="Auth UID"></div></div>'
+    + '<div class="fg" style="flex:1;min-width:200px"><div class="fgr full"><label>الدور</label><select id="tfRole" onchange="syncTeamFormPicks()">'
+    + TEAM_ROLES.map(function (r) { return '<option value="' + r + '">' + ROLE_LABELS[r] + '</option>'; }).join('')
+    + '</select></div></div>'
+    + '<div class="fg" style="flex:0 0 auto;align-self:flex-end"><button class="btn btn-g" onclick="loadTeamMemberIntoForm()">تحميل بيانات العضو</button></div>'
+    + '</div>'
+    + '<div><div style="font-weight:700;font-size:13px;margin-bottom:8px">الصفحات اللي يشوفها</div>'
+    + '<div id="tfPages" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px">'
+    + TEAM_PAGES.map(function (p) { return teamFormCheckbox('tfPage_' + p, p, PAGE_LABELS[p] || p, false); }).join('')
+    + '</div></div>'
+    + '<div><div style="font-weight:700;font-size:13px;margin-bottom:8px">الإجراءات المسموحة</div>'
+    + '<div id="tfActions" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px">'
+    + TEAM_ACTIONS.map(function (a) { return teamFormCheckbox('tfAction_' + a, a, ACTION_LABELS[a] || a, false); }).join('')
+    + '</div></div>'
+    + '<div id="tfMsg" style="font-size:12px;color:var(--t3)"></div>'
+    + '<div style="display:flex;gap:8px"><button class="btn btn-p" onclick="submitTeamForm()">حفظ العضو</button><button class="btn btn-g" onclick="renderTeamForm()">إلغاء</button></div>'
+    + '</div></div>';
+  syncTeamFormPicks();
+}
+
+// Reset the form's checkboxes to the selected role's defaults (the
+// starting template the owner then adjusts).
+function syncTeamFormPicks() {
+  var roleEl = typeof $ === 'function' ? $('tfRole') : null;
+  var role = roleEl ? normalizeTeamRole(roleEl.value) : 'sales-manager';
+  var def = ROLE_DEFAULTS[role];
+  TEAM_PAGES.forEach(function (p) {
+    var el = typeof $ === 'function' ? $('tfPage_' + p) : null;
+    if (el) el.checked = def.pages.indexOf(p) !== -1;
+  });
+  TEAM_ACTIONS.forEach(function (a) {
+    var el = typeof $ === 'function' ? $('tfAction_' + a) : null;
+    if (el) el.checked = def.actions.indexOf(a) !== -1;
+  });
+}
+
+function setTeamFormMsg(text) {
+  var el = typeof $ === 'function' ? $('tfMsg') : null;
+  if (el) el.textContent = text || '';
+}
+
+// Fill the form from a member (edit mode) or report create mode.
+// This is the "email in Auth with no admins doc" offer: the owner
+// pastes the UID from the Console receipt and attaches the role here.
+async function loadTeamMemberIntoForm() {
+  var uidEl = typeof $ === 'function' ? $('tfUid') : null;
+  var uid = uidEl ? (uidEl.value || '').trim() : '';
+  if (!uid) { setTeamFormMsg('اكتب الـ UID الأول.'); return { ok: false, error: 'الـ UID مطلوب' }; }
+  var local = (teamMembers || []).find(function (m) { return m.id === uid; }) || null;
+  var doc = local;
+  var fb = window.StoreFB;
+  if (!doc && fb && typeof fb.getAdminDoc === 'function') {
+    try { doc = await fb.getAdminDoc(uid); } catch (e) { doc = null; }
+  }
+  if (!doc) {
+    setTeamFormMsg('الـ UID ده لسه مفيش ليه ملف — تأكد إن الحساب اتعمل في Console الأول، وبعدين احفظ الدور من هنا.');
+    return { ok: true, mode: 'create' };
+  }
+  var setVal = function (id, v) { var el = typeof $ === 'function' ? $(id) : null; if (el) el.value = v || ''; };
+  setVal('tfName', doc.name);
+  setVal('tfEmail', doc.email);
+  setVal('tfRole', normalizeTeamRole(doc.role));
+  var perms = resolvePermissions(doc);
+  TEAM_PAGES.forEach(function (p) {
+    var el = typeof $ === 'function' ? $('tfPage_' + p) : null;
+    if (el) el.checked = perms.pages.indexOf(p) !== -1;
+  });
+  TEAM_ACTIONS.forEach(function (a) {
+    var el = typeof $ === 'function' ? $('tfAction_' + a) : null;
+    if (el) el.checked = perms.actions.indexOf(a) !== -1;
+  });
+  setTeamFormMsg('بيانات العضو اتحملت — عدّل واحفظ.');
+  return { ok: true, mode: 'edit' };
+}
+
+function onTeamMemberSelect() {
+  var sel = typeof $ === 'function' ? $('tfMember') : null;
+  var uid = sel ? (sel.value || '').trim() : '';
+  var uidEl = typeof $ === 'function' ? $('tfUid') : null;
+  if (uidEl) uidEl.value = uid;
+  if (uid) loadTeamMemberIntoForm();
+  else {
+    var setVal = function (id, v) { var el = typeof $ === 'function' ? $(id) : null; if (el) el.value = v || ''; };
+    setVal('tfName', ''); setVal('tfEmail', ''); setVal('tfRole', 'sales-manager');
+    setTeamFormMsg('');
+    syncTeamFormPicks();
+  }
+}
+
+async function submitTeamForm() {
+  if (!isOwner()) {
+    teamToast('دي مش من صلاحياتك', 'err');
+    return { ok: false, error: 'دي مش من صلاحياتك' };
+  }
+  var getVal = function (id) {
+    var el = typeof $ === 'function' ? $(id) : null;
+    return el ? (el.value || '').trim() : '';
+  };
+  var uid = getVal('tfUid');
+  var email = getVal('tfEmail');
+  var name = getVal('tfName');
+  var role = normalizeTeamRole(getVal('tfRole'));
+  if (!uid) {
+    teamToast('اكتب الـ UID — من إيصال إنشاء الحساب في Console', 'err');
+    return { ok: false, error: 'الـ UID مطلوب — من إيصال إنشاء الحساب في Console' };
+  }
+  if (!email) {
+    teamToast('اكتب إيميل العضو', 'err');
+    return { ok: false, error: 'الإيميل مطلوب' };
+  }
+  // Signed out mid-flow: refuse to submit (nothing may be written
+  // without a signed-in actor for the audit log).
+  var fb = window.StoreFB;
+  if (!fb || !fb.state || !fb.state.user) {
+    teamToast('سجّل دخول الأول — مينفعش تحفظ وانت مسجّل خروج', 'err');
+    return { ok: false, error: 'سجّل دخول الأول — مينفعش تحفظ وانت مسجّل خروج' };
+  }
+  var pages = TEAM_PAGES.filter(function (p) {
+    var el = typeof $ === 'function' ? $('tfPage_' + p) : null;
+    return el && el.checked;
+  });
+  var actions = TEAM_ACTIONS.filter(function (a) {
+    var el = typeof $ === 'function' ? $('tfAction_' + a) : null;
+    return el && el.checked;
+  });
+  var before = (teamMembers || []).find(function (m) { return m.id === uid; }) || null;
+  // 1) Role + permissions through the outbox (works offline; the
+  // sync push applies them via updateAdminRole).
+  var enq;
+  try {
+    if (!App.sync || typeof App.sync.enqueueOutbox !== 'function') throw new Error('المزامنة مش متاحة');
+    enq = await App.sync.enqueueOutbox({ kind: 'role-edit', uid: uid, role: role, pages: pages, actions: actions, name: name, email: email });
+  } catch (e) {
+    teamToast('تعذر حفظ الدور: ' + (e.message || e), 'err');
+    return { ok: false, error: (e && e.message) || String(e) };
+  }
+  if (!enq || enq.ok === false) {
+    teamToast('تعذر حفظ الدور في قائمة الانتظار', 'err');
+    return { ok: false, error: 'تعذر حفظ الدور في قائمة الانتظار' };
+  }
+  // 2) Name + email directly when online (best-effort; a failed
+  // profile write never blocks the role change, and the outbox
+  // entry already carries name/email for a later pass).
+  if (typeof fb.setAdminProfile === 'function') {
+    try { await fb.setAdminProfile(uid, { name: name, email: email }); }
+    catch (e) { try { logActivity('حفظ ملف عضو', 'failed: ' + (e.message || e)); } catch (_) {} }
+  }
+  // 3) Optimistic list update — the member shows immediately.
+  var member = { id: uid, name: name, email: email, role: role, permissions: { pages: pages, actions: actions } };
+  var i = (teamMembers || []).findIndex(function (m) { return m.id === uid; });
+  if (i !== -1) teamMembers[i] = Object.assign({}, teamMembers[i], member);
+  else teamMembers.push(member);
+  try { logActivity('تعديل صلاحية', uid + ' — ' + (before ? (before.role || '—') : 'جديد') + ' → ' + role); } catch (_) {}
+  rTeam();
+  teamToast('تم حفظ العضو — الدور هيتبعت في المزامنة');
+  return { ok: true, uid: uid };
+}
+
 // ---- App namespace (1.1.6 Step 0): named interface for other modules ----
 App.team = {
   render: rTeam,
+  resolvePermissions,
+  canSee,
+  can,
+  isOwner,
+  setMyPermissions,
+  getMyPermissions,
+  applyPageVisibility,
+  refreshMyPermissions,
+  installPermissionRefresh,
+  renderTeamForm,
+  syncTeamFormPicks,
+  submitTeamForm,
+  loadTeamMemberIntoForm,
+  onTeamMemberSelect,
+  roleLabel,
+  allPages: function () { return TEAM_PAGES.slice(); },
+  allActions: function () { return TEAM_ACTIONS.slice(); },
 };

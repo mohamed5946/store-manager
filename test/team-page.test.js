@@ -47,8 +47,10 @@ test('team: rTeam renders name/email/phone/role and handles empty + denied state
     'a member with no name yet must show —, never an invented name');
   assert.ok(html.includes("escHtml(m.email||'—')"), 'the email column must render the doc email');
   assert.ok(html.includes("escHtml(m.phone||'—')"), 'the mobile column must render the doc phone');
-  assert.ok(html.includes("m.role==='admin'?'أدمن':(m.role==='manager'?'مدير':'—')"),
-    'the role column must render أدمن/مدير from the doc role');
+  assert.ok(html.includes("roleLabel(m.role)"),
+    'the role column must render the label from the doc role');
+  assert.ok(html.includes("owner: 'مالك'") && html.includes("'sales-manager': 'مدير مبيعات'") && html.includes("'customer-replies': 'الرد على العملاء'"),
+    'the role column must label all four 1.1.6 roles (owner/admin/sales-manager/customer-replies)');
   assert.ok(html.includes("es(icOrDot('users'),'مفيش أعضاء فريق لسه')"),
     'an empty team must show the mobile app’s empty state');
   assert.ok(html.includes("es(icOrDot('lock'),'عرض الفريق متاح لحساب الأدمن فقط')"),

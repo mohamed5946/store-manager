@@ -221,6 +221,60 @@ async function saveDeletionSettings(){
   }catch(e){ toast(e.message||'تعذر الحفظ','err'); }
 }
 
+// ── Owner quota view (1.1.6 Task 4) ──
+// Spark limits: 50,000 reads/day, 20,000 writes/day, 1 GiB storage.
+// Reads/writes are this device's client-observed counts (the
+// counting wrapper in firebase-store.js); storage is an estimate
+// from the cached snapshot's JSON bytes. Owner only.
+const QUOTA_READS_LIMIT = 50000;
+const QUOTA_WRITES_LIMIT = 20000;
+const QUOTA_STORAGE_LIMIT = 1073741824; // 1 GiB
+function formatBytes(n) {
+  n = Math.max(0, Math.round(n || 0));
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+  return (n / 1073741824).toFixed(1) + ' GB';
+}
+function quotaBarHtml(used, total) {
+  var pct = total > 0 ? Math.min(100, Math.max(0, Math.round((used / total) * 100))) : 0;
+  return '<div style="height:8px;border-radius:4px;background:var(--bg2);overflow:hidden;margin-top:4px"><div style="height:100%;width:' + pct + '%;background:var(--acc);border-radius:4px"></div></div>';
+}
+function snapshotBytes() {
+  try {
+    if (typeof storeCache !== 'undefined' && storeCache) return JSON.stringify(storeCache).length;
+  } catch (e) { /* no snapshot in this world */ }
+  return 0;
+}
+function isOwnerViewer() {
+  try {
+    return !!(App.team && typeof App.team.isOwner === 'function' && App.team.isOwner());
+  } catch (e) { return false; }
+}
+// The owner-only block inside the quota card: today's counted reads
+// vs 50,000, writes vs 20,000, storage estimate vs 1 GiB, each with
+// a fill bar. Returns the HTML (renderQuotaSettings appends it above
+// the writes estimate); '' for non-owners.
+function renderOwnerQuotaView(est) {
+  if (!isOwnerViewer()) return '';
+  var fb = window.StoreFB;
+  var counters = null;
+  try { if (fb && typeof fb.getUsageCounters === 'function') counters = fb.getUsageCounters(); } catch (e) { counters = null; }
+  var reads = counters ? counters.reads.total : null;
+  var writes = (est && typeof est.estimatedWrites === 'number') ? est.estimatedWrites : (counters ? counters.writes.total : 0);
+  var bytes = snapshotBytes();
+  var storagePct = Math.round((bytes / QUOTA_STORAGE_LIMIT) * 100);
+  var readsRow = reads === null
+    ? '<div>قراءات النهارده: <b>غير مرصودة في هذا الإصدار</b> من 50,000</div>'
+    : '<div>قراءات النهارده: <b>' + reads + '</b> من 50,000 — <b>' + Math.round((reads / QUOTA_READS_LIMIT) * 100) + '٪</b></div>' + quotaBarHtml(reads, QUOTA_READS_LIMIT);
+  return '<div style="display:flex;flex-direction:column;gap:12px;margin-bottom:12px">'
+    + readsRow
+    + '<div>كتابات النهارده: <b>' + writes + '</b> من 20,000 — <b>' + Math.round((writes / QUOTA_WRITES_LIMIT) * 100) + '٪</b></div>' + quotaBarHtml(writes, QUOTA_WRITES_LIMIT)
+    + '<div>التخزين (تقدير من النسخة المحفوظة): <b>' + formatBytes(bytes) + '</b> من 1 GiB — <b>' + storagePct + '٪</b></div>' + quotaBarHtml(bytes, QUOTA_STORAGE_LIMIT)
+    + '<div style="font-size:12px;color:var(--t3)">القراءات والكتابات دي عدادات هذا الجهاز (مرصودة من العميل) — مش إجمالي المشروع. التخزين تقدير من حجم النسخة المحفوظة على الجهاز؛ الإجمالي الدقيق في Firebase Console.</div>'
+    + '</div>';
+}
+
 function renderQuotaSettings(){
   const el=$('quotaInfo'); if(!el) return;
   const fb=window.StoreFB;
@@ -232,7 +286,7 @@ function renderQuotaSettings(){
   fb.dailyWriteEstimate().then(function(est){
     const writes=est?est.estimatedWrites:0;
     const pct=Math.round((writes/20000)*100);
-    el.innerHTML=`<div>كتابات النهارده (طلبات ناقصة + زيارات): <b>${writes}</b> من 20,000 — <b>${pct}٪</b></div><div style="font-size:12px;color:var(--t3)">الحصّة دي للكتابة بس، والطلبات الحقيقية مش بتتأثر. الإيقاف هنا يدوي — لو الحصّة قربت تخلص، اختار مستوى الإيقاف من القايمة تحت.</div>`;
+    el.innerHTML=renderOwnerQuotaView(est)+`<div>كتابات النهارده (طلبات ناقصة + زيارات): <b>${writes}</b> من 20,000 — <b>${pct}٪</b></div><div style="font-size:12px;color:var(--t3)">الحصّة دي للكتابة بس، والطلبات الحقيقية مش بتتأثر. الإيقاف هنا يدوي — لو الحصّة قربت تخلص، اختار مستوى الإيقاف من القايمة تحت.</div>`;
   }).catch(function(){ el.textContent='تعذر حساب الكتابات.'; });
 }
 async function saveQuotaSettings(){
@@ -412,6 +466,9 @@ App.settings = {
   saveDeletionSettings,
   renderQuotaSettings,
   saveQuotaSettings,
+  renderOwnerQuotaView,
+  quotaBarHtml,
+  formatBytes,
   runDraftDeletion,
   renderDraftFunnel,
   saveWhatsAppSettings,

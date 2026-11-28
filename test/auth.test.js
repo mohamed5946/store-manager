@@ -72,7 +72,71 @@ test('App.auth exists with its named functions after load', () => {
   const ctx = loadModules();
   const auth = vm.runInContext('App.auth', ctx);
   assert.equal(typeof auth, 'object', 'App.auth must exist');
-  for (const fn of ['init', 'applyConfig', 'startSplash', 'bootAfterSplash', 'showLogin', 'enterProgram', 'renderStoreUserCard', 'accProfileKey', 'getAccProfile', 'saveAccProfile', 'openAccountModal', 'saveAccount', 'logout', 'showDailySummary', 'signInToStore', 'signInFromLogin', 'tourStoreConnected', 'startTour', 'tourStepTarget', 'showTourStep', 'positionTourStep', 'tourGoTo', 'tourNext', 'tourPrev', 'tourSkip', 'endTour', 'maybeShowTour']) {
+  for (const fn of ['init', 'applyConfig', 'startSplash', 'bootAfterSplash', 'showLogin', 'enterProgram', 'renderStoreUserCard', 'accProfileKey', 'getAccProfile', 'saveAccProfile', 'openAccountModal', 'saveAccount', 'logout', 'showDailySummary', 'signInToStore', 'signInFromLogin', 'tourStoreConnected', 'startTour', 'tourStepTarget', 'showTourStep', 'positionTourStep', 'tourGoTo', 'tourNext', 'tourPrev', 'tourSkip', 'endTour', 'maybeShowTour', 'compareVersions', 'checkMinAppVersion', 'checkMyAdminDoc']) {
     assert.equal(typeof auth[fn], 'function', 'App.auth.' + fn + ' must be a function');
   }
+  assert.equal(auth.minVersionBlockMessage, 'يوجد إصدار جديد من البرنامج — حدّث للمتابعة');
+});
+
+// ---- 1.1.6 Task 4: minAppVersion ----
+test('compareVersions: semver ordering, missing parts count as 0', () => {
+  const ctx = loadModules();
+  const auth = vm.runInContext('App.auth', ctx);
+  assert.equal(auth.compareVersions('1.1.5', '1.1.6'), -1);
+  assert.equal(auth.compareVersions('1.1.6', '1.1.6'), 0);
+  assert.equal(auth.compareVersions('1.1.7', '1.1.6'), 1);
+  assert.equal(auth.compareVersions('1.2', '1.1.6'), 1);
+  assert.equal(auth.compareVersions('1.1', '1.1.6'), -1);
+  assert.equal(auth.compareVersions('2.0.0', '1.9.9'), 1);
+  assert.equal(auth.compareVersions('1.1.6', '1.1.6.0'), 0);
+});
+
+test('checkMinAppVersion: below the minimum is blocked with the Arabic message; equal/above passes', async () => {
+  const ctx = loadModules();
+  const auth = vm.runInContext('App.auth', ctx);
+  vm.runInContext(`storeWebsiteSettings = { settings: { minAdminAppVersion: '1.1.6' }, homepage: {}, design: {} };`, ctx);
+  const blocked = await auth.checkMinAppVersion('1.1.5');
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.min, '1.1.6');
+  assert.equal(blocked.message, 'يوجد إصدار جديد من البرنامج — حدّث للمتابعة');
+  assert.equal((await auth.checkMinAppVersion('1.1.6')).ok, true);
+  assert.equal((await auth.checkMinAppVersion('1.1.7')).ok, true);
+});
+
+test('checkMinAppVersion: unreadable settings allow sign-in from cache with a stale warning; live fetch is the fallback', async () => {
+  const ctx = loadModules();
+  const auth = vm.runInContext('App.auth', ctx);
+  vm.runInContext(`storeWebsiteSettings = { settings: {}, homepage: {}, design: {} };`, ctx);
+  ctx.window.StoreFB = { fetchSettingsDoc: async () => { throw new Error('offline'); } };
+  const unreadable = await auth.checkMinAppVersion('1.1.5');
+  assert.equal(unreadable.ok, true, 'offline/unreadable never blocks');
+  assert.equal(unreadable.stale, true);
+  ctx.window.StoreFB = { fetchSettingsDoc: async () => ({ minAdminAppVersion: '1.1.7' }) };
+  const viaLive = await auth.checkMinAppVersion('1.1.6');
+  assert.equal(viaLive.ok, false, 'the live fallback can still block');
+  assert.equal(viaLive.min, '1.1.7');
+  ctx.window.StoreFB = { fetchSettingsDoc: async () => ({}) };
+  assert.equal((await auth.checkMinAppVersion('1.1.5')).ok, true, 'no minimum set anywhere means no block');
+});
+
+// ---- 1.1.6 Task 4: admins-doc check after sign-in ----
+test('checkMyAdminDoc: a doc passes; a missing doc blocks with the attach-role message; a failed read allows with stale warning', async () => {
+  const ctx = loadModules();
+  const auth = vm.runInContext('App.auth', ctx);
+  ctx.window.StoreFB = {
+    state: { connected: true, user: { uid: 'uid-x', email: 'x@store.test' } },
+    getAdminDoc: async () => ({ id: 'uid-x', role: 'sales-manager', email: 'x@store.test' }),
+  };
+  const hasDoc = await auth.checkMyAdminDoc();
+  assert.equal(hasDoc.ok, true);
+  assert.equal(hasDoc.doc.role, 'sales-manager');
+  ctx.window.StoreFB.getAdminDoc = async () => null;
+  const missing = await auth.checkMyAdminDoc();
+  assert.equal(missing.ok, false);
+  assert.equal(missing.reason, 'no-role');
+  assert.ok(missing.message.includes('لم تُرفق'), 'the message names the missing role, got: ' + missing.message);
+  ctx.window.StoreFB.getAdminDoc = async () => { throw new Error('offline'); };
+  const offline = await auth.checkMyAdminDoc();
+  assert.equal(offline.ok, true, 'an unreadable doc never blocks');
+  assert.equal(offline.stale, true);
 });

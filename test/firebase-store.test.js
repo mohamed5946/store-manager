@@ -2128,3 +2128,167 @@ test('index.html wires the template surfaces in: pointer box, cards, preview lin
     'subscribeActiveTemplatePointer', 'TPL_D1_CHECKLIST',
   ]) assert.ok(html.includes(needle), 'missing: ' + needle);
 });
+
+// ---- 1.1.6 Task 4: Firestore-call counting wrapper ----
+test('counting: query get counts one read per returned doc, per collection', async () => {
+  const { fake, fb } = await signedInFb();
+  const now = new Date();
+  fake._store['orders/o1'] = { status: 'new', total: 100, createdAt: now };
+  fake._store['orders/o2'] = { status: 'new', total: 200, createdAt: now };
+  const before = fb.getUsageCounters();
+  const page = await fb.fetchOrdersPage({ pageSize: 10 });
+  assert.equal(page.docs.length, 2);
+  const after = fb.getUsageCounters();
+  assert.equal(after.reads.total - before.reads.total, 2, 'two order docs read');
+  assert.equal((after.reads.byCollection.orders || 0) - (before.reads.byCollection.orders || 0), 2);
+});
+
+test('counting: a doc get counts 1 (even when missing); a listener initial snapshot counts its docs', async () => {
+  const { fake, fb } = await signedInFb();
+  const before = fb.getUsageCounters();
+  const doc = await fb.getAdminDoc('uid-nobody');
+  assert.equal(doc, null);
+  const mid = fb.getUsageCounters();
+  assert.equal(mid.reads.total - before.reads.total, 1, 'a missing doc still costs one read');
+  assert.equal((mid.reads.byCollection.admins || 0) - (before.reads.byCollection.admins || 0), 1);
+  fake._store['storeSettings/quota'] = { cutoffLevel: 'none', dailyEstimate: 0 };
+  await new Promise((resolve) => fb.subscribeQuota(() => resolve()));
+  const after = fb.getUsageCounters();
+  assert.equal(after.reads.total - mid.reads.total, 1, 'the listener initial snapshot counts its one doc');
+  assert.equal((after.reads.byCollection.storeSettings || 0) - (mid.reads.byCollection.storeSettings || 0), 1);
+});
+
+test('counting: a batch commit counts one write per op, per collection', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['orders/o1'] = { status: 'new', total: 100 };
+  const before = fb.getUsageCounters();
+  await fb.auditedWrite({
+    writes: { 'orders/o1': { status: 'accepted' } },
+    sensitive: { 'orders/o1': { status: 'accepted' } },
+    operation: 'order_status',
+    oldValues: { 'orders/o1': { status: 'new' } }
+  });
+  const after = fb.getUsageCounters();
+  assert.equal(after.writes.total - before.writes.total, 2, 'the doc write + its audit entry');
+  assert.equal((after.writes.byCollection.orders || 0) - (before.writes.byCollection.orders || 0), 1);
+  assert.equal((after.writes.byCollection.audit || 0) - (before.writes.byCollection.audit || 0), 1);
+});
+
+test('counting: a transaction counts its reads and its committed writes', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['products/p1'] = { name: 'منتج 1', price: 100 };
+  fake._store['inventory/p1'] = { stock: 10, reserved: 2 };
+  fake._store['orders/o1'] = { status: 'preparing', total: 250, items: [{ productId: 'p1', qty: 2 }] };
+  const before = fb.getUsageCounters();
+  await fb.updateOrderStatus({ id: 'o1', status: 'preparing' }, 'cancelled');
+  const after = fb.getUsageCounters();
+  assert.ok(after.reads.total > before.reads.total, 'the transaction read at least one doc');
+  assert.ok(after.writes.total > before.writes.total, 'the transaction wrote at least one doc');
+  assert.ok((after.writes.byCollection.orders || 0) > (before.writes.byCollection.orders || 0));
+});
+
+test('counters: midnight (Africa/Cairo) resets the day; legacy number shape is accepted', async () => {
+  const { fake, fb } = await signedInFb();
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  fb.setUsageCounters({ day: '2000-01-01', reads: { total: 5, byCollection: { orders: 5 } }, writes: { total: 2, byCollection: {} } });
+  const reset = fb.getUsageCounters();
+  assert.equal(reset.day, today, 'an old day resets to today');
+  assert.equal(reset.reads.total, 0);
+  assert.equal(reset.writes.total, 0);
+  fb.setUsageCounters({ day: today, reads: 3, writes: 1 });
+  const legacy = fb.getUsageCounters();
+  assert.equal(legacy.reads.total, 3, 'a plain-number reads shape normalizes');
+  assert.equal(legacy.writes.total, 1);
+});
+
+// ---- 1.1.6 Task 4: roles (owner/admin/sales-manager/customer-replies) ----
+test('roles: sales-manager and customer-replies sign in; legacy manager normalizes to sales-manager', async () => {
+  const fake = createFakeFirebase();
+  fake._setRole('uid-admin', 'sales-manager');
+  const fb = StoreFB.create(fake, CONFIG);
+  await fb.init();
+  await fb.signIn('sm@store.test', 'correct');
+  assert.equal(fb.state.connected, true);
+  assert.equal(fb.state.role, 'sales-manager');
+
+  const fake2 = createFakeFirebase();
+  fake2._setRole('uid-admin', 'customer-replies');
+  const fb2 = StoreFB.create(fake2, CONFIG);
+  await fb2.init();
+  await fb2.signIn('cr@store.test', 'correct');
+  assert.equal(fb2.state.connected, true);
+  assert.equal(fb2.state.role, 'customer-replies');
+
+  const fake3 = createFakeFirebase();
+  fake3._setRole('uid-admin', 'manager');
+  const fb3 = StoreFB.create(fake3, CONFIG);
+  await fb3.init();
+  await fb3.signIn('m@store.test', 'correct');
+  assert.equal(fb3.state.connected, true);
+  assert.equal(fb3.state.role, 'sales-manager', 'legacy manager reads as sales-manager');
+});
+
+test('roles: a cached legacy manager role restores as sales-manager', async () => {
+  const restore = stubLocalStorage();
+  try {
+    const fake1 = createFakeFirebase();
+    fake1._setRole('uid-admin', 'manager');
+    const fb1 = StoreFB.create(fake1, CONFIG);
+    await fb1.init();
+    await fb1.signIn('m@store.test', 'correct');
+    assert.equal(JSON.parse(global.localStorage.getItem('sb_store_role')).role, 'sales-manager');
+    const fake2 = createFakeFirebase();
+    fake2._failGets = true;
+    const fb2 = StoreFB.create(fake2, CONFIG);
+    await fb2.init();
+    await fb2.signIn('m@store.test', 'correct');
+    assert.equal(fb2.state.connected, true);
+    assert.equal(fb2.state.role, 'sales-manager');
+  } finally {
+    restore();
+  }
+});
+
+// ---- 1.1.6 Task 4: admin docs + role edits ----
+test('getAdminDoc: returns the doc, null when missing', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['admins/uid-x'] = { name: 'أحمد', email: 'a@b.c', role: 'sales-manager' };
+  const doc = await fb.getAdminDoc('uid-x');
+  assert.equal(doc.name, 'أحمد');
+  assert.equal(doc.role, 'sales-manager');
+  assert.equal(await fb.getAdminDoc('uid-nobody'), null);
+});
+
+test('updateAdminRole: writes role + permissions, merges (name/email survive), audits the change', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['admins/uid-x'] = { name: 'أحمد', email: 'a@b.c', role: 'customer-replies' };
+  await fb.updateAdminRole('uid-x', 'sales-manager', ['orders', 'customers'], ['orders.view', 'orders.changeStatus']);
+  const doc = fake._store['admins/uid-x'];
+  assert.equal(doc.role, 'sales-manager');
+  assert.deepEqual(doc.permissions.pages, ['orders', 'customers']);
+  assert.deepEqual(doc.permissions.actions, ['orders.view', 'orders.changeStatus']);
+  assert.equal(doc.name, 'أحمد', 'merge keeps the name');
+  assert.equal(doc.email, 'a@b.c', 'merge keeps the email');
+  assert.ok(doc.updatedAt.__serverTimestamp, 'updatedAt stamped for the sync delta');
+  const audit = Object.values(fake._store).find((v) => v && v.operation === 'role_edit');
+  assert.ok(audit, 'the permission change lands in the audit log');
+  assert.equal(audit.actor, 'uid-admin');
+});
+
+test('updateAdminRole: bad role and missing uid reject and write nothing', async () => {
+  const { fake, fb } = await signedInFb();
+  await assert.rejects(fb.updateAdminRole('uid-x', 'superuser', [], []), /دور/);
+  await assert.rejects(fb.updateAdminRole('', 'sales-manager', [], []), /UID/);
+  assert.equal(fake._store['admins/uid-x'], undefined);
+});
+
+test('dailyWriteEstimate: per-collection breakdown', async () => {
+  const { fake, fb } = await signedInFb();
+  const now = new Date();
+  fake._store['checkoutDrafts/d1'] = { createdAt: now };
+  fake._store['checkoutDrafts/d2'] = { createdAt: now };
+  fake._store['journeySummaries/j1'] = { startedAt: now };
+  const est = await fb.dailyWriteEstimate();
+  assert.equal(est.estimatedWrites, 6);
+  assert.deepEqual(est.byCollection, { checkoutDrafts: 2, journeySummaries: 1 });
+});

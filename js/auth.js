@@ -187,6 +187,119 @@ async function storeSignInFromLogin(){
   }
 }
 
+// ── Entry gates (1.1.6 Task 4) ──
+// The minimum app version the store accepts. Bump with every release;
+// it must match package.json. No owner bypass: an old build updates
+// before it may enter.
+const APP_VERSION = '1.1.6';
+const MIN_VERSION_BLOCK_MSG = 'يوجد إصدار جديد من البرنامج — حدّث للمتابعة';
+
+// Semver compare, mirroring main.js compareVersions: dotted
+// numerics, missing parts count as 0.
+function compareVersions(a, b) {
+  var pa = String(a || '0').split('.'), pb = String(b || '0').split('.');
+  var n = Math.max(pa.length, pb.length);
+  for (var i = 0; i < n; i++) {
+    var x = parseInt(pa[i], 10) || 0, y = parseInt(pb[i], 10) || 0;
+    if (x < y) return -1;
+    if (x > y) return 1;
+  }
+  return 0;
+}
+
+// The minimum version, from the cached storeSettings/settings doc
+// first (zero reads), else the snapshot's settings collection.
+function cachedMinAppVersion() {
+  try {
+    if (typeof storeWebsiteSettings !== 'undefined' && storeWebsiteSettings && storeWebsiteSettings.settings) {
+      var v = storeWebsiteSettings.settings.minAdminAppVersion;
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    if (typeof storeCache !== 'undefined' && storeCache && storeCache.collections && storeCache.collections.settings) {
+      var d = storeCache.collections.settings.settings;
+      if (d && typeof d.minAdminAppVersion === 'string' && d.minAdminAppVersion.trim()) return d.minAdminAppVersion.trim();
+    }
+  } catch (e) { /* no cache in this world */ }
+  return null;
+}
+
+// Minimum-version gate. Offline/unreadable storeSettings: allow
+// sign-in from cache with a stale warning; block ONLY when the
+// minimum is readable and this build is below it.
+async function checkMinAppVersion(current) {
+  var cur = current || APP_VERSION;
+  var min = cachedMinAppVersion();
+  var readable = !!min;
+  if (!min) {
+    var fb = window.StoreFB;
+    if (fb && typeof fb.fetchSettingsDoc === 'function') {
+      try {
+        var doc = await fb.fetchSettingsDoc('settings');
+        if (doc && typeof doc.minAdminAppVersion === 'string' && doc.minAdminAppVersion.trim()) {
+          min = doc.minAdminAppVersion.trim();
+          readable = true;
+        }
+      } catch (e) { /* offline: unreadable */ }
+    }
+  }
+  if (!readable) return { ok: true, stale: true };
+  if (compareVersions(cur, min) < 0) return { ok: false, min: min, message: MIN_VERSION_BLOCK_MSG };
+  return { ok: true, min: min };
+}
+
+// The signed-in member's admins/{uid} doc. Null = an Auth account
+// with no role attached yet (show the account, offer to attach the
+// role — the Team page does the attaching). A failed read (offline)
+// allows entry from cache with a stale warning.
+async function checkMyAdminDoc() {
+  var fb = window.StoreFB;
+  if (!fb || typeof fb.getAdminDoc !== 'function') return { ok: true, stale: true };
+  var uid = fb.state && fb.state.user && fb.state.user.uid;
+  if (!uid) return { ok: true, stale: true };
+  try {
+    var doc = await fb.getAdminDoc(uid);
+    if (!doc) return { ok: false, reason: 'no-role', message: 'هذا الحساب موجود لكن لم تُرفق به صلاحية بعد — اطلب من مالك البرنامج إرفاق دور لحسابك' };
+    return { ok: true, doc: doc };
+  } catch (e) {
+    return { ok: true, stale: true };
+  }
+}
+
+function setLoginMsg(text) {
+  try { var el = $('loginStoreMsg'); if (el) el.textContent = text || ''; } catch (e) {}
+}
+
+// Both gates, in order. A blocked entry signs out (the next boot
+// must not slip in on the remembered session).
+async function runEntryGates() {
+  var fb = window.StoreFB;
+  var admin = await checkMyAdminDoc();
+  if (!admin.ok) {
+    try { if (fb && typeof fb.signOut === 'function') await fb.signOut(); } catch (e) {}
+    return { ok: false, message: admin.message };
+  }
+  if (admin.stale) { try { toast('تعذر قراءة صلاحيات الحساب — الدخول من النسخة المحفوظة', 'warn'); } catch (e) {} }
+  var ver = await checkMinAppVersion();
+  if (!ver.ok) {
+    try { if (fb && typeof fb.signOut === 'function') await fb.signOut(); } catch (e) {}
+    return { ok: false, message: ver.message };
+  }
+  if (ver.stale) { try { toast('تعذر قراءة إعدادات الإصدار — الدخول من النسخة المحفوظة', 'warn'); } catch (e) {} }
+  return { ok: true, doc: admin.doc || null };
+}
+
+// Restore yesterday's usage counters from the snapshot file into the
+// factory, so the quota view keeps counting across restarts.
+function restoreUsageCounters() {
+  try {
+    var fb = window.StoreFB;
+    if (!fb || typeof fb.setUsageCounters !== 'function') return;
+    if (typeof storeCache !== 'undefined' && storeCache && storeCache.counters && storeCache.counters.day) {
+      fb.setUsageCounters(storeCache.counters);
+    }
+  } catch (e) { /* no snapshot in this world */ }
+}
+
 // ── Splash → boot ──
 // ONE SIGN-IN: the store (Firebase admin/manager) account is the only
 // gate. After the splash, the remembered session (Firebase persistence
@@ -207,6 +320,7 @@ async function bootAfterSplash(){
     const p=initStoreFirebase();
     if(p) await p;
   }catch(e){ /* the login screen reports the failure */ }
+  restoreUsageCounters();
   if(window.StoreFB&&window.StoreFB.state.connected) enterProgram();
   else showLogin();
 }
@@ -227,15 +341,32 @@ function showLogin(){
 }
 
 // ── Enter the program (idempotent) ──
-function enterProgram(){
-  if(programEntered) return; programEntered=true;
-  $('loginScreen').classList.add('hidden');
-  renderStoreUserCard();
-  init();
-  logActivity('تسجيل دخول','');
-  SFX.login();
-  // ملخص اليوم بعد ثانية من تسجيل الدخول
-  setTimeout(showDailySummary, 800);
+// The entry gates run first: a member with no admins doc, or a build
+// below minAdminAppVersion, stays on the login screen with the reason.
+let entryGatePromise=null;
+async function enterProgram(){
+  if(programEntered) return;
+  if(entryGatePromise) return entryGatePromise;
+  entryGatePromise=(async function(){
+    var gate=await runEntryGates();
+    if(!gate.ok){
+      showLogin();
+      setLoginMsg(gate.message);
+      return;
+    }
+    programEntered=true;
+    if(gate.doc && App.team && typeof App.team.setMyPermissions==='function') App.team.setMyPermissions(gate.doc);
+    if(App.team && typeof App.team.installPermissionRefresh==='function') App.team.installPermissionRefresh();
+    if(App.team && typeof App.team.refreshMyPermissions==='function') App.team.refreshMyPermissions();
+    $('loginScreen').classList.add('hidden');
+    renderStoreUserCard();
+    init();
+    logActivity('تسجيل دخول','');
+    SFX.login();
+    // ملخص اليوم بعد ثانية من تسجيل الدخول
+    setTimeout(showDailySummary, 800);
+  })();
+  try{ await entryGatePromise; }finally{ entryGatePromise=null; }
 }
 
 function renderStoreUserCard(){
@@ -271,7 +402,7 @@ function openAccountM(){
   $('accName').value=prof.name||'محمد';
   $('accPhone').value=prof.phone||'';
   $('accEmail').value=email;
-  $('accRole').value=role==='admin'?'أدمن':(role==='manager'?'مدير':'');
+  $('accRole').value=(App.team&&App.team.roleLabel)?App.team.roleLabel(role):(role==='admin'?'أدمن':(role==='manager'?'مدير':''));
   $('mAccount').classList.remove('hidden');
 }
 async function saveAccount(){
@@ -419,6 +550,14 @@ App.auth = {
   maybeShowTour,
   signInToStore: doStoreSignIn,
   signInFromLogin: storeSignInFromLogin,
+  compareVersions,
+  checkMinAppVersion,
+  checkMyAdminDoc,
+  runEntryGates,
+  restoreUsageCounters,
+  setLoginMsg,
+  appVersion: APP_VERSION,
+  minVersionBlockMessage: MIN_VERSION_BLOCK_MSG,
   startSplash,
   bootAfterSplash,
   showLogin,

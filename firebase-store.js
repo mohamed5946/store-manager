@@ -1435,14 +1435,14 @@
         var raw = localStorage.getItem(ROLE_CACHE_KEY);
         if (!raw) return null;
         var c = JSON.parse(raw);
-        if (c && c.uid === uid && (c.role === 'admin' || c.role === 'manager')) return c.role;
+        if (c && c.uid === uid) return normalizeRole(c.role);
       } catch (e) { /* corrupted cache = no cache */ }
       return null;
     }
     function cacheRole(uid, role) {
       try {
         if (typeof localStorage === 'undefined') return;
-        localStorage.setItem(ROLE_CACHE_KEY, JSON.stringify({ uid: uid, role: role }));
+        localStorage.setItem(ROLE_CACHE_KEY, JSON.stringify({ uid: uid, role: normalizeRole(role) || role }));
       } catch (e) { /* storage unavailable — the online read still works */ }
     }
 
@@ -1454,17 +1454,221 @@
       };
     }
 
+    // 1.1.6 roles: owner, admin, sales-manager, customer-replies.
+    // Legacy 'manager' reads as sales-manager (design: the backup
+    // manager mhamed). Anything else is not a team member.
+    var TEAM_ROLES = ['owner', 'admin', 'sales-manager', 'customer-replies'];
+    function normalizeRole(role) {
+      if (role === 'manager') return 'sales-manager';
+      return TEAM_ROLES.indexOf(role) !== -1 ? role : null;
+    }
+
     function db() {
       if (!app) throw new Error('Firebase مش مهيأ — سجّل دخول المتجر الأول');
-      return firebaseNs.firestore();
+      // Every Firestore call passes through the counting proxy (Task 4):
+      // terminal reads/writes are counted per collection. The proxy is
+      // transparent to callers — refs, queries, batches and
+      // transactions keep working, and instanceof checks still pass
+      // (the proxy forwards getPrototypeOf to the target).
+      return wrapFirestore(firebaseNs.firestore());
+    }
+
+    // ---- Central Firestore-call counting (1.1.6 Task 4) ----
+    // Client-observed counts: a get() counts; a listener's snapshot
+    // counts its added/modified docs (the initial snapshot counts them
+    // all); a write counts when it lands. Rules get() calls are billed
+    // but invisible to the client, so the quota view labels these
+    // counts as this device's observed usage. Counters reset at
+    // midnight Africa/Cairo and ride in the snapshot file's counters
+    // field (sync.js persists storeCache; see countUsage).
+    var usageCounters = freshUsageCounters();
+    function freshUsageCounters() {
+      return { day: cairoDay(new Date()), reads: { total: 0, byCollection: {} }, writes: { total: 0, byCollection: {} } };
+    }
+    function cairoDay(d) {
+      try {
+        return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+      } catch (e) {
+        var p = new Date(d.getTime() + 2 * 60 * 60 * 1000);
+        return p.toISOString().slice(0, 10);
+      }
+    }
+    function touchUsage() {
+      if (usageCounters.day !== cairoDay(new Date())) usageCounters = freshUsageCounters();
+    }
+    function countUsage(kind, collection, n) {
+      touchUsage();
+      var b = usageCounters[kind];
+      b.total += n;
+      if (collection) b.byCollection[collection] = (b.byCollection[collection] || 0) + n;
+      // Keep the snapshot file's counters fresh: sync.js persists
+      // storeCache on the next write, so the counters ride along.
+      // (storeCache is sync.js's global; absent in unit-test worlds.)
+      try {
+        if (typeof storeCache !== 'undefined' && storeCache && storeCache.counters) {
+          storeCache.counters = getUsageCounters();
+        }
+      } catch (e) { /* no snapshot in this world */ }
+    }
+    function getUsageCounters() {
+      touchUsage();
+      return JSON.parse(JSON.stringify(usageCounters));
+    }
+    function setUsageCounters(c) {
+      if (!c || !c.day) return;
+      var norm = function (v) {
+        if (v && typeof v === 'object') return { total: v.total || 0, byCollection: Object.assign({}, v.byCollection || {}) };
+        return { total: v || 0, byCollection: {} };
+      };
+      usageCounters = { day: c.day, reads: norm(c.reads), writes: norm(c.writes) };
+      touchUsage();
+    }
+    // How many reads one snapshot costs: added/modified docs when the
+    // snapshot carries docChanges (real QuerySnapshots, initial or
+    // later), else its size / doc count, else 1 (a doc get — billed
+    // even when the doc is missing).
+    function snapReadCount(snap) {
+      if (!snap) return 0;
+      if (typeof snap.docChanges === 'function') {
+        var n = 0;
+        snap.docChanges().forEach(function (chg) { if (chg.type === 'added' || chg.type === 'modified') n++; });
+        return n;
+      }
+      if (typeof snap.size === 'number') return snap.size;
+      if (Array.isArray(snap.docs)) return snap.docs.length;
+      return 1;
+    }
+    function collOf(ref) {
+      try {
+        var p = (ref && ref.path) || '';
+        return String(p).split('/')[0] || 'unknown';
+      } catch (e) { return 'unknown'; }
+    }
+    function wrapRef(ref, coll) {
+      return new Proxy(ref, {
+        get: function (target, prop) {
+          var v = target[prop];
+          if (typeof v !== 'function') return v;
+          return function () {
+            var args = Array.prototype.slice.call(arguments);
+            if (prop === 'get') {
+              return v.apply(target, args).then(function (snap) {
+                countUsage('reads', coll, snapReadCount(snap));
+                return snap;
+              });
+            }
+            if (prop === 'onSnapshot') {
+              if (typeof args[0] === 'function') {
+                var cb = args[0];
+                args[0] = function (snap) {
+                  countUsage('reads', coll, snapReadCount(snap));
+                  return cb(snap);
+                };
+              }
+              return v.apply(target, args);
+            }
+            if (prop === 'set' || prop === 'update' || prop === 'delete' || prop === 'add') {
+              var p = v.apply(target, args);
+              if (p && typeof p.then === 'function') {
+                return p.then(function (r) { countUsage('writes', coll, 1); return r; });
+              }
+              countUsage('writes', coll, 1);
+              return p;
+            }
+            var out = v.apply(target, args);
+            if (out && typeof out === 'object') {
+              // Builders (where/orderBy/limit/startAfter, doc(),
+              // collection() on a doc ref) keep the collection bucket:
+              // collection() on a doc ref moves to the subcollection.
+              return wrapRef(out, prop === 'collection' ? String(args[0]) : coll);
+            }
+            return out;
+          };
+        }
+      });
+    }
+    function wrapBatch(batch) {
+      var ops = [];
+      return new Proxy(batch, {
+        get: function (target, prop) {
+          var v = target[prop];
+          if (typeof v !== 'function') return v;
+          return function () {
+            var args = Array.prototype.slice.call(arguments);
+            if (prop === 'set' || prop === 'update' || prop === 'delete') {
+              ops.push({ coll: collOf(args[0]) });
+              return v.apply(target, args);
+            }
+            if (prop === 'commit') {
+              var p = v.apply(target, args);
+              var count = function () { ops.forEach(function (o) { countUsage('writes', o.coll, 1); }); };
+              if (p && typeof p.then === 'function') return p.then(function (r) { count(); return r; });
+              count();
+              return p;
+            }
+            return v.apply(target, args);
+          };
+        }
+      });
+    }
+    function runCountedTransaction(target, fn) {
+      var writeOps = [];
+      function wrapTx(tx) {
+        return new Proxy(tx, {
+          get: function (t, prop) {
+            var v = t[prop];
+            if (typeof v !== 'function') return v;
+            return function () {
+              var args = Array.prototype.slice.call(arguments);
+              if (prop === 'get') {
+                var p = v.apply(t, args);
+                if (p && typeof p.then === 'function') {
+                  return p.then(function (snap) {
+                    countUsage('reads', collOf(args[0]), snapReadCount(snap));
+                    return snap;
+                  });
+                }
+                return p;
+              }
+              if (prop === 'set' || prop === 'update' || prop === 'delete') writeOps.push({ coll: collOf(args[0]) });
+              return v.apply(t, args);
+            };
+          }
+        });
+      }
+      var p = target.runTransaction(function (tx) { return fn(wrapTx(tx)); });
+      if (p && typeof p.then === 'function') {
+        return p.then(function (r) {
+          writeOps.forEach(function (o) { countUsage('writes', o.coll, 1); });
+          return r;
+        });
+      }
+      return p;
+    }
+    function wrapFirestore(fs) {
+      return new Proxy(fs, {
+        get: function (target, prop) {
+          if (prop === 'collection') return function (name) { return wrapRef(target.collection(name), String(name)); };
+          if (prop === 'doc') return function (path) { return wrapRef(target.doc(path), String(path).split('/')[0]); };
+          if (prop === 'batch') return function () { return wrapBatch(target.batch()); };
+          if (prop === 'runTransaction') return function (fn) { return runCountedTransaction(target, fn); };
+          var v = target[prop];
+          return typeof v === 'function' ? v.bind(target) : v;
+        }
+      });
     }
 
     function serverTimestamp() {
       return firebaseNs.firestore.FieldValue.serverTimestamp();
     }
 
+    // Signed-in team member gate. This is NOT the security boundary:
+    // per-action gates live in the UI permission model (js/team.js)
+    // and in the Firestore rules, which enforce the admins/{uid} role
+    // server-side on every read/write. The factory only refuses
+    // callers who are not signed in as a team member at all.
     function requireAdmin() {
-      if (!state.user || (state.role !== 'admin' && state.role !== 'manager')) {
+      if (!state.user || !normalizeRole(state.role)) {
         throw new Error('سجّل دخول المتجر بحساب أدمن الأول');
       }
     }
@@ -1495,10 +1699,10 @@
             return;
           }
           // The role lives in admins/{uid}; the rules trust it, so the
-          // app must read it before treating the user as an admin.
+          // app must read it before treating the user as a team member.
           db().collection('admins').doc(user.uid).get().then(function (snap) {
-            var role = snap.exists ? (snap.data() || {}).role : null;
-            if (role !== 'admin' && role !== 'manager') {
+            var role = normalizeRole(snap.exists ? (snap.data() || {}).role : null);
+            if (!role) {
               firebaseNs.auth().signOut().catch(function () {});
               setState({ connected: false, user: null, role: null, error: 'الحساب ده مش أدمن في المتجر' });
               settleAuthWaiters(new Error('الحساب ده مش أدمن في المتجر'));
@@ -1670,6 +1874,61 @@
       return _subscribe(db().collection('admins'), cb);
     }
 
+    // One member's admins/{uid} doc (or null when there is none).
+    // The auth module uses this after sign-in: an Auth account with
+    // no admins doc has no role attached yet, so the program refuses
+    // entry and tells the owner to attach one. A read failure throws
+    // (offline) so the caller can tell "unreadable" from "missing".
+    function getAdminDoc(uid) {
+      requireAdmin();
+      if (!uid) return Promise.resolve(null);
+      return db().collection('admins').doc(uid).get().then(function (snap) {
+        if (!snap.exists) return null;
+        var data = snap.data() || {};
+        data.id = snap.id;
+        return data;
+      });
+    }
+
+    // The outbox pusher for role-edit entries (Task 3) and the Team
+    // form's save path: writes role + permissions to admins/{uid}
+    // (merge — name, email and orders_create_manual survive) as an
+    // audited write, so the permission change is in the audit log
+    // with actor + before → after. Stamps updatedAt for the sync
+    // delta. Legacy 'manager' is stored as 'sales-manager'.
+    function updateAdminRole(uid, role, pages, actions) {
+      requireAdmin();
+      if (!uid) return Promise.reject(new Error('الـ UID مطلوب — من إيصال إنشاء الحساب في Console'));
+      var nextRole = normalizeRole(role);
+      if (!nextRole) return Promise.reject(new Error('الدور غير معروف: ' + role));
+      var cleanPages = (pages || []).filter(function (p) { return typeof p === 'string'; });
+      var cleanActions = (actions || []).filter(function (a) { return typeof a === 'string'; });
+      return getAdminDoc(uid).then(function (before) {
+        return auditedWrite({
+          operation: 'role_edit',
+          writes: { ['admins/' + uid]: { role: nextRole, permissions: { pages: cleanPages, actions: cleanActions } } },
+          sensitive: { ['admins/' + uid]: { role: nextRole } },
+          oldValues: before ? { ['admins/' + uid]: { role: before.role || null, permissions: before.permissions || null } } : {}
+        });
+      });
+    }
+
+    // Name + email on an admins/{uid} doc (merge). The Team form
+    // writes these directly when online; the role/permissions go
+    // through the outbox (updateAdminRole), so a failed profile
+    // write never blocks the role change.
+    function setAdminProfile(uid, profile) {
+      requireAdmin();
+      if (!uid) return Promise.reject(new Error('الـ UID مطلوب'));
+      var data = {};
+      if (profile && profile.name !== undefined) data.name = profile.name;
+      if (profile && profile.email !== undefined) data.email = profile.email;
+      if (!Object.keys(data).length) return Promise.resolve({ saved: false, reason: 'empty' });
+      return db().collection('admins').doc(uid).set(data, { merge: true })
+        .then(function () { return { saved: true }; })
+        .catch(function () { return { saved: false, reason: 'admins-write-failed' }; });
+    }
+
     // Checkout attempts for the dashboard pricing counters
     // (Technical Plan §11): PRICE_CHANGED / FEE_CHANGED rejection
     // rate and failure rate by code come from attempt docs, not
@@ -1793,7 +2052,8 @@
         return {
           draftsToday: draftsToday,
           journeysToday: journeysToday,
-          estimatedWrites: draftsToday * 2 + journeysToday * 2
+          estimatedWrites: draftsToday * 2 + journeysToday * 2,
+          byCollection: { checkoutDrafts: draftsToday, journeySummaries: journeysToday }
         };
       });
     }
@@ -3619,6 +3879,11 @@
       subscribeTemplates: subscribeTemplates,
       subscribeFeedback: subscribeFeedback,
       subscribeTeam: subscribeTeam,
+      getAdminDoc: getAdminDoc,
+      updateAdminRole: updateAdminRole,
+      setAdminProfile: setAdminProfile,
+      getUsageCounters: getUsageCounters,
+      setUsageCounters: setUsageCounters,
       subscribeAttempts: subscribeAttempts,
       subscribeShippingCompanies: subscribeShippingCompanies,
       subscribeInventory: subscribeInventory,
