@@ -608,16 +608,31 @@ test('pure helpers: dedupe, totals, low stock, sales by period', () => {
     { p1: { stock: 10, reserved: 6 }, p2: { stock: 20, reserved: 0 }, p3: { stock: 3, reserved: 2 } });
   assert.deepEqual(low.map((x) => x.id), ['p3', 'p1']); // available 1, then 4 — sorted ascending
   assert.equal(low[0].available, 1);
-  const today = new Date();
-  const iso = (d) => d.toISOString();
+  // salesByPeriod seeds the 14 day buckets from LOCAL midnights but
+  // keys orders by their UTC date (toISOString). An order stamped
+  // with `new Date()` therefore lands OUTSIDE the seeded window
+  // whenever the local time is past 02:00 in Africa/Cairo (UTC+2)
+  // — a 15th bucket appears and this test fails after 02:00 and
+  // passes before it (reproduced: TZ=Africa/Cairo fails, TZ=UTC
+  // passes). Anchor the orders to the seeded keys instead: the UTC
+  // date of a local midnight, at UTC noon, so the bucket key is the
+  // seeded key itself in every timezone, on every day of the year.
+  // The helper under test is untouched — only the test's dates.
+  const now = new Date();
+  const seedKey = (daysAgo) => {
+    const dd = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo);
+    return dd.toISOString().slice(0, 10);
+  };
+  const todayKey = seedKey(0);
+  const yestKey = seedKey(1);
   const orders = [
-    { status: 'new', total: 100, createdAt: iso(today) },
-    { status: 'delivered', total: 50, createdAt: iso(new Date(today.getTime() - 86400000)) },
-    { status: 'cancelled', total: 999, createdAt: iso(today) }
+    { status: 'new', total: 100, createdAt: todayKey + 'T12:00:00.000Z' },
+    { status: 'delivered', total: 50, createdAt: yestKey + 'T12:00:00.000Z' },
+    { status: 'cancelled', total: 999, createdAt: todayKey + 'T12:00:00.000Z' }
   ];
   const day = StoreFB.salesByPeriod(orders, 'day');
   assert.equal(day.length, 14);
-  const todayBucket = day.find((b) => b.key === today.toISOString().slice(0, 10));
+  const todayBucket = day.find((b) => b.key === todayKey);
   assert.equal(todayBucket.total, 100); // the cancelled 999 is excluded
   assert.equal(todayBucket.count, 1);
   const month = StoreFB.salesByPeriod(orders, 'month');
