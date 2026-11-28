@@ -351,6 +351,29 @@ function syncBadgeHtml(st){
   return '<button id="syncBadge" class="btn btn-g btn-sm" onclick="manualSync()" title="اضغط للمزامنة">'+parts.join(' · ')+'</button>';
 }
 function canRender(){ return (typeof $==='function')&&typeof document!=='undefined'&&!!document.querySelector; }
+// ---- Per-collection sync times (M5) ----
+// One muted line in the dashboard header: each collection's last
+// successful sync time, '—' when it never synced. Today shows
+// HH:MM; an older sync carries its date too.
+var SYNC_COLLECTION_LABELS={ orders:'الطلبات', products:'المنتجات', inventory:'المخزون', productCosts:'التكلفة', admins:'الفريق', settings:'الإعدادات' };
+var SYNC_COLLECTION_ORDER=['orders','products','inventory','productCosts','admins','settings'];
+function fmtSyncTime(iso){
+  if(!iso) return '—';
+  var d=new Date(iso);
+  if(isNaN(d.getTime())) return '—';
+  var p=function(n){ return String(n).padStart(2,'0'); };
+  var hm=p(d.getHours())+':'+p(d.getMinutes());
+  var now=new Date();
+  if(d.getFullYear()===now.getFullYear()&&d.getMonth()===now.getMonth()&&d.getDate()===now.getDate()) return hm;
+  return p(d.getDate())+'/'+p(d.getMonth()+1)+' '+hm;
+}
+function syncTimesText(perCollection){
+  var pc=perCollection||{};
+  return SYNC_COLLECTION_ORDER.map(function(c){
+    var t=pc[c]&&pc[c].lastSyncAt;
+    return SYNC_COLLECTION_LABELS[c]+' '+(t?fmtSyncTime(t):'—');
+  }).join(' · ');
+}
 function renderSyncBadge(){
   if(!canRender()) return;
   try{
@@ -359,6 +382,16 @@ function renderSyncBadge(){
     var old=document.getElementById('syncBadge');
     if(old&&old.remove) old.remove();
     var st=getSyncStatus();
+    // The per-collection times line (M5) renders whenever the header
+    // exists — even when the badge itself has nothing to say.
+    var det=document.getElementById('syncDetail');
+    if(!det){
+      det=document.createElement('span');
+      det.id='syncDetail';
+      det.style.cssText='font-size:11px;color:var(--t3);margin-inline-start:8px';
+      host.appendChild(det);
+    }
+    det.textContent='آخر مزامنة: '+syncTimesText(st.perCollection);
     var html=syncBadgeHtml({ stale:st.stale, partial:st.partial, guardrailHit:st.guardrailHit, backlog:st.outbox.pending+st.outbox.retrying+st.outbox.failed });
     if(!html) return;
     var btn=document.createElement('button');
@@ -408,6 +441,7 @@ async function loadCacheIntoState(){
   syncStatus.lastError=snap.lastSyncError||null;
   syncStatus.partial=!!(snap.sync&&snap.sync.partial);
   syncStatus.guardrailHit=!!(snap.sync&&snap.sync.guardrailHit);
+  syncStatus.perCollection=(snap.sync&&snap.sync.perCollection)||{};
   syncStatus.outbox=getOutboxBacklog();
   renderSyncBadge();
   renderSyncButton();
@@ -761,6 +795,22 @@ async function runSync(opts){
     snap.collections.settings=Object.assign({}, snap.collections.settings||{}, pullRes.settings||{});
     snap=evictSnapshot(snap, Date.now()).snapshot;
   }
+  // Per-collection last-sync times (M5, design Technical Plan B6): a
+  // collection that pulled completely stamps this sync; one that
+  // stopped at the per-sync budget keeps its previous stamp. The
+  // stamps persist in snap.sync.perCollection so they survive a
+  // restart; the dashboard header shows them (syncTimesText).
+  var prevPc=(snap.sync&&snap.sync.perCollection)||{};
+  var mergedPc={};
+  if(pullRes&&pullRes.ok){
+    Object.keys(pullRes.perCollection||{}).forEach(function(coll){
+      var pc=pullRes.perCollection[coll]||{};
+      mergedPc[coll]={ count:pc.count||0, complete:!!pc.complete,
+        lastSyncAt: pc.complete ? nowIso : ((prevPc[coll]&&prevPc[coll].lastSyncAt)||null) };
+      if(pc.mode) mergedPc[coll].mode=pc.mode;
+    });
+    Object.keys(prevPc).forEach(function(coll){ if(!mergedPc[coll]) mergedPc[coll]=prevPc[coll]; });
+  }
   // (4) Watermark: advances ONLY when the push and the pull both fully
   // succeeded. A failed entry, a partial pull, or a pull error leaves
   // it where it was, and the stale badge shows. NOTE the split: `ok`
@@ -780,6 +830,10 @@ async function runSync(opts){
     if(pullErr||(pullRes&&!pullRes.ok)) snap.lastSyncError=(pullRes&&pullRes.error)||(pullErr&&pullErr.message)||'sync failed';
     else if(!pushOk) snap.lastSyncError='outbox-failed';
   }
+  // The watermark reassignment above wipes snap.sync, so the
+  // per-collection stamps are re-attached here. A failed pull keeps
+  // the previous stamps (mergedPc is empty then).
+  snap.sync.perCollection=(pullRes&&pullRes.ok)?mergedPc:prevPc;
   // Per-day counters live in the snapshot (Task 4 extends them).
   var day=cairoDay();
   if(!snap.counters||snap.counters.day!==day) snap.counters={ day:day, reads:0, writes:0 };
@@ -793,7 +847,7 @@ async function runSync(opts){
   syncStatus.partial=!!(snap.sync&&snap.sync.partial);
   syncStatus.guardrailHit=!!(snap.sync&&snap.sync.guardrailHit);
   syncStatus.readsUsed=pullRes?pullRes.readsUsed:0;
-  syncStatus.perCollection=pullRes?pullRes.perCollection:{};
+  syncStatus.perCollection=(pullRes&&pullRes.ok)?mergedPc:(syncStatus.perCollection||{});
   syncStatus.outbox=getOutboxBacklog();
   renderSyncBadge();
   renderSyncButton();
@@ -1105,6 +1159,7 @@ App.sync = {
   getOutboxBacklog,
   guardrailHit,
   readsToday,
+  syncTimesText,
   syncBadgeHtml,
   renderSyncBadge,
   renderSyncButton,

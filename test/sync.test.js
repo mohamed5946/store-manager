@@ -193,7 +193,7 @@ test('App.sync exists with the cache/sync interface after load', () => {
   const ctx = loadModules();
   const sync = vm.runInContext('App.sync', ctx);
   assert.equal(typeof sync, 'object', 'App.sync must exist');
-  for (const fn of ['initStoreFirebase', 'onStoreStateChange', 'startLiveListeners', 'stopLiveListeners', 'updateFbBadge', 'renderStoreConnection', 'openStoreSite', 'runStoreSweep', 'checkOrphanOrders', 'repairOrphanOrderRow', 'emptySnapshot', 'isValidSnapshot', 'isSnapshotStale', 'evictSnapshot', 'sanitizeSnapshotForSave', 'reviveSnapshotFromLoad', 'saveSnapshot', 'loadCacheIntoState', 'manualSync', 'runSync', 'retryOutbox', 'enqueueOutbox', 'pushOutbox', 'pullAll', 'applyPulledOrders', 'applyPulledById', 'updateCachedOrder', 'getSyncStatus', 'getOutboxBacklog', 'syncBadgeHtml', 'renderSyncBadge', 'renderSyncButton', 'guardrailHit', 'readsToday']) {
+  for (const fn of ['initStoreFirebase', 'onStoreStateChange', 'startLiveListeners', 'stopLiveListeners', 'updateFbBadge', 'renderStoreConnection', 'openStoreSite', 'runStoreSweep', 'checkOrphanOrders', 'repairOrphanOrderRow', 'emptySnapshot', 'isValidSnapshot', 'isSnapshotStale', 'evictSnapshot', 'sanitizeSnapshotForSave', 'reviveSnapshotFromLoad', 'saveSnapshot', 'loadCacheIntoState', 'manualSync', 'runSync', 'retryOutbox', 'enqueueOutbox', 'pushOutbox', 'pullAll', 'applyPulledOrders', 'applyPulledById', 'updateCachedOrder', 'getSyncStatus', 'getOutboxBacklog', 'syncBadgeHtml', 'renderSyncBadge', 'renderSyncButton', 'guardrailHit', 'readsToday', 'syncTimesText']) {
     assert.equal(typeof sync[fn], 'function', 'App.sync.' + fn + ' must be a function');
   }
 });
@@ -777,4 +777,126 @@ test('cost-mismatch: agreeing productCosts + inventory.costPrice log nothing; a 
   const log2 = vm.runInContext('App.diagnostics.getLog()', ctx2);
   assert.equal(log2.filter((e) => e.action === 'cost-mismatch').length, 1, 'a stale productCosts logs exactly one mismatch');
   assert.equal(vm.runInContext('storeProductCosts.wp1', ctx2), 80, 'inventory wins the disagreement');
+});
+
+// ---- 1.1.6 fix round, M5: per-collection last-sync times.
+// Orders, products, inventory, productCosts, admins and settings
+// each show their last successful sync time (design Technical Plan
+// B6). A collection that stops at the per-sync budget keeps its
+// previous stamp; the stamps persist in the snapshot.
+test('syncTimesText: each collection shows its last sync time, never-synced shows —', () => {
+  const ctx = loadModules();
+  const sync = vm.runInContext('App.sync', ctx);
+  // Local-time dates, so the HH:MM below is timezone-independent.
+  const at = (y, mo, d, h, mi) => new Date(y, mo, d, h, mi).toISOString();
+  const now = new Date();
+  const todayAt = at(now.getFullYear(), now.getMonth(), now.getDate(), 14, 32);
+  const txt = sync.syncTimesText({ orders: { lastSyncAt: todayAt }, products: { lastSyncAt: todayAt } });
+  assert.ok(txt.includes('الطلبات 14:32'), 'orders time renders, got: ' + txt);
+  assert.ok(txt.includes('المنتجات 14:32'), 'products time renders');
+  assert.ok(txt.includes('المخزون —'), 'never-synced inventory shows —');
+  assert.ok(txt.includes('التكلفة —'), 'never-synced productCosts shows —');
+  assert.ok(txt.includes('الفريق —'), 'never-synced admins shows —');
+  assert.ok(txt.includes('الإعدادات —'), 'never-synced settings shows —');
+  const yest = new Date(now.getTime() - 24 * 3600 * 1000);
+  const yestAt = at(yest.getFullYear(), yest.getMonth(), yest.getDate(), 9, 5);
+  const txt2 = sync.syncTimesText({ orders: { lastSyncAt: yestAt } });
+  assert.ok(txt2.includes('09:05'), 'an older sync still shows its time, got: ' + txt2);
+  assert.ok(!txt2.includes('الطلبات 09:05'), 'an older sync carries its date too, got: ' + txt2);
+  assert.equal(sync.syncTimesText({}), 'الطلبات — · المنتجات — · المخزون — · التكلفة — · الفريق — · الإعدادات —');
+});
+
+test('per-collection sync times: a full sync stamps all six collections', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({
+    orders: [orderDoc('o1', 1)],
+    collections: { products: [{ id: 'p1' }], inventory: [{ id: 'p1' }], productCosts: [{ id: 'p1', productId: 'p1' }], admins: [{ id: 'u1' }] },
+  });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, true);
+  const pc = sync.getSyncStatus().perCollection;
+  for (const coll of ['orders', 'products', 'inventory', 'productCosts', 'admins', 'settings']) {
+    assert.ok(pc[coll] && pc[coll].lastSyncAt, coll + ' must carry a lastSyncAt, got: ' + JSON.stringify(pc[coll]));
+  }
+  // The stamps persist in the snapshot, so a restart still shows them.
+  const snap = api._get();
+  assert.ok(snap.sync.perCollection.orders.lastSyncAt, 'the orders stamp is persisted');
+  assert.equal(snap.sync.perCollection.orders.lastSyncAt, pc.orders.lastSyncAt);
+});
+
+test('per-collection sync times: a budget-capped collection keeps its previous stamp', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const orders = [];
+  for (let i = 0; i < 6000; i++) orders.push(orderDoc('o' + i, (i % 80) + 1));
+  const fb = makeFakeFb({ orders });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  // Seed a previous successful orders stamp.
+  const seed = sync.emptySnapshot();
+  seed.sync.perCollection = { orders: { count: 6000, complete: true, lastSyncAt: '2026-11-28T10:00:00.000Z' } };
+  api._set(seed);
+  await sync.loadCacheIntoState();
+  const first = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(first.ok, true);
+  assert.equal(sync.getSyncStatus().partial, true, 'the 6,000-order pull stops at the budget');
+  const pc = sync.getSyncStatus().perCollection;
+  assert.equal(pc.orders.lastSyncAt, '2026-11-28T10:00:00.000Z', 'capped orders keep the old stamp');
+  assert.ok(pc.products.lastSyncAt && pc.products.lastSyncAt !== '2026-11-28T10:00:00.000Z', 'completed collections stamp the new sync');
+  // The resume press finishes orders and stamps it.
+  const second = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(second.ok, true);
+  assert.equal(sync.getSyncStatus().partial, false);
+  assert.ok(sync.getSyncStatus().perCollection.orders.lastSyncAt !== '2026-11-28T10:00:00.000Z', 'orders stamp once the pull completes');
+});
+
+test('per-collection sync times: loadCacheIntoState restores the persisted stamps', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const seed = sync.emptySnapshot();
+  seed.sync.perCollection = {
+    orders: { count: 3, complete: true, lastSyncAt: '2026-11-28T10:00:00.000Z' },
+    products: { count: 1, complete: true, lastSyncAt: '2026-11-28T10:05:00.000Z' },
+  };
+  api._set(seed);
+  await sync.loadCacheIntoState();
+  const pc = sync.getSyncStatus().perCollection;
+  assert.equal(pc.orders.lastSyncAt, '2026-11-28T10:00:00.000Z');
+  assert.equal(pc.products.lastSyncAt, '2026-11-28T10:05:00.000Z');
+});
+
+test('per-collection sync times: renderSyncBadge shows the times line in the dashboard header', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)] });
+  setFakes(ctx, api, fb);
+  // A stub dashboard header that records appended children, with an
+  // id registry so getElementById finds the badge/detail afterwards.
+  const registry = {};
+  const host = { children: [], appendChild(el) { this.children.push(el); } };
+  const makeEl = () => {
+    const el = { className: '', textContent: '', style: {}, setAttribute() {}, addEventListener() {}, remove() {} };
+    Object.defineProperty(el, 'id', {
+      get() { return el._id; },
+      set(v) { el._id = v; if (v) registry[v] = el; },
+    });
+    return el;
+  };
+  ctx.document.querySelector = (sel) => (sel === '#pg-dashboard .pg-hd' ? host : null);
+  ctx.document.getElementById = (id) => registry[id] || null;
+  ctx.document.createElement = () => makeEl();
+  ctx.$ = () => null;
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  await sync.runSync({ sleep: NO_SLEEP });
+  const det = registry.syncDetail;
+  assert.ok(det, 'a syncDetail element is rendered in the dashboard header');
+  assert.ok(det.textContent.includes('الطلبات'), 'the times line names the collections, got: ' + det.textContent);
+  assert.ok(/\d{2}:\d{2}/.test(det.textContent), 'the times line shows HH:MM times, got: ' + det.textContent);
 });
