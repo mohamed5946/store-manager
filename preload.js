@@ -50,6 +50,11 @@ contextBridge.exposeInMainWorld('api', {
   saveOrder: (o) => ipcRenderer.invoke('save-order', o),           // was missing
   deleteOrder: (id) => ipcRenderer.invoke('delete-order', id),     // was missing
 
+  // Offline snapshot cache (1.1.6 Task 3): userData/cache/snapshot.json
+  cacheRead: () => ipcRenderer.invoke('cache:read'),
+  cacheWrite: (snap) => ipcRenderer.invoke('cache:write', snap),
+  outboxPush: (entry) => ipcRenderer.invoke('outbox:push', entry),
+
   // Write full snapshot (local disk persistence)
   writeLocalSnapshot: (data) => ipcRenderer.invoke('write-local-snapshot', data),
 

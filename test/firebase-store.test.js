@@ -701,13 +701,13 @@ test('subscribeActiveTemplate: returns the pointer template id', async () => {
   assert.equal(id, 'dark');
 });
 
-test('subscribeOrders: returns the seeded orders with ids', async () => {
+test('fetchOrdersPage: returns the seeded orders with ids', async () => {
   const { fake, fb } = await signedInFb();
   fake._store['orders/o1'] = { status: 'new', total: 50, createdAt: 1 };
   fake._store['orders/o2'] = { status: 'accepted', total: 70, createdAt: 2 };
-  const list = await new Promise((resolve) => fb.subscribeOrders((l) => resolve(l)));
-  assert.equal(list.length, 2);
-  assert.deepEqual(list.map((o) => o.id).sort(), ['o1', 'o2']);
+  const page = await fb.fetchOrdersPage({});
+  assert.equal(page.docs.length, 2);
+  assert.deepEqual(page.docs.map((o) => o.id).sort(), ['o1', 'o2']);
 });
 
 test('newUuid: UUID-shaped and unique', () => {
@@ -768,11 +768,11 @@ test('updateOrderStatus: reopen cancelled -> new re-reserves; cancelled -> in_tr
   assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('audit/')).length, 1); // no second audit
 });
 
-test('subscribeOrders: a website order flows through with every field (placeOrder output shape)', async () => {
+test('fetchOrdersPage: a website order flows through with every field (placeOrder output shape)', async () => {
   const { fake, fb } = await signedInFb();
   // The exact shape the Phase 2 placeOrder callable writes: customer
   // block, priced items, totals, status + paymentStatus, createdAt.
-  // The PC subscription must not drop any of it — the orders table
+  // The PC sync pull must not drop any of it — the orders table
   // and the detail view render all of these fields.
   fake._store['orders/web-1'] = {
     status: 'new', paymentStatus: 'cod_pending',
@@ -785,9 +785,9 @@ test('subscribeOrders: a website order flows through with every field (placeOrde
     shippingCompanyId: 'ship-1', notes: 'ملاحظة', source: 'website',
     createdAt: { seconds: 1795000000, nanoseconds: 0 }
   };
-  const list = await new Promise((resolve) => fb.subscribeOrders((l) => resolve(l)));
-  assert.equal(list.length, 1);
-  const o = list[0];
+  const page = await fb.fetchOrdersPage({});
+  assert.equal(page.docs.length, 1);
+  const o = page.docs[0];
   assert.equal(o.id, 'web-1');
   assert.equal(o.customer.name, 'أحمد محمد');
   assert.equal(o.customer.phone, '01012345678');
@@ -800,6 +800,21 @@ test('subscribeOrders: a website order flows through with every field (placeOrde
   assert.equal(o.status, 'new');
   assert.equal(o.paymentStatus, 'cod_pending');
   assert.equal(o.createdAt.seconds, 1795000000);
+});
+
+test('fetchCollectionPage + fetchSettingsDoc: the sync pull reads', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['products/p1'] = { name: 'منتج 1', price: 100 };
+  fake._store['products/p2'] = { name: 'منتج 2', price: 200 };
+  fake._store['storeSettings/governorates'] = { cairo: true, giza: false };
+  const products = await fb.fetchCollectionPage('products', {});
+  assert.equal(products.docs.length, 2);
+  assert.deepEqual(products.docs.map((d) => d.id).sort(), ['p1', 'p2']);
+  assert.equal(products.lastDoc, null, 'fewer docs than the page size means no next page');
+  const gov = await fb.fetchSettingsDoc('governorates');
+  assert.deepEqual(gov, { cairo: true, giza: false });
+  const missing = await fb.fetchSettingsDoc('waybill');
+  assert.deepEqual(missing, {}, 'a missing settings doc reports as {}');
 });
 
 test('subscribeFeedback: a one-way card flows through with only its five fields', async () => {

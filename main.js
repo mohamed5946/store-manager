@@ -3,17 +3,25 @@ const path = require('path');
 const fs = require('fs');
 
 const dataDir = path.join(app.getPath('userData'), 'data');
+// 1.1.6 Task 3: the offline snapshot cache lives OUTSIDE the local
+// ERP data dir — userData/cache/snapshot.json (schema v1, see
+// js/sync.js emptySnapshot). localStorage is NOT used for the cache.
+const cacheDir = path.join(app.getPath('userData'), 'cache');
 const BACKUPS_TO_KEEP = 7;
 
 function ensureDataDir() {
   if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+}
+function ensureCacheDir() {
+  if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true });
 }
 
 // كتابة ذرية: اكتب ملف مؤقت ثم أعد تسميته فوق الأصلي.
 // لو الجهاز طفى أو البرنامج قفل في نص الكتابة، الملف الأصلي يفضل سليم
 // (أسوأ حالة: يتبقى ملف .tmp يتيم، ويتمسح في الكتابة اللي بعدها).
 function atomicWrite(file, text) {
-  ensureDataDir(); // دفاع: لو مجلد الداتا اتمسح أو لم يُنشأ بعد، الكتابة لا تنهار
+  const dir = path.dirname(file);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const tmp = file + '.tmp';
   fs.writeFileSync(tmp, text, 'utf8');
   fs.renameSync(tmp, file);
@@ -34,6 +42,30 @@ function readConfig() {
 }
 function writeConfig(cfg) {
   atomicWrite(path.join(dataDir, 'config.json'), JSON.stringify(cfg, null, 2));
+}
+
+// ---- Offline snapshot cache (1.1.6 Task 3) ----
+// Shape source of truth: js/sync.js emptySnapshot(). A corrupt or
+// unreadable file reads as null — the renderer validates the schema
+// version and discards mismatches, so a bad file never crashes boot.
+function cacheFile() { return path.join(cacheDir, 'snapshot.json'); }
+function emptyCacheSnapshot() {
+  return {
+    schemaVersion: 1, lastSyncAt: null, lastSyncError: null,
+    sync: { partial: false, cursors: {} },
+    collections: { orders: [], products: [], inventory: [], productCosts: {}, admins: [], settings: {} },
+    outbox: [], counters: { day: '', reads: 0, writes: 0 },
+  };
+}
+function readCacheSnapshot() {
+  const file = cacheFile();
+  if (!fs.existsSync(file)) return null;
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+function writeCacheSnapshot(snap) {
+  ensureCacheDir();
+  atomicWrite(cacheFile(), JSON.stringify(snap, null, 2));
+  return true;
 }
 
 // نسخة احتياطية عند كل تشغيل: صورة كاملة من ملفات الداتا في مجلد مؤرخ،
@@ -107,6 +139,22 @@ ipcMain.on('win-close', () => mainWindow.close());
 
 ipcMain.handle('get-config', () => readConfig());
 ipcMain.handle('save-config', (_, cfg) => { writeConfig(cfg); return true; });
+
+// Offline snapshot cache (1.1.6 Task 3). outbox:push appends ONE
+// entry to the persisted outbox (dedupe by id) so an enqueue survives
+// a crash even before the next full snapshot write.
+ipcMain.handle('cache:read', () => readCacheSnapshot());
+ipcMain.handle('cache:write', (_, snap) => writeCacheSnapshot(snap));
+ipcMain.handle('outbox:push', (_, entry) => {
+  const snap = readCacheSnapshot() || emptyCacheSnapshot();
+  if (!entry || !entry.id) return (snap.outbox || []).length;
+  if (!(snap.outbox || []).some((e) => e.id === entry.id)) {
+    snap.outbox = snap.outbox || [];
+    snap.outbox.push(entry);
+  }
+  writeCacheSnapshot(snap);
+  return snap.outbox.length;
+});
 
 ipcMain.handle('get-products', () => readDB('products'));
 ipcMain.handle('save-product', (_, p) => {

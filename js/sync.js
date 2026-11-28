@@ -1,24 +1,37 @@
-// Store Manager 1.1.6 — sync (Step 0 split from index.html; no behavior change).
-// Store connection: Firebase listeners, store state, orphan sweep.
+// Store Manager 1.1.6 — sync (cache + manual sync + outbox).
+// Store connection: Firebase sign-in, the offline snapshot cache, the
+// manual sync press, the outbox, and the remaining live listeners.
+// The quota-critical collections (orders, products, inventory) are
+// CACHE-ONLY since 1.1.6 Task 3: no listener, no read outside a sync
+// press. The other collections (templates, feedback, drafts, attempts,
+// shipping, categories, admins, settings docs) still have live
+// listeners — they are small, and the snapshot pull records them for
+// offline use. The sync press does four steps, in order: (1) push the
+// outbox, (2) paged pull, (3) rebuild the projection, (4) update
+// lastSyncAt. lastSyncAt advances ONLY when the push and the pull both
+// succeed — a failure on either side leaves the watermark where it was
+// and the stale badge shows.
 globalThis.App = globalThis.App || {};
 
 // ════════════════════════════════════════
-// STORE (FIREBASE) — live orders, templates, feedback, updates
-// The store sections read Firestore (project store-3384c) and call
-// the same Phase 2 Cloud Functions the phone app uses. The ERP data
-// stays local; nothing here touches the local accounts or the local
-// JSON files. All admin writes go through StoreFB.auditedWrite()
-// (the audit entry the rules enforce). The store connection is
-// independent of the local sign-in: it needs a Firebase admin/manager
-// account, and the session persists (Firebase Auth, localStorage).
-// The sign-in itself lives on the startup login screen (B2) — the
-// Settings card is gone — and a remembered session restores at boot.
+// STORE (FIREBASE) — sign-in, cache, sync, outbox
+// The store sections read Firestore (project store-3384c). The ERP
+// data stays local; nothing here touches the local accounts or the
+// local JSON files. All admin writes go through StoreFB.auditedWrite()
+// (the audit entry the rules enforce) — and, since 1.1.6, through the
+// outbox: a status/role change is recorded locally first and pushed
+// on the next sync press, so it works offline and never silently
+// disappears. The store connection is independent of the local
+// sign-in: it needs a Firebase admin/manager account, and the session
+// persists (Firebase Auth, localStorage). The sign-in itself lives on
+// the startup login screen (B2) — the Settings card is gone — and a
+// remembered session restores at boot.
 // ════════════════════════════════════════════════════════════════
 let storeOrders=[],storeTemplates=[],storeFeedback=[],storeShipping=[],storeInventoryMap={},storeAttempts=[];
 let storePointer={}; // storeSettings/activeTemplate — full pointer doc (id + version + hash + history)
 let storeDrafts=[],storeGovernorates={},storeDeletion={autoDeleteDays:0},storeQuota={cutoffLevel:'none'},draftMootByPhone={};
 let storeProducts=[],storeCategories=[],storeWebsiteSettings={settings:{},homepage:{},design:{}};
-let storeSweepTimer=null;
+let storeProductCosts={}; // productCosts/{productId} -> costPrice (Task 4 cost column reads this)
 let storeOrdersSource='store';
 let storeUnsubs=[];
 let storeFbStarted=false;
@@ -28,10 +41,626 @@ const STORE_STATUS_LABEL={new:'جديد',accepted:'مقبول',preparing:'قيد
 const STORE_STATUS_CLASS={new:'ds-pend',accepted:'ds-pend',preparing:'ds-ship',ready:'ds-ship',in_transit:'ds-ship',delivered:'ds-done',cancelled:'ds-delay',expired:'ds-late'};
 const STORE_PAY_LABEL={cod_pending:'بانتظار الدفع',cod_paid:'مدفوع',cod_refused:'مرفوض',cod_failed:'فشل'};
 
+// ════════════════════════════════════════
+// CACHE + SYNC (1.1.6 Task 3)
+// Snapshot schema v1, file-backed through window.api (main process:
+// userData/cache/snapshot.json). The design doc forbids localStorage
+// for the cache — the file is the cache. Without the Electron api
+// (plain-browser load) the snapshot lives in memory only.
+// ════════════════════════════════════════
+const CACHE_SCHEMA_VERSION=1;
+const CACHE_PAGE_SIZE=500;          // documents per page, startAfter cursors, never offset
+const SYNC_READ_BUDGET=5000;        // reads per sync press; over it -> partial, resume next press
+const HISTORY_DAYS=90;              // the cache holds the 90-day window only
+const STALE_MS=24*60*60*1000;       // lastSyncAt older than this -> stale badge
+const CACHE_MAX_BYTES=10*1024*1024; // snapshot cap; eviction drops the oldest orders first
+const OUTBOX_MAX_ATTEMPTS=3;        // push attempts per entry, then failed (kept, manual retry)
+const SETTINGS_DOC_IDS=['governorates','deletion','quota','activeTemplate','settings','homepage','design','waybill'];
+// D2: the outbox pushes order-status changes and role edits ONLY.
+// Manual sales stay local-only in 1.1.6 — no inventory-decrement push.
+const OUTBOX_KINDS=['order-status','order-payment','role-edit'];
+
+let storeCache=null; // the in-memory snapshot (schema v1)
+let syncStatus={ lastSyncAt:null, lastError:null, partial:false, readsUsed:0, perCollection:{}, outbox:{pending:0,retrying:0,failed:0,total:0}, stale:true };
+let syncInProgress=false;
+
+function emptySnapshot(){
+  return {
+    schemaVersion: CACHE_SCHEMA_VERSION,
+    lastSyncAt: null,
+    lastSyncError: null,
+    sync: { partial:false, cursors:{} },
+    collections: { orders:[], products:[], inventory:[], productCosts:{}, admins:[], settings:{} },
+    outbox: [],
+    counters: { day: cairoDay(), reads:0, writes:0 },
+  };
+}
+function cairoDay(){
+  try{ return new Date().toLocaleDateString('en-CA',{timeZone:'Africa/Cairo'}); }
+  catch(e){ return new Date().toISOString().slice(0,10); }
+}
+function isValidSnapshot(s){
+  if(!s||typeof s!=='object') return false;
+  if(s.schemaVersion!==CACHE_SCHEMA_VERSION) return false;
+  if(!s.collections||typeof s.collections!=='object') return false;
+  if(!Array.isArray(s.outbox)) return false;
+  return true;
+}
+function isSnapshotStale(snap, nowMs){
+  if(!snap) return true;
+  if(snap.lastSyncError) return true;
+  if(!snap.lastSyncAt) return true;
+  var at=new Date(snap.lastSyncAt).getTime();
+  if(isNaN(at)) return true;
+  return (nowMs||Date.now())-at>STALE_MS;
+}
+// Date parsing for order docs: Firestore Timestamps, Dates, ISO
+// strings, epoch numbers. Prefers the shared orderDateValue (projection)
+// when it is loaded; falls back to a local parse.
+function syncOrderDate(v){
+  if(typeof orderDateValue==='function'){
+    try{ var d=orderDateValue(v); if(d) return d; }catch(e){}
+  }
+  if(!v) return null;
+  if(v instanceof Date) return isNaN(v.getTime())?null:v;
+  if(typeof v==='number') return new Date(v);
+  if(typeof v==='string'){ var d2=new Date(v); return isNaN(d2.getTime())?null:d2; }
+  if(typeof v.toDate==='function'){ try{ return v.toDate(); }catch(e){ return null; } }
+  if(typeof v.seconds==='number') return new Date(v.seconds*1000);
+  return null;
+}
+// Eviction: the 90-day window, then the size cap, oldest first.
+// Returns {snapshot, evicted}. Only orders are evicted (the other
+// collections are small); a dropped order is gone from the cache, not
+// from the server — the next full-window pull brings back anything
+// still inside the window.
+function evictSnapshot(snap, nowMs, maxBytes){
+  var now=nowMs||Date.now();
+  var evicted=0;
+  var cutoff=now-HISTORY_DAYS*24*3600*1000;
+  var orders=((snap.collections&&snap.collections.orders)||[]).slice();
+  orders=orders.filter(function(o){
+    var d=syncOrderDate(o.createdAt);
+    if(d&&d.getTime()<cutoff){ evicted++; return false; }
+    return true;
+  });
+  orders.sort(function(a,b){
+    var da=syncOrderDate(a.createdAt), db=syncOrderDate(b.createdAt);
+    return (da?da.getTime():0)-(db?db.getTime():0);
+  });
+  var cap=(maxBytes!=null)?maxBytes:CACHE_MAX_BYTES;
+  // Size the snapshot with the current order list (other collections
+  // are small and stable); drop the oldest order until it fits.
+  function snapSize(list){
+    var s=0;
+    try{
+      s+=JSON.stringify(list).length;
+      s+=JSON.stringify(snap.collections.products||[]).length;
+      s+=JSON.stringify(snap.collections.inventory||[]).length;
+      s+=JSON.stringify(snap.collections.admins||[]).length;
+      s+=JSON.stringify(snap.collections.settings||{}).length;
+      s+=JSON.stringify(snap.outbox||[]).length;
+    }catch(e){}
+    return s;
+  }
+  while(orders.length&&snapSize(orders)>cap){ orders.shift(); evicted++; }
+  snap.collections.orders=orders;
+  return { snapshot:snap, evicted:evicted };
+}
+
+// ---- Cache persistence (file via Electron IPC; memory-only without it) ----
+function cacheRead(){
+  try{
+    if(window.api&&window.api.cacheRead) return Promise.resolve(window.api.cacheRead());
+  }catch(e){}
+  return Promise.resolve(null);
+}
+function cacheWrite(snap){
+  try{
+    if(window.api&&window.api.cacheWrite) return Promise.resolve(window.api.cacheWrite(snap)).catch(function(){ return false; });
+  }catch(e){}
+  return Promise.resolve(false);
+}
+function persistCache(){
+  if(!storeCache) return Promise.resolve(false);
+  return cacheWrite(storeCache);
+}
+
+// ---- Sync status + badges ----
+function getOutboxBacklog(){
+  var list=(storeCache&&storeCache.outbox)||[];
+  var b={pending:0,retrying:0,failed:0,total:list.length};
+  list.forEach(function(e){ if(e.state==='pending') b.pending++; else if(e.state==='retrying') b.retrying++; else if(e.state==='failed') b.failed++; });
+  return b;
+}
+function getSyncStatus(){
+  var s=syncStatus||{};
+  var stale=isSnapshotStale(storeCache, Date.now());
+  return {
+    lastSyncAt: s.lastSyncAt||(storeCache&&storeCache.lastSyncAt)||null,
+    lastError: s.lastError||(storeCache&&storeCache.lastSyncError)||null,
+    partial: !!(s.partial||(storeCache&&storeCache.sync&&storeCache.sync.partial)),
+    readsUsed: s.readsUsed||0,
+    perCollection: s.perCollection||{},
+    outbox: getOutboxBacklog(),
+    stale: stale,
+  };
+}
+// Pure badge HTML: '' when fresh with an empty outbox, else the state.
+// Rendered into the dashboard header by renderSyncBadge().
+function syncBadgeHtml(st){
+  var parts=[];
+  if(st.partial) parts.push('مزامنة جزئية — اضغط تاني لاستكمالها');
+  else if(st.stale) parts.push('البيانات قديمة — آخر مزامنة من فترة');
+  if(st.backlog&&st.backlog>0) parts.push('بانتظار الإرسال: '+st.backlog);
+  if(!parts.length) return '';
+  return '<button id="syncBadge" class="btn btn-g btn-sm" onclick="manualSync()" title="اضغط للمزامنة">'+parts.join(' · ')+'</button>';
+}
+function canRender(){ return (typeof $==='function')&&typeof document!=='undefined'&&!!document.querySelector; }
+function renderSyncBadge(){
+  if(!canRender()) return;
+  try{
+    var host=document.querySelector('#pg-dashboard .pg-hd');
+    if(!host) return;
+    var old=document.getElementById('syncBadge');
+    if(old&&old.remove) old.remove();
+    var st=getSyncStatus();
+    var html=syncBadgeHtml({ stale:st.stale, partial:st.partial, backlog:st.outbox.pending+st.outbox.retrying+st.outbox.failed });
+    if(!html) return;
+    var btn=document.createElement('button');
+    btn.id='syncBadge';
+    btn.className='btn btn-g btn-sm';
+    btn.textContent=html.replace(/<[^>]*>/g,'');
+    btn.setAttribute('title','اضغط للمزامنة');
+    btn.setAttribute('onclick','manualSync()');
+    if(btn.addEventListener) btn.addEventListener('click',function(){ manualSync(); });
+    host.appendChild(btn);
+  }catch(e){}
+}
+function renderSyncButton(){
+  if(!canRender()) return;
+  try{
+    var host=document.querySelector('#pg-dashboard .pg-hd');
+    if(!host) return;
+    if(document.getElementById('syncBtn')) return;
+    var btn=document.createElement('button');
+    btn.id='syncBtn';
+    btn.className='btn btn-p btn-sm';
+    btn.textContent='مزامنة';
+    btn.setAttribute('title','مزامنة مع المتجر: إرسال التغييرات المعلقة ثم سحب أحدث البيانات');
+    btn.setAttribute('onclick','manualSync()');
+    if(btn.addEventListener) btn.addEventListener('click',function(){ manualSync(); });
+    host.appendChild(btn);
+  }catch(e){}
+}
+// Best-effort activity-log write (never breaks a sync when signed out).
+function syncLog(action, detail){
+  try{ if(typeof logActivity==='function') logActivity(action, detail); }catch(e){}
+}
+
+// ---- Cache load (boot + sign-in): file only, zero Firestore reads ----
+async function loadCacheIntoState(){
+  var raw=null;
+  try{ raw=await cacheRead(); }catch(e){ raw=null; }
+  var snap=isValidSnapshot(raw)?raw:emptySnapshot();
+  if(raw&&!isValidSnapshot(raw)){
+    snap.lastSyncError='schema-mismatch';
+    syncLog('cache-schema-mismatch','snapshot v'+(raw.schemaVersion||'?')+' discarded');
+  }
+  snap=evictSnapshot(snap, Date.now()).snapshot;
+  storeCache=snap;
+  applySnapshotToState(snap);
+  syncStatus.lastSyncAt=snap.lastSyncAt||null;
+  syncStatus.lastError=snap.lastSyncError||null;
+  syncStatus.partial=!!(snap.sync&&snap.sync.partial);
+  syncStatus.outbox=getOutboxBacklog();
+  renderSyncBadge();
+  renderSyncButton();
+  rerenderFromCache();
+  return snap;
+}
+function applySnapshotToState(snap){
+  var c=snap.collections||{};
+  storeOrders=c.orders||[];
+  storeProducts=c.products||[];
+  storeInventoryMap={};
+  (c.inventory||[]).forEach(function(inv){
+    if(!inv||!inv.id) return;
+    storeInventoryMap[inv.id]={ stock:inv.stock||0, reserved:inv.reserved||0, costPrice:inv.costPrice||0 };
+  });
+  storeProductCosts=c.productCosts||{};
+  teamMembers=c.admins||[];
+  var st=c.settings||{};
+  storeGovernorates=st.governorates||{};
+  storeDeletion=st.deletion||{autoDeleteDays:0};
+  storeQuota=st.quota||{cutoffLevel:'none'};
+  storePointer=st.activeTemplate||{};
+  if(st.activeTemplate&&st.activeTemplate.templateId) window._storeLiveTemplateId=st.activeTemplate.templateId;
+  storeWebsiteSettings={ settings:st.settings||{}, homepage:st.homepage||{}, design:st.design||{} };
+}
+function rerenderFromCache(){
+  if(!canRender()) return;
+  ['rDash','rStoreOrders','calcPr'].forEach(function(fn){
+    try{ if(typeof window[fn]==='function') window[fn](); }catch(e){}
+  });
+}
+// Patch one cached order (optimistic outbox edit) and persist the file.
+// Patches both the snapshot array and the live storeOrders array when
+// they are different references.
+function updateCachedOrder(orderId, patch){
+  if(!storeCache||!storeCache.collections) return Promise.resolve(false);
+  var now=new Date().toISOString();
+  var found=false;
+  [storeCache.collections.orders, storeOrders].forEach(function(list){
+    (list||[]).forEach(function(o){
+      if(o&&o.id===orderId){ Object.assign(o, patch, { updatedAt: now }); found=true; }
+    });
+  });
+  if(!found) return Promise.resolve(false);
+  return persistCache();
+}
+
+// ---- Outbox (D2: order-status / order-payment / role-edit ONLY) ----
+function newOutboxId(){
+  return 'ob-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);
+}
+async function enqueueOutbox(entry){
+  if(!entry||OUTBOX_KINDS.indexOf(entry.kind)===-1){
+    return { ok:false, error:'not-allowed' };
+  }
+  if(!storeCache) storeCache=emptySnapshot();
+  var full=Object.assign({}, entry, {
+    id: newOutboxId(),
+    state: 'pending',
+    attempts: 0,
+    reason: '',
+    createdAt: new Date().toISOString(),
+  });
+  storeCache.outbox.push(full);
+  try{
+    if(window.api&&window.api.outboxPush) await window.api.outboxPush(full);
+    else await persistCache();
+  }catch(e){}
+  syncStatus.outbox=getOutboxBacklog();
+  renderSyncBadge();
+  return { ok:true, entry: full };
+}
+function pushOne(fb, entry){
+  if(entry.kind==='order-status'){
+    // The factory reads `from` off the passed order and no-ops when
+    // from === to — so the push carries the PRE-change status recorded
+    // at enqueue time, never the optimistic cached value.
+    return fb.updateOrderStatus({ id:entry.orderId, status:entry.from||'new' }, entry.to);
+  }
+  if(entry.kind==='order-payment'){
+    return fb.updateOrderPaymentStatus({ id:entry.orderId, paymentStatus:entry.from||'cod_pending' }, entry.to);
+  }
+  if(entry.kind==='role-edit'){
+    if(typeof fb.updateAdminRole!=='function'){
+      return Promise.reject(new Error('role-edit has no pusher yet (Task 4 wires updateAdminRole)'));
+    }
+    return fb.updateAdminRole(entry.uid, entry.role, entry.pages, entry.actions);
+  }
+  return Promise.reject(new Error('unknown outbox kind: '+entry.kind));
+}
+function defaultSleep(ms){
+  return new Promise(function(res){ setTimeout(res, ms); });
+}
+async function pushOutbox(fb, snap, opts){
+  var sleep=(opts&&opts.sleep)||defaultSleep;
+  var queue=(snap.outbox||[]).filter(function(e){ return e.state==='pending'||e.state==='retrying'; });
+  var pushed=0, failed=0;
+  for(var i=0;i<queue.length;i++){
+    var entry=queue[i];
+    var ok=false, lastErr=null;
+    while(entry.attempts<OUTBOX_MAX_ATTEMPTS&&!ok){
+      try{ await pushOne(fb, entry); ok=true; }
+      catch(e){
+        lastErr=e;
+        entry.attempts++;
+        entry.state='retrying';
+        entry.reason=(e&&e.message)||String(e);
+        if(entry.attempts<OUTBOX_MAX_ATTEMPTS) await sleep(1000*Math.pow(2, entry.attempts-1));
+      }
+    }
+    if(ok){
+      snap.outbox=snap.outbox.filter(function(e){ return e!==entry; });
+      pushed++;
+    }else{
+      entry.state='failed';
+      entry.reason=(lastErr&&lastErr.message)||entry.reason||'push failed';
+      failed++;
+      syncLog('outbox-failed',(entry.kind||'')+' '+(entry.orderId||entry.uid||'')+' '+entry.reason);
+    }
+  }
+  return { pushed:pushed, failed:failed, remaining:(snap.outbox||[]).filter(function(e){ return e.state==='pending'||e.state==='retrying'; }).length };
+}
+// Manual retry of FAILED entries only — a failed entry is never
+// auto-retried by the next sync press; the owner retries it.
+async function retryOutbox(opts){
+  var fb=window.StoreFB;
+  if(!fb) return { ok:false, step:'no-connection', pushed:0, failed:0 };
+  if(!storeCache) storeCache=emptySnapshot();
+  (storeCache.outbox||[]).forEach(function(e){
+    if(e.state==='failed'){ e.state='pending'; e.attempts=0; e.reason=''; }
+  });
+  var res=await pushOutbox(fb, storeCache, opts||{});
+  await persistCache();
+  syncStatus.outbox=getOutboxBacklog();
+  renderSyncBadge();
+  return Object.assign({ ok:res.failed===0 }, res);
+}
+
+// ---- Merge: last write wins by updatedAt; the loser is reported ----
+function applyPulledOrders(cached, pulled, opts){
+  var byId={};
+  (cached||[]).forEach(function(o){ if(o&&o.id) byId[o.id]=o; });
+  var conflicts=[];
+  (pulled||[]).forEach(function(p){
+    if(!p||!p.id) return;
+    var cur=byId[p.id];
+    if(cur){
+      var curAt=syncOrderDate(cur.updatedAt||cur.createdAt);
+      var newAt=syncOrderDate(p.updatedAt||p.createdAt);
+      if(curAt&&newAt&&curAt.getTime()>newAt.getTime()){
+        conflicts.push({ id:p.id, kept:'local', dropped:'server', keptAt:cur.updatedAt||cur.createdAt, droppedAt:p.updatedAt||p.createdAt });
+        return; // local wins — the server version is the loser
+      }
+    }
+    byId[p.id]=p;
+  });
+  var list=Object.keys(byId).map(function(k){ return byId[k]; });
+  if(opts&&opts.dropMissing&&opts.windowStart){
+    var win=new Date(opts.windowStart).getTime();
+    var pulledIds={};
+    (pulled||[]).forEach(function(p){ if(p&&p.id) pulledIds[p.id]=true; });
+    list=list.filter(function(o){
+      var d=syncOrderDate(o.createdAt);
+      if(d&&d.getTime()>=win&&!pulledIds[o.id]) return false; // gone server-side
+      return true;
+    });
+  }
+  list.sort(function(a,b){
+    var da=syncOrderDate(a.createdAt), db=syncOrderDate(b.createdAt);
+    return (db?db.getTime():0)-(da?da.getTime():0);
+  });
+  return { orders:list, conflicts:conflicts };
+}
+function applyPulledById(cached, pulled, dropMissing){
+  var byId={};
+  (cached||[]).forEach(function(d){ if(d&&d.id) byId[d.id]=d; });
+  (pulled||[]).forEach(function(p){ if(p&&p.id) byId[p.id]=p; }); // server wins
+  var list=Object.keys(byId).map(function(k){ return byId[k]; });
+  if(dropMissing){
+    var pulledIds={};
+    (pulled||[]).forEach(function(p){ if(p&&p.id) pulledIds[p.id]=true; });
+    list=list.filter(function(d){ return pulledIds[d.id]; });
+  }
+  return list;
+}
+
+// ---- Paged pull (budget-aware; never exceeds SYNC_READ_BUDGET) ----
+async function pullCollectionPaged(fb, coll, state, opts){
+  var pageSize=(opts&&opts.pageSize)||CACHE_PAGE_SIZE;
+  var docs=[], lastDoc=null, complete=true;
+  var orderBy=(coll==='products')?'name':'__name__';
+  do{
+    var room=SYNC_READ_BUDGET-state.readsUsed;
+    if(room<=0){ complete=false; break; }
+    var size=Math.min(pageSize, room);
+    var q={ pageSize:size, orderBy:orderBy };
+    if(lastDoc) q.startAfter=lastDoc;
+    var res=await fb.fetchCollectionPage(coll, q);
+    var page=res.docs||[];
+    state.readsUsed+=page.length;
+    docs=docs.concat(page);
+    lastDoc=(page.length<size)?null:res.lastDoc;
+    if(page.length<size) break;
+  }while(lastDoc);
+  return { docs:docs, complete:complete };
+}
+async function pullAll(fb, snap, opts){
+  var pageSize=(opts&&opts.pageSize)||CACHE_PAGE_SIZE;
+  var state={ readsUsed:0 };
+  var perCollection={};
+  var partial=false;
+  var cursors={};
+  var now=Date.now();
+  // Settings docs first (8 reads): small, and the pages depend on
+  // nothing. A missing fetchSettingsDoc is a programming error — fail.
+  if(typeof fb.fetchSettingsDoc!=='function') throw new Error('fetchSettingsDoc is not available');
+  var settings={};
+  for(var s=0;s<SETTINGS_DOC_IDS.length;s++){
+    var docId=SETTINGS_DOC_IDS[s];
+    settings[docId]=await fb.fetchSettingsDoc(docId)||{};
+    state.readsUsed++;
+  }
+  perCollection.settings={ count:SETTINGS_DOC_IDS.length, complete:true };
+  // Small collections, paged.
+  var small=['admins','products','inventory','productCosts'];
+  var pulledSmall={};
+  for(var c=0;c<small.length;c++){
+    var coll=small[c];
+    var r=await pullCollectionPaged(fb, coll, state, { pageSize:pageSize });
+    pulledSmall[coll]=r.docs;
+    perCollection[coll]={ count:r.docs.length, complete:r.complete };
+    if(!r.complete) partial=true;
+  }
+  // Orders: delta when a watermark exists, resume when a previous pull
+  // stopped at the budget, else a full 90-day window pull.
+  var mode='window';
+  if(snap.sync&&snap.sync.cursors&&snap.sync.cursors.orders) mode='resume';
+  else if(snap.lastSyncAt) mode='delta';
+  var windowStart=new Date(now-HISTORY_DAYS*24*3600*1000).toISOString();
+  var pulledOrders=[], lastDoc=null, ordersComplete=true;
+  do{
+    var room=SYNC_READ_BUDGET-state.readsUsed;
+    if(room<=0){ ordersComplete=false; partial=true; break; }
+    var size=Math.min(pageSize, room);
+    var q={ pageSize:size };
+    if(mode==='delta') q.updatedAfter=snap.lastSyncAt;
+    else{
+      q.windowStart=windowStart;
+      if(mode==='resume'&&snap.sync.cursors.orders) q.resumeAfter=snap.sync.cursors.orders;
+    }
+    if(lastDoc) q.startAfter=lastDoc;
+    var page=await fb.fetchOrdersPage(q);
+    var docs=page.docs||[];
+    state.readsUsed+=docs.length;
+    pulledOrders=pulledOrders.concat(docs);
+    lastDoc=(docs.length<size)?null:page.lastDoc;
+    if(docs.length<size) break;
+  }while(lastDoc);
+  if(!ordersComplete&&pulledOrders.length){
+    var last=pulledOrders[pulledOrders.length-1];
+    cursors.orders={ createdAt:last.createdAt, id:last.id };
+  }
+  perCollection.orders={ count:pulledOrders.length, complete:ordersComplete, mode:mode };
+  if(!ordersComplete) partial=true;
+  return {
+    ok:true, readsUsed:state.readsUsed, partial:partial, perCollection:perCollection,
+    cursors:cursors, settings:settings, small:pulledSmall,
+    orders:pulledOrders, ordersMode:mode, ordersComplete:ordersComplete, windowStart:windowStart,
+  };
+}
+
+// ---- The sync press: push -> pull -> rebuild -> lastSyncAt ----
+async function runSync(opts){
+  var fb=window.StoreFB;
+  if(!fb) return { ok:false, step:'no-connection' };
+  if(fb.state&&!fb.state.connected) return { ok:false, step:'no-connection' };
+  if(typeof fb.fetchOrdersPage!=='function'||typeof fb.fetchCollectionPage!=='function'){
+    return { ok:false, step:'no-fetch' };
+  }
+  if(!storeCache) await loadCacheIntoState();
+  var snap=storeCache;
+  var nowIso=new Date().toISOString();
+  // (1) Push the outbox first, so the pull that follows sees the
+  // server state AFTER our writes (no self-conflict on merge).
+  var pushRes=await pushOutbox(fb, snap, opts||{});
+  // (2) Paged pull.
+  var pullRes=null, pullErr=null;
+  try{ pullRes=await pullAll(fb, snap, opts||{}); }
+  catch(e){ pullErr=e; pullRes={ ok:false, readsUsed:0, partial:true, perCollection:{}, cursors:{}, error:(e&&e.message)||String(e) }; }
+  // (3) Merge + rebuild. The merge runs even when the pull failed
+  // partially — what was pulled is valid; the watermark just does not
+  // move (step 4). Conflicts go to the activity log.
+  if(pullRes&&pullRes.ok){
+    var merged=applyPulledOrders(snap.collections.orders||[], pullRes.orders||[], {
+      dropMissing: pullRes.ordersMode==='window'&&pullRes.ordersComplete,
+      windowStart: pullRes.windowStart,
+    });
+    snap.collections.orders=merged.orders;
+    merged.conflicts.forEach(function(cf){
+      syncLog('sync-conflict','order '+cf.id+' kept local ('+cf.keptAt+'), server version dropped ('+cf.droppedAt+')');
+    });
+    ['admins','products','inventory'].forEach(function(coll){
+      var complete=pullRes.perCollection[coll]&&pullRes.perCollection[coll].complete;
+      snap.collections[coll]=applyPulledById(snap.collections[coll]||[], (pullRes.small||{})[coll]||[], !!complete);
+    });
+    // productCosts: the pulled collection wins; when it is empty,
+    // derive from inventory.costPrice (inventory wins on disagreement,
+    // and the disagreement is logged).
+    var pcDocs=(pullRes.small||{}).productCosts||[];
+    var pcMap={};
+    pcDocs.forEach(function(d){ if(d&&d.productId) pcMap[d.productId]=d.costPrice||0; });
+    if(!pcDocs.length){
+      (snap.collections.inventory||[]).forEach(function(inv){
+        if(inv&&inv.id) pcMap[inv.id]=inv.costPrice||0;
+      });
+    }else{
+      (snap.collections.inventory||[]).forEach(function(inv){
+        if(inv&&inv.id&&pcMap[inv.id]!=null&&pcMap[inv.id]!==inv.costPrice){
+          syncLog('cost-mismatch','product '+inv.id+': productCosts '+pcMap[inv.id]+' vs inventory '+inv.costPrice+' — inventory wins');
+          pcMap[inv.id]=inv.costPrice||0;
+        }
+      });
+    }
+    snap.collections.productCosts=pcMap;
+    snap.collections.settings=Object.assign({}, snap.collections.settings||{}, pullRes.settings||{});
+    snap=evictSnapshot(snap, Date.now()).snapshot;
+  }
+  // (4) Watermark: advances ONLY when the push and the pull both fully
+  // succeeded. A failed entry, a partial pull, or a pull error leaves
+  // it where it was, and the stale badge shows. NOTE the split: `ok`
+  // means the sync RAN without error — a budget-capped partial sync is
+  // ok:true with partial:true (it degrades, it does not fail); the
+  // watermark is the stricter condition.
+  var failedLeft=(snap.outbox||[]).filter(function(e){ return e.state==='failed'; }).length;
+  var pushOk=pushRes.failed===0&&pushRes.remaining===0&&failedLeft===0;
+  var pullRan=!!(pullRes&&pullRes.ok);
+  var pullComplete=pullRan&&!pullRes.partial;
+  if(pushOk&&pullComplete){
+    snap.lastSyncAt=nowIso;
+    snap.lastSyncError=null;
+    snap.sync={ partial:false, cursors:{} };
+  }else{
+    snap.sync={ partial:!!(pullRes&&pullRes.partial)||!pullComplete, cursors:(pullRes&&pullRes.cursors)||{} };
+    if(pullErr||(pullRes&&!pullRes.ok)) snap.lastSyncError=(pullRes&&pullRes.error)||(pullErr&&pullErr.message)||'sync failed';
+    else if(!pushOk) snap.lastSyncError='outbox-failed';
+  }
+  // Per-day counters live in the snapshot (Task 4 extends them).
+  var day=cairoDay();
+  if(!snap.counters||snap.counters.day!==day) snap.counters={ day:day, reads:0, writes:0 };
+  snap.counters.reads+=(pullRes?pullRes.readsUsed:0);
+  snap.counters.writes+=pushRes.pushed;
+  await persistCache();
+  applySnapshotToState(snap);
+  if(typeof buildUnifiedFeed==='function'){ try{ buildUnifiedFeed(); }catch(e){} }
+  syncStatus.lastSyncAt=snap.lastSyncAt||null;
+  syncStatus.lastError=snap.lastSyncError||null;
+  syncStatus.partial=!!(snap.sync&&snap.sync.partial);
+  syncStatus.readsUsed=pullRes?pullRes.readsUsed:0;
+  syncStatus.perCollection=pullRes?pullRes.perCollection:{};
+  syncStatus.outbox=getOutboxBacklog();
+  renderSyncBadge();
+  renderSyncButton();
+  rerenderFromCache();
+  // Lazy sweep (contract §5) now runs inside the sync press, after a
+  // pull that ran without error — never on a timer, never at boot: no
+  // reads outside sync.
+  if(pullRan&&typeof fb.runLazySweep==='function'){
+    try{
+      var swept=await fb.runLazySweep();
+      if(swept&&swept.swept>0){ syncLog('lazy-sweep','expired '+swept.swept); }
+    }catch(e){ syncLog('lazy-sweep-failed',(e&&e.message)||String(e)); }
+  }
+  return {
+    ok: pushOk&&pullRan,
+    step: (pushOk&&pullRan)?(pullComplete?'ok':'partial'):(!pushOk?'push-failed':'pull-failed'),
+    readsUsed: pullRes?pullRes.readsUsed:0,
+    partial: !!(pullRes&&pullRes.partial),
+    pushed: pushRes.pushed,
+    failed: pushRes.failed,
+  };
+}
+async function manualSync(opts){
+  if(syncInProgress) return { ok:false, step:'in-progress' };
+  syncInProgress=true;
+  try{
+    var res=await runSync(opts||{});
+    if(canRender()){
+      try{
+        if(typeof toast==='function'){
+          if(res.ok) toast(res.partial?'تمت مزامنة جزئية — اضغط تاني لاستكمالها':'تمت المزامنة');
+          else toast('تعذرت المزامنة — جرّب تاني','err');
+        }
+      }catch(e){}
+    }
+    return res;
+  }finally{
+    syncInProgress=false;
+  }
+}
+
 // Returns the auth-settle promise (null when the SDK is missing) so
 // the boot sequence can await a remembered session before deciding
 // whether to show the login screen at all.
 function initStoreFirebase(){
+  // Offline-first: the cache loads even before (or without) sign-in,
+  // so the app serves the last snapshot with a stale badge instead of
+  // an empty screen. The cache load issues zero Firestore reads.
+  loadCacheIntoState();
   if(!window.StoreFB){ renderStoreConnection(); return null; }
   if(storeFbStarted) return storeFbInitPromise;
   storeFbStarted=true;
@@ -43,21 +672,19 @@ function initStoreFirebase(){
 function onStoreStateChange(snap){
   renderStoreConnection();
   if(snap.connected){
-    startStoreListeners();
-    runStoreSweep();
-    startStoreSweepTimer();
+    loadCacheIntoState();
+    startLiveListeners();
     if(storeOrdersSource==='store') rStoreOrders();
     rStoreTemplates(); rStoreFeedback();
     rIncompleteOrders(); renderDraftFunnel(); runDraftDeletion();
     enterProgram();
   }else{
-    stopStoreListeners();
-    stopStoreSweepTimer();
-    storeOrders=[]; storeTemplates=[]; storeFeedback=[]; storeShipping=[]; storeInventoryMap={}; storeAttempts=[];
-    storeDrafts=[]; storeGovernorates={}; storeDeletion={autoDeleteDays:0}; storeQuota={cutoffLevel:'none'}; draftMootByPhone={};
-    storeProducts=[]; storeCategories=[]; storeWebsiteSettings={settings:{},homepage:{},design:{}};
-    if(storeOrdersSource==='store'){ setOrdersSource('local'); }
+    stopLiveListeners();
+    // Offline keeps the CACHED state: the snapshot stays on screen
+    // (with its stale badge) instead of an empty store. Nothing is
+    // cleared here anymore.
     rStoreTemplates(); rStoreFeedback(); rDash(); rRets(); calcPr();
+    renderSyncBadge();
     // Sign-out while inside the program returns to the store login
     // screen. At boot (before entry) the boot sequence decides.
     if(programEntered) showLogin();
@@ -65,17 +692,15 @@ function onStoreStateChange(snap){
   updateFbBadge();
 }
 
-function startStoreListeners(){
+// Live listeners — 1.1.6 Task 3: ONLY the collections that are NOT in
+// the cache schema. Orders, products, and inventory are cache-only
+// (their listeners are gone: no read outside a sync press). The rest
+// are small and stay live; the sync pull records them in the snapshot
+// for offline use.
+function startLiveListeners(){
   if(!window.StoreFB||!window.StoreFB.state.connected) return;
-  stopStoreListeners();
+  stopLiveListeners();
   const fb=window.StoreFB;
-  storeUnsubs.push(fb.subscribeOrders(function(list,err){
-    if(err){ $('storeOrdersStatus').textContent='تعذر تحميل طلبات المتجر:'+(err.message||err); return; }
-    storeOrders=list||[];
-    $('storeOrdersStatus').textContent='متصل —'+storeOrders.length+'طلب من المتجر';
-    if(storeOrdersSource==='store') rStoreOrders();
-    rDash(); rRets(); calcPr();
-  }));
   storeUnsubs.push(fb.subscribeTemplates(function(list,err){
     if(err) return;
     storeTemplates=list||[];
@@ -131,16 +756,6 @@ function startStoreListeners(){
     storeShipping=list||[];
     fillShipCoSelect();
   }));
-  storeUnsubs.push(fb.subscribeInventory(function(map,err){
-    if(err) return;
-    storeInventoryMap=map||{};
-    rStoreLowStock();
-  }));
-  storeUnsubs.push(fb.subscribeProducts(function(list,err){
-    if(err) return;
-    storeProducts=list||[];
-    rWebsiteProducts(); rStoreLowStock(); fillWebProductSelects();
-  }));
   storeUnsubs.push(fb.subscribeCategories(function(list,err){
     if(err) return;
     storeCategories=list||[];
@@ -166,7 +781,7 @@ function startStoreListeners(){
   }));
 }
 
-function stopStoreListeners(){
+function stopLiveListeners(){
   storeUnsubs.forEach(function(u){ try{ u(); }catch(e){} });
   storeUnsubs=[];
 }
@@ -205,7 +820,10 @@ function openStoreSite(){
 }
 
 // ════════════════════════════════════════
-// LAZY SWEEP — contract §5 (boot + orders page + every 30 min)
+// LAZY SWEEP — contract §5 (inside the sync press, Task 3)
+// The sweep expires stale unpaid orders and frees their reserved
+// stock. It runs after a good pull inside manualSync — never on a
+// timer, never at boot — so it issues no reads outside a sync press.
 // ════════════════════════════════════════
 function runStoreSweep(){
   const fb=window.StoreFB;
@@ -220,13 +838,6 @@ function runStoreSweep(){
     logActivity('lazy-sweep-failed', e.message||String(e));
   });
 }
-function startStoreSweepTimer(){
-  stopStoreSweepTimer();
-  storeSweepTimer=setInterval(function(){ runStoreSweep(); }, 30*60*1000);
-}
-function stopStoreSweepTimer(){
-  if(storeSweepTimer){ clearInterval(storeSweepTimer); storeSweepTimer=null; }
-}
 
 // ════════════════════════════════════════
 // ORPHAN ORDERS — M1 audit-split recovery (orders page, store orders)
@@ -236,6 +847,9 @@ function stopStoreSweepTimer(){
 // as the REPAIRING admin with a fresh timestamp (the audit-create
 // rule requires actor == request.auth.uid and timestamp ==
 // request.time — the order's creator / createdAt cannot be reused).
+// NOTE (1.1.6 Task 3): the orphan check is an explicit on-demand
+// admin action from the orders page (button press), not a background
+// read — it still reads live until a later task moves it to the cache.
 // ════════════════════════════════════════
 let orphanOrdersCache=[];
 async function checkOrphanOrders(){
@@ -280,14 +894,31 @@ async function repairOrphanOrderRow(orderId,btn){
 App.sync = {
   initStoreFirebase,
   onStoreStateChange,
-  startStoreListeners,
-  stopStoreListeners,
+  startLiveListeners,
+  stopLiveListeners,
   updateFbBadge,
   renderStoreConnection,
   openStoreSite,
   runStoreSweep,
-  startStoreSweepTimer,
-  stopStoreSweepTimer,
   checkOrphanOrders,
   repairOrphanOrderRow,
+  emptySnapshot,
+  isValidSnapshot,
+  isSnapshotStale,
+  evictSnapshot,
+  loadCacheIntoState,
+  manualSync,
+  runSync,
+  retryOutbox,
+  enqueueOutbox,
+  pushOutbox,
+  pullAll,
+  applyPulledOrders,
+  applyPulledById,
+  updateCachedOrder,
+  getSyncStatus,
+  getOutboxBacklog,
+  syncBadgeHtml,
+  renderSyncBadge,
+  renderSyncButton,
 };

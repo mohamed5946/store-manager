@@ -442,15 +442,27 @@ function rStoreOrders(){
 
 async function setStoreOrderStatus(id,from,to){
   if(!to) return;
-  const fb=window.StoreFB; if(!fb) return;
   const o=storeOrders.find(function(x){return x.id===id;});
   if(!o) return;
+  const prevStatus=o.status||'new';
+  if(prevStatus===to) return;
+  // 1.1.6 Task 3: no direct Firestore write — the change is recorded
+  // optimistically in the cache and enqueued in the outbox; the sync
+  // press pushes it. Works offline; the push carries the PRE-change
+  // status (the factory no-ops when from === to).
+  o.status=to;
+  o.updatedAt=new Date().toISOString();
   try{
-    await fb.updateOrderStatus(o,to);
-    o.status=to; // optimistic — the live subscription confirms it
-    toast('تم تحديث حالة الطلب');
+    if(typeof updateCachedOrder==='function') updateCachedOrder(id,{status:to});
+    if(typeof enqueueOutbox==='function'){
+      const r=await enqueueOutbox({ kind:'order-status', orderId:id, from:from||prevStatus, to:to });
+      if(!r.ok) throw new Error('تعذر تسجيل التغيير');
+    }
+    toast('تم تسجيل التحديث — هيتم الإرسال في المزامنة');
     rStoreOrders(); rRets(); rCusts();
   }catch(e){
+    o.status=prevStatus; // roll the optimistic edit back
+    if(typeof updateCachedOrder==='function') updateCachedOrder(id,{status:prevStatus});
     toast(e.message||'تعذر تحديث الحالة','err');
     rStoreOrders();
   }
@@ -458,33 +470,49 @@ async function setStoreOrderStatus(id,from,to){
 
 async function setStoreOrderPayment(id,from,to){
   if(!to||to===from) return;
-  const fb=window.StoreFB; if(!fb) return;
   const o=storeOrders.find(function(x){return x.id===id;});
   if(!o) return;
+  const prevPay=o.paymentStatus||'cod_pending';
+  // 1.1.6 Task 3: outbox, same as the status change above.
+  o.paymentStatus=to;
+  o.updatedAt=new Date().toISOString();
   try{
-    await fb.updateOrderPaymentStatus(o,to);
-    o.paymentStatus=to; // optimistic — the live subscription confirms it
-    toast('تم تحديث حالة الدفع');
+    if(typeof updateCachedOrder==='function') updateCachedOrder(id,{paymentStatus:to});
+    if(typeof enqueueOutbox==='function'){
+      const r=await enqueueOutbox({ kind:'order-payment', orderId:id, from:from||prevPay, to:to });
+      if(!r.ok) throw new Error('تعذر تسجيل التغيير');
+    }
+    toast('تم تسجيل تحديث الدفع — هيتم الإرسال في المزامنة');
     rStoreOrders();
   }catch(e){
+    o.paymentStatus=prevPay;
+    if(typeof updateCachedOrder==='function') updateCachedOrder(id,{paymentStatus:prevPay});
     toast(e.message||'تعذر تحديث الدفع','err');
     rStoreOrders();
   }
 }
 
 // Reopen a cancelled store order (cancelled -> new) from any derived
-// row (customers / returns). Same audited 'order_status' write as the
-// orders table; the live subscription re-renders the lists.
+// row (customers / returns). Same outbox 'order_status' change as the
+// orders table; the sync press pushes it.
 async function reopenStoreOrder(orderId){
-  const fb=window.StoreFB; if(!fb) return;
   const o=storeOrders.find(function(x){return x.id===orderId;});
   if(!o) return;
+  const prevStatus=o.status||'new';
+  if(prevStatus==='new') return;
+  o.status='new';
+  o.updatedAt=new Date().toISOString();
   try{
-    await fb.updateOrderStatus(o,'new');
-    o.status='new';
-    toast('تمت إعادة فتح الطلب');
+    if(typeof updateCachedOrder==='function') updateCachedOrder(orderId,{status:'new'});
+    if(typeof enqueueOutbox==='function'){
+      const r=await enqueueOutbox({ kind:'order-status', orderId:orderId, from:prevStatus, to:'new' });
+      if(!r.ok) throw new Error('تعذر تسجيل التغيير');
+    }
+    toast('تمت إعادة فتح الطلب — هيتم الإرسال في المزامنة');
     rCusts(); rRets(); rStoreOrders();
   }catch(e){
+    o.status=prevStatus;
+    if(typeof updateCachedOrder==='function') updateCachedOrder(orderId,{status:prevStatus});
     toast(e.message||'تعذر إعادة فتح الطلب','err');
   }
 }

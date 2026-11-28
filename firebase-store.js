@@ -1587,8 +1587,67 @@
       });
     }
 
-    function subscribeOrders(cb) {
-      return _subscribe(db().collection('orders').orderBy('createdAt', 'desc').limit(100), cb);
+    // One page of orders, newest first — the cache sync's paged pull
+    // (1.1.6 Task 3). Page size 500, startAfter cursors, never offset.
+    // The 100-order live cap is gone: reports read the cache, which
+    // holds the 90-day window. Modes: window (createdAt >= windowStart),
+    // delta (updatedAt > updatedAfter — every write stamps updatedAt
+    // via auditedWrite, so changed docs are exactly the delta), resume
+    // (createdAt <= resumeAfter.createdAt — the stored cursor of a
+    // pull interrupted by the per-sync read budget). Returns
+    // {docs, lastDoc} (lastDoc null when there is no next page).
+    function fetchOrdersPage(opts) {
+      requireAdmin();
+      var o = opts || {};
+      var pageSize = o.pageSize || 500;
+      var q;
+      if (o.updatedAfter) {
+        q = db().collection('orders').where('updatedAt', '>', new Date(o.updatedAfter)).orderBy('updatedAt', 'desc');
+      } else {
+        q = db().collection('orders').where('createdAt', '>=', new Date(o.windowStart || 0)).orderBy('createdAt', 'desc');
+        if (o.resumeAfter) q = q.where('createdAt', '<=', new Date(o.resumeAfter.createdAt));
+      }
+      q = q.limit(pageSize);
+      if (o.startAfter) q = q.startAfter(o.startAfter);
+      return q.get().then(function (snap) {
+        var docs = [];
+        snap.forEach(function (d) {
+          var data = d.data() || {};
+          data.id = d.id;
+          docs.push(data);
+        });
+        return { docs: docs, lastDoc: docs.length < pageSize ? null : snap.docs[snap.docs.length - 1] };
+      });
+    }
+
+    // One page of any collection (products, inventory, admins,
+    // productCosts). Same {docs, lastDoc} shape. orderBy defaults to
+    // the document id — startAfter cursors need an ordering.
+    function fetchCollectionPage(collection, opts) {
+      requireAdmin();
+      var o = opts || {};
+      var pageSize = o.pageSize || 500;
+      var q = db().collection(collection).orderBy(o.orderBy || '__name__').limit(pageSize);
+      if (o.startAfter) q = q.startAfter(o.startAfter);
+      return q.get().then(function (snap) {
+        var docs = [];
+        snap.forEach(function (d) {
+          var data = d.data() || {};
+          data.id = d.id;
+          docs.push(data);
+        });
+        return { docs: docs, lastDoc: docs.length < pageSize ? null : snap.docs[snap.docs.length - 1] };
+      });
+    }
+
+    // One storeSettings document (governorates, deletion, quota,
+    // activeTemplate, settings, homepage, design, waybill). Missing
+    // doc reports as {} so the cache holds the defaults.
+    function fetchSettingsDoc(docId) {
+      requireAdmin();
+      return db().collection('storeSettings').doc(docId).get().then(function (snap) {
+        return (snap.exists && snap.data()) || {};
+      });
     }
 
     function subscribeTemplates(cb) {
@@ -3554,7 +3613,9 @@
       saveAccountProfile: saveAccountProfile,
       setPersistenceMode: setPersistenceMode,
       updateTemplateGrid: updateTemplateGrid,
-      subscribeOrders: subscribeOrders,
+      fetchOrdersPage: fetchOrdersPage,
+      fetchCollectionPage: fetchCollectionPage,
+      fetchSettingsDoc: fetchSettingsDoc,
       subscribeTemplates: subscribeTemplates,
       subscribeFeedback: subscribeFeedback,
       subscribeTeam: subscribeTeam,

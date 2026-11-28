@@ -1,9 +1,11 @@
-// 1.1.6 Step 0: sync lives in js/sync.js — the App.sync namespace
-// must exist with the cache/sync interface names after load. In this
-// task the interface is the existing store-connection functions (full
-// cache/sync/outbox implementation is Task 3).
-// No Firebase, no DOM: the modules load in a stub-DOM vm world in
-// the real browser load order.
+// 1.1.6 Task 3: cache + manual sync + outbox.
+// The sync module owns the offline snapshot (schema v1, file-backed
+// through window.api), the manual sync press (push outbox -> paged
+// pull -> rebuild projection -> lastSyncAt), and the outbox (order
+// status / payment / role edits ONLY — D2: manual sales are refused).
+// No Firebase, no real DOM: the modules load in a stub-DOM vm world;
+// a fake window.api (in-memory snapshot file) and a fake window.StoreFB
+// (call-logging fetch/push) stand in for Electron + Firestore.
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -65,16 +67,414 @@ function loadModules() {
   return ctx;
 }
 
+// In-memory stand-in for the Electron snapshot file (userData/cache/snapshot.json).
+function makeFakeApi(ctx) {
+  let stored = null;
+  const empty = () => vm.runInContext('App.sync.emptySnapshot()', ctx);
+  return {
+    _get: () => stored,
+    _set: (s) => { stored = s ? JSON.parse(JSON.stringify(s)) : null; },
+    cacheRead: async () => (stored ? JSON.parse(JSON.stringify(stored)) : null),
+    cacheWrite: async (s) => { stored = JSON.parse(JSON.stringify(s)); return true; },
+    outboxPush: async (entry) => {
+      if (!stored) stored = empty();
+      stored.outbox.push(JSON.parse(JSON.stringify(entry)));
+      return stored.outbox.length;
+    },
+  };
+}
+
+// Call-logging stand-in for window.StoreFB fetch/push methods.
+function makeFakeFb(opts) {
+  const o = opts || {};
+  const calls = [];
+  const fb = {
+    calls,
+    fetchOrdersPage: async (q) => {
+      calls.push({ fn: 'fetchOrdersPage', opts: JSON.parse(JSON.stringify(q || {}, (k, v) => (k === 'startAfter' && v ? { id: v.id } : v))) });
+      if (o.failPull) throw new Error('pull failed');
+      let docs = (o.orders || []).slice();
+      if (q.windowStart) docs = docs.filter((d) => new Date(d.createdAt) >= new Date(q.windowStart));
+      if (q.updatedAfter) docs = docs.filter((d) => new Date(d.updatedAt || d.createdAt) > new Date(q.updatedAfter));
+      if (q.resumeAfter) docs = docs.filter((d) => new Date(d.createdAt) <= new Date(q.resumeAfter.createdAt));
+      docs.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      if (q.startAfter) {
+        const idx = docs.findIndex((d) => d.id === q.startAfter.id);
+        docs = idx >= 0 ? docs.slice(idx + 1) : [];
+      }
+      const pageSize = q.pageSize || 500;
+      const page = docs.slice(0, pageSize);
+      const lastDoc = page.length === pageSize ? { id: page[page.length - 1].id, createdAt: page[page.length - 1].createdAt } : null;
+      return { docs: JSON.parse(JSON.stringify(page)), lastDoc };
+    },
+    fetchCollectionPage: async (coll, q) => {
+      calls.push({ fn: 'fetchCollectionPage', coll });
+      const all = ((o.collections || {})[coll] || []).slice();
+      const pageSize = (q && q.pageSize) || 500;
+      let docs = all;
+      if (q && q.startAfter) {
+        const idx = docs.findIndex((d) => d.id === q.startAfter.id);
+        docs = idx >= 0 ? docs.slice(idx + 1) : [];
+      }
+      const page = docs.slice(0, pageSize);
+      return { docs: JSON.parse(JSON.stringify(page)), lastDoc: page.length === pageSize ? { id: page[page.length - 1].id } : null };
+    },
+    fetchSettingsDoc: async (docId) => {
+      calls.push({ fn: 'fetchSettingsDoc', docId });
+      return JSON.parse(JSON.stringify(((o.settings || {})[docId]) || {}));
+    },
+    updateOrderStatus: async (order, to) => {
+      calls.push({ fn: 'updateOrderStatus', id: order.id, to });
+      if (o.failPush) throw new Error('push failed');
+      return true;
+    },
+    updateOrderPaymentStatus: async (order, to) => {
+      calls.push({ fn: 'updateOrderPaymentStatus', id: order.id, to });
+      if (o.failPush) throw new Error('push failed');
+      return true;
+    },
+    runLazySweep: async () => { calls.push({ fn: 'runLazySweep' }); return { swept: 0 }; },
+    // Test hooks: mutate the fake's data without breaking its closures.
+    _setOrders: (list) => { o.orders = list; },
+    _setFail: (k, v) => { o[k] = v; },
+  };
+  return fb;
+}
+
+function setFakes(ctx, api, fb) {
+  // ctx.window IS the vm global object, so a direct assignment lands
+  // in the module world (no runInContext indirection needed).
+  ctx.window.api = api;
+  ctx.window.StoreFB = fb;
+}
+
+function orderDoc(id, daysAgo, extra) {
+  const d = new Date(Date.now() - daysAgo * 24 * 3600 * 1000);
+  return Object.assign({
+    id, clientOrderId: 'ORD-' + id, status: 'delivered', paymentStatus: 'cod_paid',
+    total: 230, amountDue: 230, deliveryFee: 30,
+    createdAt: d.toISOString(), updatedAt: d.toISOString(),
+    items: [{ productId: 'p1', name: 'لمبة', qty: 2, price: 100, unitCost: 60, subtotal: 200 }],
+    customer: { name: 'عميل ' + id, phone: '01557887719' },
+  }, extra || {});
+}
+
+const NO_SLEEP = () => Promise.resolve();
+
 test('sync.js passes node --check', () => {
   const result = spawnSync(process.execPath, ['--check', path.join(ROOT, 'js', 'sync.js')], { encoding: 'utf8' });
   assert.strictEqual(result.status, 0, 'js/sync.js fails node --check:\n' + (result.stderr || result.stdout || ''));
 });
 
-test('App.sync exists with the store-connection interface after load', () => {
+test('App.sync exists with the cache/sync interface after load', () => {
   const ctx = loadModules();
   const sync = vm.runInContext('App.sync', ctx);
   assert.equal(typeof sync, 'object', 'App.sync must exist');
-  for (const fn of ['initStoreFirebase', 'onStoreStateChange', 'startStoreListeners', 'stopStoreListeners', 'updateFbBadge', 'renderStoreConnection', 'openStoreSite', 'runStoreSweep', 'startStoreSweepTimer', 'stopStoreSweepTimer', 'checkOrphanOrders', 'repairOrphanOrderRow']) {
+  for (const fn of ['initStoreFirebase', 'onStoreStateChange', 'startLiveListeners', 'stopLiveListeners', 'updateFbBadge', 'renderStoreConnection', 'openStoreSite', 'runStoreSweep', 'checkOrphanOrders', 'repairOrphanOrderRow', 'emptySnapshot', 'isValidSnapshot', 'isSnapshotStale', 'evictSnapshot', 'loadCacheIntoState', 'manualSync', 'runSync', 'retryOutbox', 'enqueueOutbox', 'pushOutbox', 'pullAll', 'applyPulledOrders', 'applyPulledById', 'updateCachedOrder', 'getSyncStatus', 'getOutboxBacklog', 'syncBadgeHtml', 'renderSyncBadge', 'renderSyncButton']) {
     assert.equal(typeof sync[fn], 'function', 'App.sync.' + fn + ' must be a function');
   }
+});
+
+test('emptySnapshot has the v1 shape', () => {
+  const ctx = loadModules();
+  const s = vm.runInContext('App.sync.emptySnapshot()', ctx);
+  assert.equal(s.schemaVersion, 1);
+  assert.equal(Object.keys(s.collections).sort().join(','), 'admins,inventory,orders,productCosts,products,settings');
+  assert.equal(s.outbox.length, 0);
+  assert.equal(s.lastSyncAt, null);
+  assert.equal(typeof s.counters, 'object');
+});
+
+test('isValidSnapshot rejects a version mismatch and a malformed snapshot', () => {
+  const ctx = loadModules();
+  const sync = vm.runInContext('App.sync', ctx);
+  assert.equal(sync.isValidSnapshot(null), false);
+  assert.equal(sync.isValidSnapshot({}), false);
+  const good = sync.emptySnapshot();
+  assert.equal(sync.isValidSnapshot(good), true);
+  assert.equal(sync.isValidSnapshot(Object.assign({}, good, { schemaVersion: 2 })), false, 'a v2 snapshot is discarded, not trusted');
+  assert.equal(sync.isValidSnapshot(Object.assign({}, good, { collections: null })), false);
+  assert.equal(sync.isValidSnapshot(Object.assign({}, good, { outbox: {} })), false);
+});
+
+test('sync round-trip: pull pages, rebuild, lastSyncAt updates', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({
+    orders: [orderDoc('o1', 1), orderDoc('o2', 2), orderDoc('o3', 3)],
+    collections: { products: [{ id: 'p1', name: 'لمبة' }] },
+    settings: { governorates: { cairo: true } },
+  });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  const res = await sync.runSync({ pageSize: 2, sleep: NO_SLEEP });
+  assert.equal(res.ok, true, 'sync must succeed: ' + JSON.stringify(res));
+  assert.equal(vm.runInContext('storeOrders.length', ctx), 3, 'all three orders pulled across pages');
+  assert.equal(vm.runInContext('storeProducts.length', ctx), 1);
+  const snap = api._get();
+  assert.equal(snap.collections.orders.length, 3);
+  assert.ok(snap.lastSyncAt, 'lastSyncAt advances on a good sync');
+  assert.equal(sync.getSyncStatus().partial, false);
+  assert.ok(sync.getSyncStatus().readsUsed > 0);
+  const feed = vm.runInContext('App.projection.buildUnifiedFeed()', ctx);
+  assert.equal(feed.projected.length, 3, 'the projection rebuilds from the pulled orders');
+  const orderCalls = fb.calls.filter((c) => c.fn === 'fetchOrdersPage');
+  assert.equal(orderCalls.length, 2, 'pageSize 2 forces two pages for three orders');
+  assert.ok(orderCalls[0].opts.windowStart, 'the first page carries the 90-day window start');
+});
+
+test('paged pull: 1200 orders arrive in 500/500/200 pages within the 90-day window', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const orders = [];
+  for (let i = 0; i < 1200; i++) orders.push(orderDoc('o' + i, (i % 80) + 1));
+  const fb = makeFakeFb({ orders });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, true);
+  assert.equal(vm.runInContext('storeOrders.length', ctx), 1200);
+  const orderCalls = fb.calls.filter((c) => c.fn === 'fetchOrdersPage');
+  assert.equal(orderCalls.length, 3, '1200 orders at page 500 = 3 pages');
+  const winStart = new Date(orderCalls[0].opts.windowStart).getTime();
+  const ninetyDaysAgo = Date.now() - 90 * 24 * 3600 * 1000;
+  assert.ok(Math.abs(winStart - ninetyDaysAgo) < 24 * 3600 * 1000, 'window start is ~90 days ago');
+  assert.ok(!orderCalls[0].opts.startAfter, 'the first page has no cursor');
+  assert.ok(orderCalls[1].opts.startAfter, 'the second page carries a startAfter cursor');
+});
+
+test('watermark delta: a second sync pulls only changed docs', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 5), orderDoc('o2', 6)] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const first = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(first.ok, true);
+  const mark = sync.getSyncStatus().lastSyncAt;
+  assert.ok(mark);
+  // One new order + one changed order since the watermark (updatedAt
+  // safely after the watermark, not the same millisecond).
+  fb.calls.length = 0;
+  const nowIso = new Date(Date.now() + 60000).toISOString();
+  const changed = orderDoc('o2', 6, { status: 'ready', updatedAt: nowIso });
+  const added = orderDoc('o3', 0, { updatedAt: nowIso });
+  fb._setOrders([orderDoc('o1', 5), changed, added]);
+  const second = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(second.ok, true);
+  const orderCalls = fb.calls.filter((c) => c.fn === 'fetchOrdersPage');
+  assert.equal(orderCalls.length, 1, 'a delta sync is one page when little changed');
+  assert.equal(orderCalls[0].opts.updatedAfter, mark, 'the delta carries the watermark, not a full-window pull');
+  assert.equal(vm.runInContext('storeOrders.length', ctx), 3, 'the new order joins, the old ones stay');
+  const o2 = vm.runInContext('storeOrders.find(function(o){return o.id==="o2";}).status', ctx);
+  assert.equal(o2, 'ready', 'the changed doc overwrites its cached copy');
+});
+
+test('per-sync 5,000-read cap degrades to cache with partial state, then resumes', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const orders = [];
+  for (let i = 0; i < 6000; i++) orders.push(orderDoc('o' + i, (i % 80) + 1));
+  const fb = makeFakeFb({ orders });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const first = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(first.ok, true, 'a capped sync still succeeds — it degrades, it does not fail');
+  assert.equal(sync.getSyncStatus().partial, true, 'the cap marks the sync partial');
+  assert.equal(sync.getSyncStatus().lastSyncAt, null, 'lastSyncAt does NOT advance on a partial sync');
+  assert.ok(sync.getSyncStatus().readsUsed <= 5000, 'reads stay within the per-sync budget, got ' + sync.getSyncStatus().readsUsed);
+  const cachedFirst = vm.runInContext('storeOrders.length', ctx);
+  assert.ok(cachedFirst > 0 && cachedFirst < 6000, 'a prefix of the orders is cached: ' + cachedFirst);
+  // The next press resumes from the stored cursor and finishes.
+  const second = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(second.ok, true);
+  assert.equal(sync.getSyncStatus().partial, false);
+  assert.ok(sync.getSyncStatus().lastSyncAt, 'lastSyncAt advances once the pull completes');
+  assert.equal(vm.runInContext('storeOrders.length', ctx), 6000);
+});
+
+test('stale badge: empty cache, old lastSyncAt, failed sync', () => {
+  const ctx = loadModules();
+  const sync = vm.runInContext('App.sync', ctx);
+  assert.equal(sync.isSnapshotStale(sync.emptySnapshot(), Date.now()), true, 'no lastSyncAt is stale');
+  const old = sync.emptySnapshot();
+  old.lastSyncAt = new Date(Date.now() - 25 * 3600 * 1000).toISOString();
+  assert.equal(sync.isSnapshotStale(old, Date.now()), true, 'older than 24h is stale');
+  const fresh = sync.emptySnapshot();
+  fresh.lastSyncAt = new Date(Date.now() - 3600 * 1000).toISOString();
+  assert.equal(sync.isSnapshotStale(fresh, Date.now()), false, 'an hour ago is fresh');
+  const failed = sync.emptySnapshot();
+  failed.lastSyncAt = new Date(Date.now() - 3600 * 1000).toISOString();
+  failed.lastSyncError = 'pull failed';
+  assert.equal(sync.isSnapshotStale(failed, Date.now()), true, 'a failed sync is stale even when recent');
+  assert.ok(sync.syncBadgeHtml({ stale: true, partial: false, backlog: 0 }).includes('قديمة'), 'stale badge names the staleness');
+  assert.ok(sync.syncBadgeHtml({ stale: false, partial: true, backlog: 0 }).includes('جزئية'), 'partial badge names the partial state');
+  assert.ok(sync.syncBadgeHtml({ stale: false, partial: false, backlog: 3 }).includes('3'), 'backlog badge shows the count');
+  assert.equal(sync.syncBadgeHtml({ stale: false, partial: false, backlog: 0 }), '', 'fresh + empty outbox shows no badge');
+});
+
+test('outbox: order-status and payment pushes succeed and leave the queue', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  const r1 = await sync.enqueueOutbox({ kind: 'order-status', orderId: 'o1', to: 'ready', from: 'new' });
+  assert.equal(r1.ok, true);
+  const r2 = await sync.enqueueOutbox({ kind: 'order-payment', orderId: 'o1', to: 'cod_paid', from: 'cod_pending' });
+  assert.equal(r2.ok, true);
+  assert.equal(sync.getOutboxBacklog().pending, 2);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, true);
+  assert.equal(fb.calls.filter((c) => c.fn === 'updateOrderStatus').length, 1);
+  assert.equal(fb.calls.filter((c) => c.fn === 'updateOrderPaymentStatus').length, 1);
+  const backlog = sync.getOutboxBacklog();
+  assert.equal(backlog.pending, 0);
+  assert.equal(backlog.retrying, 0);
+  assert.equal(backlog.failed, 0);
+  assert.equal(backlog.total, 0);
+  assert.equal(api._get().outbox.length, 0, 'pushed entries leave the persisted outbox');
+});
+
+test('outbox retry: 3 attempts then failed, kept with reason, manual retry only', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [], failPush: true });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.enqueueOutbox({ kind: 'order-status', orderId: 'o1', to: 'ready', from: 'new' });
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, false, 'a failed push fails the sync for watermark purposes');
+  assert.equal(fb.calls.filter((c) => c.fn === 'updateOrderStatus').length, 3, 'three attempts with backoff, then it stops');
+  const kept = api._get().outbox;
+  assert.equal(kept.length, 1, 'a failed entry is never silently dropped');
+  assert.equal(kept[0].state, 'failed');
+  assert.equal(kept[0].attempts, 3);
+  assert.ok(kept[0].reason, 'the failure reason is kept');
+  assert.equal(sync.getOutboxBacklog().failed, 1, 'the dashboard backlog counts it');
+  // The next sync press does NOT auto-retry a failed entry.
+  fb.calls.length = 0;
+  await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(fb.calls.filter((c) => c.fn === 'updateOrderStatus').length, 0, 'failed entries wait for a manual retry');
+  // Manual retry with a working connection pushes it.
+  fb._setFail('failPush', false);
+  const retried = await sync.retryOutbox({ sleep: NO_SLEEP });
+  assert.equal(retried.pushed, 1);
+  assert.equal(api._get().outbox.length, 0);
+});
+
+test('partial sync failure: pull fails -> lastSyncAt does not advance', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const first = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(first.ok, true);
+  const mark = sync.getSyncStatus().lastSyncAt;
+  // The pull now fails; the push side is empty and fine.
+  fb._setFail('failPull', true);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, false);
+  assert.equal(sync.getSyncStatus().lastSyncAt, mark, 'lastSyncAt must NOT advance when the pull fails');
+  assert.ok(sync.getSyncStatus().lastError, 'the failure is recorded');
+  assert.equal(sync.isSnapshotStale(api._get(), Date.now()), true, 'and the stale badge shows');
+});
+
+test('empty-cache first launch serves empty state with stale badge, no crash', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  assert.equal(vm.runInContext('storeOrders.length', ctx), 0);
+  assert.equal(vm.runInContext('storeProducts.length', ctx), 0);
+  assert.equal(fb.calls.length, 0, 'a cache load issues no Firestore reads');
+  assert.equal(sync.getSyncStatus().lastSyncAt, null);
+  assert.ok(sync.syncBadgeHtml({ stale: true, partial: false, backlog: 0 }).includes('قديمة'));
+});
+
+test('no reads outside sync: boot is silent, the press reads', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  assert.equal(fb.calls.length, 0, 'boot + cache load must not read Firestore');
+  const res = await sync.manualSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, true);
+  assert.ok(fb.calls.length > 0, 'the sync press reads');
+  // A second press while one runs is refused, not doubled.
+  const p1 = sync.manualSync({ sleep: NO_SLEEP });
+  const p2 = await sync.manualSync({ sleep: NO_SLEEP });
+  assert.equal(p2.ok, false);
+  assert.equal(p2.step, 'in-progress');
+  await p1;
+});
+
+test('conflict: last write wins by updatedAt, the loser is reported', () => {
+  const ctx = loadModules();
+  const sync = vm.runInContext('App.sync', ctx);
+  const newer = orderDoc('o1', 1, { status: 'ready', updatedAt: new Date(Date.now() - 3600 * 1000).toISOString() });
+  const older = orderDoc('o1', 1, { status: 'new', updatedAt: new Date(Date.now() - 7200 * 1000).toISOString() });
+  const res = sync.applyPulledOrders([newer], [older]);
+  assert.equal(res.orders.length, 1);
+  assert.equal(res.orders[0].status, 'ready', 'the locally newer write wins');
+  assert.equal(res.conflicts.length, 1, 'the losing server version is reported for the activity log');
+  assert.equal(res.conflicts[0].id, 'o1');
+  const res2 = sync.applyPulledOrders([older], [newer]);
+  assert.equal(res2.orders[0].status, 'ready', 'a newer server version wins the other way');
+  assert.equal(res2.conflicts.length, 0, 'no conflict when the server is newer');
+});
+
+test('D2: manual-sale outbox entries are refused', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const r = await sync.enqueueOutbox({ kind: 'manual-sale', saleId: 's1' });
+  assert.equal(r.ok, false);
+  assert.equal(r.error, 'not-allowed', 'manual sales stay local-only in 1.1.6 — no inventory-decrement push');
+  assert.equal(sync.getOutboxBacklog().total, 0);
+  const r2 = await sync.enqueueOutbox({ kind: 'role-edit', uid: 'u1', role: 'admin' });
+  assert.equal(r2.ok, true, 'role edits are an allowed outbox kind');
+});
+
+test('eviction: 90-day window + size cap, oldest first', () => {
+  const ctx = loadModules();
+  const sync = vm.runInContext('App.sync', ctx);
+  const snap = sync.emptySnapshot();
+  snap.collections.orders = [orderDoc('old', 100), orderDoc('mid', 50), orderDoc('new', 1)];
+  const ev = sync.evictSnapshot(snap, Date.now());
+  assert.equal(ev.evicted, 1, 'the 100-day-old order leaves the window');
+  const ids = ev.snapshot.collections.orders.map((o) => o.id);
+  assert.equal(ids.length, 2);
+  assert.equal(ids[0], 'mid');
+  assert.equal(ids[1], 'new');
+  // Size cap: a snapshot over the cap loses its oldest orders first.
+  const big = sync.emptySnapshot();
+  big.collections.orders = [orderDoc('a', 10, { pad: 'x'.repeat(900) }), orderDoc('b', 5, { pad: 'x'.repeat(900) }), orderDoc('c', 1, { pad: 'x'.repeat(900) })];
+  const ev2 = sync.evictSnapshot(big, Date.now(), 1500);
+  assert.ok(ev2.evicted >= 1, 'oldest orders go first under the cap');
+  assert.equal(ev2.snapshot.collections.orders[ev2.snapshot.collections.orders.length - 1].id, 'c', 'the newest order survives');
+});
+
+test('role-edit entries enqueue and fail cleanly without a pusher yet', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.enqueueOutbox({ kind: 'role-edit', uid: 'u1', role: 'sales-manager' });
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, false, 'an un-pushable entry fails the sync for watermark purposes');
+  const kept = api._get().outbox;
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].state, 'failed');
+  assert.ok(kept[0].reason.includes('role-edit'), 'the reason names the kind with no pusher');
 });
