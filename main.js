@@ -340,6 +340,8 @@ async function fetchWithTimeout(url, ms) {
   }
 }
 
+ipcMain.handle('get-app-version', () => app.getVersion());
+
 ipcMain.handle('check-update', async () => {
   try {
     const res = await fetchWithTimeout(MANIFEST_URL, 15000);
@@ -393,8 +395,42 @@ ipcMain.handle('download-update', async () => {
   }
 });
 
-ipcMain.handle('install-update', async () => {
+// Downgrade guard (1.1.6 Task 4b / Task 6): a downgrade is refused
+// while a migration marker exists, until a restore has run from the
+// pre-migration backup. Same rule as settings.js
+// checkDowngradeAllowed, enforced here at install time so no
+// installer path can skip it. The marker lives in the renderer's
+// localStorage, so the renderer passes its state in with the
+// install call (see downloadAndInstallUpdate); main itself only
+// ever trusts the values it is given for this decision, and fails
+// CLOSED when they are missing on a downgrade.
+function installerTargetVersion(filePath) {
+  var m = String(filePath || '').match(/Store\.Manager\.Setup\.(.+)\.exe$/);
+  return m ? m[1] : '';
+}
+function checkInstallDowngrade(opts) {
+  var o = opts || {};
+  var current = o.currentVersion || app.getVersion();
+  var target = o.targetVersion || '';
+  if (!target) return { allowed: true, reason: 'unknown-target' };
+  if (compareVersions(target, current) >= 0) return { allowed: true, reason: 'not-a-downgrade' };
+  if (!o || o.migrationMigrated === undefined) {
+    return { allowed: false, reason: 'migration-unknown', error: 'تعذر التحقق من حالة الترحيل — الرجوع لإصدار أقدم مرفوض لحد ما يتم التأكد' };
+  }
+  if (!o.migrationMigrated) return { allowed: true, reason: 'no-migration' };
+  if (o.restoredFrom && o.backupPath && o.restoredFrom === o.backupPath) return { allowed: true, reason: 'restored' };
+  return { allowed: false, reason: 'migration-marker', error: 'الرجوع لإصدار أقدم محظور — لازم استرجاع من النسخة الاحتياطية قبل الترحيل الأول' };
+}
+
+ipcMain.handle('install-update', async (_, opts) => {
   if (!updateDownloadPath || !fs.existsSync(updateDownloadPath)) return { ok: false, error: 'مفيش ملف منزّل' };
+  var guard = checkInstallDowngrade({
+    targetVersion: installerTargetVersion(updateDownloadPath),
+    migrationMigrated: opts && opts.migrationMigrated,
+    restoredFrom: opts && opts.restoredFrom,
+    backupPath: opts && opts.backupPath,
+  });
+  if (!guard.allowed) return { ok: false, error: guard.error, reason: guard.reason };
   try {
     const { spawn } = require('child_process');
     const child = spawn(updateDownloadPath, [], { detached: true, stdio: 'ignore' });
@@ -412,3 +448,9 @@ ipcMain.handle('open-external', async (_, url) => {
   await shell.openExternal(url);
   return true;
 });
+
+// Test seam (node --test): the pure downgrade decision + version
+// parsing are exported for unit tests; Electron ignores this.
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { compareVersions, checkInstallDowngrade, installerTargetVersion };
+}

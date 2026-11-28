@@ -107,7 +107,10 @@ test('permission matrix: owner and admin see every page and action; only the own
 test('permission matrix: sales-manager pages/actions (cost column visible, cost edit denied, no team/settings/activity log)', () => {
   const ctx = loadModules();
   const team = vm.runInContext('App.team', ctx);
-  const p = team.resolvePermissions({ role: 'sales-manager', email: 'sm-new@store.test' });
+  // D8: role defaults are the Team form's pre-checked starting values,
+  // not a runtime fallback — a member with no picks is denied (see the
+  // D8 test below), so the matrix case passes the defaults as picks.
+  const p = team.resolvePermissions({ role: 'sales-manager', email: 'sm-new@store.test', permissions: { pages: ['dashboard', 'orders', 'inventory', 'sales', 'customers', 'suppliers', 'returns', 'expenses', 'incomplete', 'feedback', 'profits'], actions: ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view'] } });
   assert.equal(p.pages.slice().sort().join(','), ['dashboard', 'orders', 'inventory', 'sales', 'customers', 'suppliers', 'returns', 'expenses', 'incomplete', 'feedback', 'profits'].sort().join(','));
   assert.equal(p.actions.slice().sort().join(','), ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view'].sort().join(','));
   assert.equal(p.quotaView, false);
@@ -117,7 +120,8 @@ test('permission matrix: sales-manager pages/actions (cost column visible, cost 
 test('permission matrix: customer-replies sees orders/customers/incomplete/feedback only, no cost column', () => {
   const ctx = loadModules();
   const team = vm.runInContext('App.team', ctx);
-  const p = team.resolvePermissions({ role: 'customer-replies', email: 'cr@store.test' });
+  // D8: same as the sales-manager matrix case — defaults as picks.
+  const p = team.resolvePermissions({ role: 'customer-replies', email: 'cr@store.test', permissions: { pages: ['orders', 'customers', 'incomplete', 'feedback'], actions: ['orders.view', 'orders.notes'] } });
   assert.equal(p.pages.slice().sort().join(','), ['orders', 'customers', 'incomplete', 'feedback'].sort().join(','));
   assert.equal(p.actions.slice().sort().join(','), ['orders.view', 'orders.notes'].sort().join(','));
   assert.equal(p.quotaView, false);
@@ -130,12 +134,58 @@ test('resolvePermissions: picks override role defaults; unknown role is the most
   assert.equal(picked.pages.join(','), 'orders');
   assert.equal(picked.actions.join(','), 'orders.view');
   const unknown = team.resolvePermissions({ role: 'driver', email: 'd@store.test' });
-  assert.equal(unknown.pages.slice().sort().join(','), ['orders', 'customers', 'incomplete', 'feedback'].sort().join(','));
+  assert.equal(unknown.pages.length, 0, 'D8: an unknown role with no picks is denied, not defaulted');
+  assert.equal(unknown.actions.length, 0);
   const legacy = team.resolvePermissions({ role: 'manager', email: 'm@store.test' });
   assert.equal(legacy.role, 'sales-manager');
-  // A new sales-manager with no picks gets the role defaults, not everything.
+  assert.equal(legacy.pages.length, 0, 'D8: legacy manager with no picks is denied too');
+  // D8: a new sales-manager with no picks gets DENY, not the role
+  // defaults (the defaults live in the Team form's pre-checked boxes).
   const fresh = team.resolvePermissions({ role: 'sales-manager', email: 'new@store.test' });
-  assert.ok(!fresh.pages.includes('settings') && !fresh.pages.includes('team'));
+  assert.equal(fresh.pages.length, 0);
+  assert.equal(fresh.actions.length, 0);
+});
+
+test('D8/D9: named no-picks accounts keep full access; the DeliveryFlow admin email does not', () => {
+  const ctx = loadModules();
+  const team = vm.runInContext('App.team', ctx);
+  // D9: the store owner is ma4670156@gmail.com — NOT ma46701563,
+  // which is the DeliveryFlow admin account.
+  const owner = team.resolvePermissions({ role: 'sales-manager', email: 'ma4670156@gmail.com' });
+  assert.equal(owner.pages.slice().sort().join(','), ALL_PAGES.slice().sort().join(','), 'owner email, no picks → full access');
+  assert.equal(owner.actions.slice().sort().join(','), ALL_ACTIONS.slice().sort().join(','));
+  const mhamed = team.resolvePermissions({ role: 'sales-manager', email: 'ma46701564@gmail.com' });
+  assert.equal(mhamed.pages.slice().sort().join(','), ALL_PAGES.slice().sort().join(','), 'mhamed, no picks → full access');
+  const flow = team.resolvePermissions({ role: 'sales-manager', email: 'ma46701563@gmail.com' });
+  assert.equal(flow.pages.length, 0, 'the DeliveryFlow admin account is not a named store account');
+  assert.equal(flow.actions.length, 0);
+  const stranger = team.resolvePermissions({ role: 'sales-manager', email: 'someone@store.test' });
+  assert.equal(stranger.pages.length, 0, 'non-named, no picks → DENY');
+  assert.equal(stranger.actions.length, 0);
+  // Partial picks: the set list wins, the unset list is denied —
+  // no role-default fallback for the missing half either.
+  const partial = team.resolvePermissions({ role: 'sales-manager', email: 'someone@store.test', permissions: { pages: ['orders'] } });
+  assert.equal(partial.pages.join(','), 'orders');
+  assert.equal(partial.actions.length, 0);
+  // Case-insensitive email match for the named accounts.
+  const upper = team.resolvePermissions({ role: 'sales-manager', email: 'MA4670156@GMAIL.COM' });
+  assert.equal(upper.pages.length, ALL_PAGES.length);
+});
+
+test('D8: role defaults are the Team form pre-checked values (syncTeamFormPicks)', () => {
+  const ctx = loadModules();
+  const team = vm.runInContext('App.team', ctx);
+  seedTeamForm(ctx);
+  vm.runInContext(`$('tfRole').value = 'sales-manager';`, ctx);
+  team.syncTeamFormPicks();
+  const checkedPages = ALL_PAGES.filter((p) => ctx._els['tfPage_' + p].checked).sort();
+  const checkedActions = ALL_ACTIONS.filter((a) => ctx._els['tfAction_' + a].checked).sort();
+  assert.deepEqual(checkedPages, ['customers', 'dashboard', 'expenses', 'feedback', 'incomplete', 'inventory', 'orders', 'profits', 'returns', 'sales', 'suppliers']);
+  assert.deepEqual(checkedActions, ['cost.view', 'inventory.editPrice', 'orders.changeStatus', 'orders.notes', 'orders.view', 'products.edit']);
+  vm.runInContext(`$('tfRole').value = 'customer-replies';`, ctx);
+  team.syncTeamFormPicks();
+  assert.deepEqual(ALL_PAGES.filter((p) => ctx._els['tfPage_' + p].checked).sort(), ['customers', 'feedback', 'incomplete', 'orders']);
+  assert.deepEqual(ALL_ACTIONS.filter((a) => ctx._els['tfAction_' + a].checked).sort(), ['orders.notes', 'orders.view']);
 });
 
 test('resolvePermissions: the two named existing accounts keep full access until the owner sets picks', () => {
@@ -158,7 +208,7 @@ test('can/canSee: unresolved member is fail-open (pre-sign-in); resolved member 
   const team = vm.runInContext('App.team', ctx);
   assert.equal(team.canSee('settings'), true, 'no member resolved yet — the login screen is the gate');
   assert.equal(team.can('cost.edit'), true);
-  team.setMyPermissions({ role: 'customer-replies', email: 'cr@store.test' });
+  team.setMyPermissions({ role: 'customer-replies', email: 'cr@store.test', permissions: { pages: ['orders', 'customers', 'incomplete', 'feedback'], actions: ['orders.view', 'orders.notes'] } });
   assert.equal(team.canSee('orders'), true);
   assert.equal(team.canSee('settings'), false);
   assert.equal(team.canSee('team'), false);
@@ -175,7 +225,7 @@ test('applyPageVisibility: denied nav items are hidden, allowed ones stay', () =
   const team = vm.runInContext('App.team', ctx);
   const items = ALL_PAGES.map((p) => ({ dataset: { p }, style: {} }));
   ctx.document.querySelectorAll = (sel) => (sel === '.ni' ? items : []);
-  team.setMyPermissions({ role: 'customer-replies', email: 'cr@store.test' });
+  team.setMyPermissions({ role: 'customer-replies', email: 'cr@store.test', permissions: { pages: ['orders', 'customers', 'incomplete', 'feedback'], actions: ['orders.view', 'orders.notes'] } });
   team.applyPageVisibility();
   const hidden = items.filter((i) => i.style.display === 'none').map((i) => i.dataset.p).sort();
   const shown = items.filter((i) => i.style.display !== 'none').map((i) => i.dataset.p).sort();
@@ -226,7 +276,7 @@ function signedInWorld(ctx) {
   vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "owner@store.test" })', ctx);
 }
 
-test('submitTeamForm: a valid submit enqueues the role-edit, saves the profile, and updates the list optimistically', async () => {
+test('submitTeamForm: a valid submit enqueues the whole member record and updates the list optimistically', async () => {
   const ctx = loadModules();
   signedInWorld(ctx);
   seedTeamForm(ctx);
@@ -241,6 +291,7 @@ test('submitTeamForm: a valid submit enqueues the role-edit, saves the profile, 
   assert.equal(outbox[0].pages.slice().sort().join(','), 'customers,orders');
   assert.equal(outbox[0].actions.join(','), 'orders.view');
   assert.equal(outbox[0].name, 'أحمد');
+  assert.equal(outbox[0].email, 'ahmed@store.test');
   const members = vm.runInContext('teamMembers', ctx);
   const added = members.find((m) => m.id === 'uid-ahmed');
   assert.ok(added, 'the member shows in the list immediately');
@@ -286,4 +337,22 @@ test('loadTeamMemberIntoForm: an existing member fills the form (edit mode); a m
   const missing = await team.loadTeamMemberIntoForm();
   assert.equal(missing.ok, true);
   assert.equal(missing.mode, 'create');
+});
+
+test('submitTeamForm: the whole submit goes through the outbox — no direct profile write', async () => {
+  const ctx = loadModules();
+  signedInWorld(ctx);
+  seedTeamForm(ctx);
+  let directCalls = 0;
+  ctx.window.StoreFB.setAdminProfile = async () => { directCalls++; return { saved: true }; };
+  const team = vm.runInContext('App.team', ctx);
+  const res = await team.submitTeamForm();
+  assert.equal(res.ok, true, 'submit succeeds, got: ' + JSON.stringify(res));
+  assert.equal(directCalls, 0, 'name/email must NOT go direct — the outbox entry carries them');
+  const outbox = vm.runInContext('storeCache.outbox', ctx);
+  assert.equal(outbox.length, 1, 'exactly one outbox entry carries the whole submit');
+  assert.equal(outbox[0].kind, 'role-edit');
+  assert.equal(outbox[0].name, 'أحمد');
+  assert.equal(outbox[0].email, 'ahmed@store.test');
+  assert.equal(outbox[0].role, 'sales-manager');
 });

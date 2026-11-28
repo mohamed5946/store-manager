@@ -449,7 +449,20 @@ async function downloadAndInstallUpdate(){
       return;
     }
     if(prog) prog.textContent='تم التنزيل والتحقق  — جارٍ تشغيل المثبّت…';
-    const r2=await window.api.installUpdate();
+    // 1.1.6 Task 4b: the downgrade guard in main.js needs the
+    // migration marker state (it lives in this renderer's
+    // localStorage). The restore record is read if a restore flow
+    // has written one ({restoredFrom}); no in-app restore writes
+    // it yet, so until one exists a migrated install refuses every
+    // downgrade — the safe direction.
+    var marker = (typeof getMigrationMarker === 'function') ? getMigrationMarker() : null;
+    var restoreRec = null;
+    try { restoreRec = JSON.parse(localStorage.getItem('sb_migration_restore') || 'null'); } catch (e) { restoreRec = null; }
+    const r2=await window.api.installUpdate({
+      migrationMigrated: !!(marker && marker.migrated),
+      backupPath: marker ? marker.backupPath : null,
+      restoredFrom: restoreRec ? restoreRec.restoredFrom : null,
+    });
     if(!r2.ok&&prog) prog.textContent='تعذر تشغيل المثبّت:'+(r2.error||'');
   }catch(e){
     if(prog) prog.textContent='تعذر التنزيل:'+(e.message||e);

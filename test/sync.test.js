@@ -623,3 +623,26 @@ test('circular values are dropped with a diagnostics entry, the save still succe
   assert.equal(stored.collections.orders.length, 1);
   assert.equal(stored.collections.orders[0].self.__dropped, 'circular');
 });
+
+test('role-edit push writes the whole member record (name/email/role/picks) in one call', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [] });
+  const pushed = [];
+  fb.updateAdminRole = async (uid, role, pages, actions, profile) => {
+    pushed.push({ uid, role, pages, actions, profile });
+    return true;
+  };
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  await sync.enqueueOutbox({ kind: 'role-edit', uid: 'u1', role: 'sales-manager', pages: ['orders'], actions: ['orders.view'], name: 'أحمد', email: 'ahmed@store.test' });
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, true, 'the sync succeeds with a working pusher: ' + JSON.stringify(res));
+  assert.equal(pushed.length, 1, 'exactly one push carries the member record');
+  assert.equal(pushed[0].uid, 'u1');
+  assert.equal(pushed[0].role, 'sales-manager');
+  assert.equal(pushed[0].profile.name, 'أحمد', 'name rides in the same write');
+  assert.equal(pushed[0].profile.email, 'ahmed@store.test', 'email rides in the same write');
+  assert.equal(sync.getOutboxBacklog().total, 0, 'the entry leaves the queue');
+});

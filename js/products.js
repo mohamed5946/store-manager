@@ -6,6 +6,18 @@ globalThis.App = globalThis.App || {};
 // PRODUCTS
 // ════════════════════════════════════════
 function rProds(){
+  // 1.1.6 Task 4b: the cost column is gated by cost.view — a member
+  // without it sees no cost cell, no cost value, and no header.
+  // Fail-open when the team module is not loaded (pre-sign-in the
+  // team resolver itself is fail-open; see js/team.js can()).
+  var showCost = true;
+  try { if (typeof App !== 'undefined' && App.team && typeof App.team.can === 'function') showCost = App.team.can('cost.view'); } catch (e) {}
+  try {
+    var pListEl = $('pList');
+    var tbl = pListEl && pListEl.closest ? pListEl.closest('table') : null;
+    var thBuy = tbl && tbl.querySelector ? tbl.querySelector('th[data-i18n="th_buy_price"]') : null;
+    if (thBuy) thBuy.style.display = showCost ? '' : 'none';
+  } catch (e) {}
   const q=($('pSearch')?.value||'').toLowerCase();
   const f=products.filter(p=>!q||p.name?.toLowerCase().includes(q)||p.code?.toLowerCase().includes(q));
   $('pList').innerHTML=f.length?f.map((p,i)=>{const low=(p.stock||0)<=(cfg.lowStockLimit||5);return`<tr data-id="${p.id}">
@@ -13,12 +25,12 @@ function rProds(){
     <td style="font-weight:700" data-field="name" class="qe-cell" title="دبل كليك للتعديل">${p.name}</td>
     <td><span class="bx bx-b">${p.code||'-'}</span></td>
     <td><span class="bx bx-p">${p.category||'-'}</span></td>
-    <td class="mn-t mr">${curr(p.costPrice)}</td>
+    ${showCost?`<td class="mn-t mr">${curr(p.costPrice)}</td>`:''}
     <td class="mn-t mo2" data-field="price" class="qe-cell" title="دبل كليك للتعديل">${p.price||0}</td>
     <td data-field="stock" class="qe-cell" title="دبل كليك للتعديل"><span class="bx ${low?'bx-r':'bx-g'}">${p.stock||0} ${p.unit||''}</span></td>
     <td>${p.unit||'قطعة'}</td>
     <td><div class="row-acts"><button class="ra edit" onclick="editProd('${p.id}')" title="تعديل">${icOrDot('edit')}</button><button class="ra del" onclick="delProd('${p.id}')" title="حذف">${icOrDot('trash')}</button></div></td>
-  </tr>`;}).join(''):'<tr><td colspan="9">'+es(icOrDot('box'),'لا توجد منتجات بعد')+'</td></tr>';
+  </tr>`;}).join(''):'<tr><td colspan="'+(showCost?9:8)+'">'+es(icOrDot('box'),'لا توجد منتجات بعد')+'</td></tr>';
   requestAnimationFrame(initQuickEdits);
 }
 function openProdM(){['pId','pNm','pCd','pCat','pCst','pPr','pSt','pDs'].forEach(id=>$(id).value='');$('pMs').value='5';$('pUn').value='قطعة';$('mProdT').textContent='إضافة منتج جديد';$('mProd').classList.remove('hidden');}

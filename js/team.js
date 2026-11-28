@@ -51,11 +51,14 @@ const ROLE_DEFAULTS = {
     quotaView: false,
   },
 };
-// Default-allow grace: the two named existing accounts (owner mohamed
-// + backup manager mhamed) keep FULL access until the owner sets
-// picks for them — no later than the release after 1.1.6. Everyone
-// else with no picks gets the role defaults (unlisted = denied).
-const LEGACY_DEFAULT_ALLOW_EMAILS = ['ma46701563@gmail.com', 'ma46701564@gmail.com'];
+// Default-allow grace (D8/D9): the two named existing accounts — the
+// store owner (ma4670156@gmail.com) + the backup manager mhamed
+// (ma46701564@gmail.com) — keep FULL access until the owner sets
+// picks for them, no later than the release after 1.1.6. Everyone
+// else with no picks gets DENY. (ma46701563@gmail.com is the
+// DeliveryFlow admin account — NOT a store account — and is
+// deliberately NOT in this list.)
+const LEGACY_DEFAULT_ALLOW_EMAILS = ['ma4670156@gmail.com', 'ma46701564@gmail.com'];
 
 function normalizeTeamRole(role) {
   if (role === 'manager') return 'sales-manager'; // legacy role, pre-1.1.6
@@ -66,9 +69,12 @@ function roleLabel(role) { return ROLE_LABELS[normalizeTeamRole(role)] || '—';
 // Resolve one member's effective permissions. Picks (permissions.pages
 // / permissions.actions on the admins doc) override the role
 // defaults; either list alone replaces its own default. Owner/admin
-// always have everything, picks or not. A member with no picks at
-// all gets full access only if they are one of the two named
-// existing accounts, otherwise the role defaults.
+// always have everything, picks or not. D8: role defaults are the
+// Team form's pre-checked starting values ONLY, not a runtime
+// fallback — a member with no picks at all gets full access only if
+// they are one of the two named existing accounts, otherwise DENY
+// (empty pages/actions); a member with one list set and the other
+// unset is denied the unset list.
 function resolvePermissions(member) {
   member = member || {};
   var role = normalizeTeamRole(member.role);
@@ -78,17 +84,16 @@ function resolvePermissions(member) {
   var picks = member.permissions || {};
   var pages = Array.isArray(picks.pages) ? picks.pages.slice() : (Array.isArray(member.pages) ? member.pages.slice() : null);
   var actions = Array.isArray(picks.actions) ? picks.actions.slice() : (Array.isArray(member.actions) ? member.actions.slice() : null);
-  var def = ROLE_DEFAULTS[role];
   if (pages === null && actions === null) {
     if (LEGACY_DEFAULT_ALLOW_EMAILS.indexOf(String(member.email || '').toLowerCase()) !== -1) {
       return { role: role, pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: false };
     }
-    return { role: role, pages: def.pages.slice(), actions: def.actions.slice(), quotaView: false };
+    return { role: role, pages: [], actions: [], quotaView: false };
   }
   return {
     role: role,
-    pages: pages || def.pages.slice(),
-    actions: actions || def.actions.slice(),
+    pages: pages || [],
+    actions: actions || [],
     quotaView: false,
   };
 }
@@ -386,35 +391,31 @@ async function submitTeamForm() {
     return el && el.checked;
   });
   var before = (teamMembers || []).find(function (m) { return m.id === uid; }) || null;
-  // 1) Role + permissions through the outbox (works offline; the
-  // sync push applies them via updateAdminRole).
+  // Task 4b: the WHOLE submit (name, email, role, picks) goes
+  // through the outbox as one role-edit write — the sync push
+  // applies it via updateAdminRole. Nothing is written directly:
+  // a direct profile write would split the submit in two and
+  // fail offline while the role change queued.
   var enq;
   try {
     if (!App.sync || typeof App.sync.enqueueOutbox !== 'function') throw new Error('المزامنة مش متاحة');
     enq = await App.sync.enqueueOutbox({ kind: 'role-edit', uid: uid, role: role, pages: pages, actions: actions, name: name, email: email });
   } catch (e) {
-    teamToast('تعذر حفظ الدور: ' + (e.message || e), 'err');
+    teamToast('تعذر حفظ العضو: ' + (e.message || e), 'err');
     return { ok: false, error: (e && e.message) || String(e) };
   }
   if (!enq || enq.ok === false) {
-    teamToast('تعذر حفظ الدور في قائمة الانتظار', 'err');
-    return { ok: false, error: 'تعذر حفظ الدور في قائمة الانتظار' };
+    teamToast('تعذر حفظ العضو في قائمة الانتظار', 'err');
+    return { ok: false, error: 'تعذر حفظ العضو في قائمة الانتظار' };
   }
-  // 2) Name + email directly when online (best-effort; a failed
-  // profile write never blocks the role change, and the outbox
-  // entry already carries name/email for a later pass).
-  if (typeof fb.setAdminProfile === 'function') {
-    try { await fb.setAdminProfile(uid, { name: name, email: email }); }
-    catch (e) { try { logActivity('حفظ ملف عضو', 'failed: ' + (e.message || e)); } catch (_) {} }
-  }
-  // 3) Optimistic list update — the member shows immediately.
+  // Optimistic list update — the member shows immediately.
   var member = { id: uid, name: name, email: email, role: role, permissions: { pages: pages, actions: actions } };
   var i = (teamMembers || []).findIndex(function (m) { return m.id === uid; });
   if (i !== -1) teamMembers[i] = Object.assign({}, teamMembers[i], member);
   else teamMembers.push(member);
   try { logActivity('تعديل صلاحية', uid + ' — ' + (before ? (before.role || '—') : 'جديد') + ' → ' + role); } catch (_) {}
   rTeam();
-  teamToast('تم حفظ العضو — الدور هيتبعت في المزامنة');
+  teamToast('تم حفظ العضو — هيتبعت في المزامنة');
   return { ok: true, uid: uid };
 }
 

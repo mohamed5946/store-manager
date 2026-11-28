@@ -538,10 +538,16 @@ function showStoreOrderDetail(id){
   const st=o.status||'new';
   const next=(window.StoreFBFactory?window.StoreFBFactory.ORDER_TRANSITIONS[st]:[])||[];
   const pay=o.paymentStatus||'cod_pending';
+  // 1.1.6 Task 4b: the per-line cost column is gated by cost.view —
+  // it shows the stamped unitCost only (never a substituted local
+  // cost); a line with no stamp shows '—'. Without the permission
+  // no cost value appears anywhere in the detail.
+  var showCost = true;
+  try { if (typeof App !== 'undefined' && App.team && typeof App.team.can === 'function') showCost = App.team.can('cost.view'); } catch (e) {}
   const items=(o.items||[]).map(function(it){
     const lineTotal=it.subtotal||((it.price||0)*(it.qty||0));
     const lineSaving=(it.basePrice!=null&&it.basePrice>it.price)?(it.basePrice-it.price)*(it.qty||0):0;
-    return `<tr><td>${it.name||it.productId}${(it.name&&it.productId)?`<br><span style="font-size:11px;color:var(--t3)">${it.productId}</span>`:''}</td><td style="text-align:center">${it.qty||0}</td><td class="mn-t">${(it.basePrice!=null&&it.basePrice>it.price)?`<span style="text-decoration:line-through;color:var(--t3);font-size:11px">${curr(it.basePrice)}</span> `:''}${curr(it.price||0)}</td><td class="mn-t">${curr(lineTotal)}${lineSaving>0?`<br><span style="font-size:11px;color:var(--grn)">وفّر ${curr(lineSaving)}</span>`:''}</td></tr>`;
+    return `<tr><td>${it.name||it.productId}${(it.name&&it.productId)?`<br><span style="font-size:11px;color:var(--t3)">${it.productId}</span>`:''}</td><td style="text-align:center">${it.qty||0}</td><td class="mn-t">${(it.basePrice!=null&&it.basePrice>it.price)?`<span style="text-decoration:line-through;color:var(--t3);font-size:11px">${curr(it.basePrice)}</span> `:''}${curr(it.price||0)}</td>${showCost?`<td class="mn-t">${(it.unitCost>0)?curr(it.unitCost):'—'}</td>`:''}<td class="mn-t">${curr(lineTotal)}${lineSaving>0?`<br><span style="font-size:11px;color:var(--grn)">وفّر ${curr(lineSaving)}</span>`:''}</td></tr>`;
   }).join('');
   const _d=storeDisc(o);
   const saleSave=o.saleSavings||0;
@@ -572,7 +578,7 @@ function showStoreOrderDetail(id){
         <button class="btn btn-g btn-sm" onclick="printWaybill('${o.id}')">${icOrDot('truck')} بوليصة شحن</button>
       </div>
     </div>
-    <table style="margin-top:12px"><thead><tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr></thead><tbody>${items||'<tr><td colspan="4">—</td></tr>'}</tbody></table>`);
+    <table style="margin-top:12px"><thead><tr><th>المنتج</th><th>الكمية</th><th>السعر</th>${showCost?'<th>التكلفة</th>':''}<th>الإجمالي</th></tr></thead><tbody>${items||'<tr><td colspan="'+(showCost?5:4)+'">—</td></tr>'}</tbody></table>`);
 }
 
 // ---- Store feedback: one-way cards (contract §6) ----

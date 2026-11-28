@@ -110,3 +110,37 @@ test('index.html wires the tour engine in', () => {
   // Engine never navigates a gated page while logged out (no stray toast).
   assert.ok(html.includes('const gatedBlocked=st.gated && !tourStoreConnected();'));
 });
+
+test('existing-install seeding recognises per-day activity-log keys (sb_actlog_*)', () => {
+  function enumStore(initial) {
+    const store = Object.assign({}, initial);
+    return {
+      store,
+      getItem: (k) => (k in store ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      get length() { return Object.keys(store).length; },
+      key: (i) => Object.keys(store)[i],
+    };
+  }
+  // A day key alone (no legacy sb_actlog_v1) means the install has
+  // activity-log history — the tour must not pop on it.
+  const day = enumStore({ 'sb_actlog_2026-11-28': '[{"id":1}]' });
+  assert.equal(Tour.seedTourDoneForExistingInstall(day), true, 'a day key seeds the tour-done flag');
+  assert.equal(day.store[Tour.TOUR_KEY], '1');
+  // The index key alone also counts.
+  const idx = enumStore({ 'sb_actlog_index': '["2026-11-28"]' });
+  assert.equal(Tour.seedTourDoneForExistingInstall(idx), true);
+  // Legacy single key still seeds (unchanged behaviour).
+  const legacy = enumStore({ 'sb_actlog_v1': '[{"id":1}]' });
+  assert.equal(Tour.seedTourDoneForExistingInstall(legacy), true);
+  // A truly fresh install (no local state at all) still gets the tour.
+  const fresh = enumStore({});
+  assert.equal(Tour.seedTourDoneForExistingInstall(fresh), false);
+  assert.equal(fresh.store[Tour.TOUR_KEY], undefined);
+  // A storage without key enumeration (old stub shape) never throws.
+  const plain = {
+    getItem: (k) => (k === 'sb_actlog_2026-11-28' ? '[{"id":1}]' : null),
+    setItem: () => {},
+  };
+  assert.equal(Tour.seedTourDoneForExistingInstall(plain), false, 'without enumeration the day key cannot be seen — exact keys only');
+});

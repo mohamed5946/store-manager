@@ -1898,19 +1898,29 @@
     // audited write, so the permission change is in the audit log
     // with actor + before → after. Stamps updatedAt for the sync
     // delta. Legacy 'manager' is stored as 'sales-manager'.
-    function updateAdminRole(uid, role, pages, actions) {
+    // Task 4b: the whole member submit rides in this ONE write —
+    // the optional profile ({name, email}) lands in the same
+    // auditedWrite as the role + picks, never as a separate direct
+    // write (so an offline submit is atomic in the outbox).
+    function updateAdminRole(uid, role, pages, actions, profile) {
       requireAdmin();
       if (!uid) return Promise.reject(new Error('الـ UID مطلوب — من إيصال إنشاء الحساب في Console'));
       var nextRole = normalizeRole(role);
       if (!nextRole) return Promise.reject(new Error('الدور غير معروف: ' + role));
       var cleanPages = (pages || []).filter(function (p) { return typeof p === 'string'; });
       var cleanActions = (actions || []).filter(function (a) { return typeof a === 'string'; });
+      var next = { role: nextRole, permissions: { pages: cleanPages, actions: cleanActions } };
+      if (profile && typeof profile.name === 'string' && profile.name.trim()) next.name = profile.name.trim();
+      if (profile && typeof profile.email === 'string' && profile.email.trim()) next.email = profile.email.trim();
       return getAdminDoc(uid).then(function (before) {
+        var old = before ? { role: before.role || null, permissions: before.permissions || null } : {};
+        if (before && before.name !== undefined) old.name = before.name;
+        if (before && before.email !== undefined) old.email = before.email;
         return auditedWrite({
           operation: 'role_edit',
-          writes: { ['admins/' + uid]: { role: nextRole, permissions: { pages: cleanPages, actions: cleanActions } } },
+          writes: { ['admins/' + uid]: next },
           sensitive: { ['admins/' + uid]: { role: nextRole } },
-          oldValues: before ? { ['admins/' + uid]: { role: before.role || null, permissions: before.permissions || null } } : {}
+          oldValues: before ? { ['admins/' + uid]: old } : {}
         });
       });
     }

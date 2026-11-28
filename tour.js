@@ -92,7 +92,11 @@
   // install. Truly fresh installs (no local state at all) still
   // get the tour. Manual restart from Settings is unaffected.
   // Returns true only when it seeded the flag.
-  var EXISTING_INSTALL_KEYS = ['sb_store_role', 'sb_logo', 'smartbulse_v1', 'sb_store_email', 'sb_actlog_v1'];
+  var EXISTING_INSTALL_KEYS = ['sb_store_role', 'sb_logo', 'smartbulse_v1', 'sb_store_email', 'sb_actlog_v1', 'sb_actlog_index'];
+  // 1.1.6 Task 4b: the activity log moved to per-day keys
+  // (sb_actlog_YYYY-MM-DD) — any such key means the install has
+  // history, even when the legacy single key was never written.
+  var ACTLOG_DAY_PREFIX = 'sb_actlog_';
   function seedTourDoneForExistingInstall(storage) {
     if (isTourDone(storage)) return false;
     try {
@@ -100,6 +104,15 @@
         if (storage.getItem(EXISTING_INSTALL_KEYS[i]) != null) {
           markTourDone(storage);
           return true;
+        }
+      }
+      if (storage && typeof storage.length === 'number' && typeof storage.key === 'function') {
+        for (var j = 0; j < storage.length; j++) {
+          var k = storage.key(j);
+          if (typeof k === 'string' && k.indexOf(ACTLOG_DAY_PREFIX) === 0) {
+            markTourDone(storage);
+            return true;
+          }
         }
       }
     } catch (e) { return false; }
@@ -112,6 +125,7 @@
     TOUR_GATED_NOTE: TOUR_GATED_NOTE,
     TOUR_STEPS: TOUR_STEPS,
     EXISTING_INSTALL_KEYS: EXISTING_INSTALL_KEYS,
+    ACTLOG_DAY_PREFIX: ACTLOG_DAY_PREFIX,
     isTourDone: isTourDone,
     shouldShowTour: shouldShowTour,
     markTourDone: markTourDone,

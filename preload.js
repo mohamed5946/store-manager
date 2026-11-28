@@ -58,10 +58,15 @@ contextBridge.exposeInMainWorld('api', {
   // Write full snapshot (local disk persistence)
   writeLocalSnapshot: (data) => ipcRenderer.invoke('write-local-snapshot', data),
 
+  // App version (package.json via electron app.getVersion()) — the
+  // min-version gate reads it from here, never from a hardcoded
+  // string in the renderer.
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+
   // In-app update (Hosting manifest, /updates/)
   checkUpdate: () => ipcRenderer.invoke('check-update'),
   downloadUpdate: () => ipcRenderer.invoke('download-update'),
-  installUpdate: () => ipcRenderer.invoke('install-update'),
+  installUpdate: (opts) => ipcRenderer.invoke('install-update', opts),
   // Live download progress: main sends {received, total} while the EXE
   // streams in. The renderer subscribes once (see downloadAndInstallUpdate).
   onUpdateDownloadProgress: (cb) => ipcRenderer.on('update-download-progress', (_, p) => cb(p)),

@@ -458,7 +458,9 @@ function pushOne(fb, entry){
     if(typeof fb.updateAdminRole!=='function'){
       return Promise.reject(new Error('role-edit has no pusher yet (Task 4 wires updateAdminRole)'));
     }
-    return fb.updateAdminRole(entry.uid, entry.role, entry.pages, entry.actions);
+    // Task 4b: the whole member submit rides in the one role-edit
+    // write — name/email travel with role + picks, never separately.
+    return fb.updateAdminRole(entry.uid, entry.role, entry.pages, entry.actions, { name: entry.name, email: entry.email });
   }
   return Promise.reject(new Error('unknown outbox kind: '+entry.kind));
 }

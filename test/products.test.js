@@ -76,3 +76,60 @@ test('App.products exists with its named functions after load', () => {
     assert.equal(typeof products[fn], 'function', 'App.products.' + fn + ' must be a function');
   }
 });
+
+// ---- 1.1.6 Task 4b: cost-column gating on the products page ----
+// No cost.view → no cost column (cells + header) and no cost value
+// anywhere in the rendered rows; with cost.view everything shows.
+function seedRProdsWorld(ctx) {
+  const thBuy = { style: {} };
+  const table = { querySelector: (sel) => (String(sel).indexOf('th_buy_price') !== -1 ? thBuy : null) };
+  const pList = { innerHTML: '', closest: () => table };
+  const els = { pSearch: { value: '' }, pList };
+  ctx.$ = (id) => els[id] || null;
+  ctx.curr = (n) => 'C' + (n || 0);
+  ctx.icOrDot = () => '';
+  ctx.es = (ico, text) => text;
+  ctx.requestAnimationFrame = (fn) => { try { fn(); } catch (e) {} };
+  ctx.initQuickEdits = () => {};
+  vm.runInContext(`products = [
+    { id: 'p1', name: 'لمبة', code: 'L1', category: 'كهربا', costPrice: 60, price: 100, stock: 10, unit: 'قطعة' },
+    { id: 'p2', name: 'سلك', code: 'L2', category: 'كهربا', costPrice: 30, price: 50, stock: 2, unit: 'متر' },
+  ]; cfg = { lowStockLimit: 5 };`, ctx);
+  return { els, thBuy, pList };
+}
+
+test('rProds: cost column shows for a member with cost.view', () => {
+  const ctx = loadModules();
+  const w = seedRProdsWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext('App.products.render()', ctx);
+  assert.ok(w.pList.innerHTML.includes('C60'), 'cost 60 renders, got: ' + w.pList.innerHTML);
+  assert.ok(w.pList.innerHTML.includes('C30'), 'cost 30 renders');
+  assert.ok(w.pList.innerHTML.includes('>100<'), 'price still renders');
+  assert.notEqual(w.thBuy.style.display, 'none', 'the buy-price header stays visible');
+});
+
+test('rProds: no cost.view → no cost column, no cost value, header hidden', () => {
+  const ctx = loadModules();
+  const w = seedRProdsWorld(ctx);
+  vm.runInContext(`App.team.setMyPermissions({ role: 'customer-replies', email: 'cr@store.test',
+    permissions: { pages: ['orders', 'customers', 'incomplete', 'feedback'], actions: ['orders.view', 'orders.notes'] } })`, ctx);
+  vm.runInContext('App.products.render()', ctx);
+  assert.ok(!w.pList.innerHTML.includes('C60'), 'cost 60 must not leak, got: ' + w.pList.innerHTML);
+  assert.ok(!w.pList.innerHTML.includes('C30'), 'cost 30 must not leak');
+  assert.ok(w.pList.innerHTML.includes('>100<'), 'price still renders without the cost column');
+  assert.equal(w.thBuy.style.display, 'none', 'the buy-price header is hidden');
+});
+
+test('rProds: empty-state colspan follows the cost column (9 with, 8 without)', () => {
+  const ctx = loadModules();
+  const w = seedRProdsWorld(ctx);
+  vm.runInContext('products = [];', ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext('App.products.render()', ctx);
+  assert.ok(w.pList.innerHTML.includes('colspan="9"'), 'with cost: 9 columns, got: ' + w.pList.innerHTML);
+  vm.runInContext(`App.team.setMyPermissions({ role: 'customer-replies', email: 'cr@store.test',
+    permissions: { pages: ['orders', 'customers', 'incomplete', 'feedback'], actions: ['orders.view', 'orders.notes'] } })`, ctx);
+  vm.runInContext('App.products.render()', ctx);
+  assert.ok(w.pList.innerHTML.includes('colspan="8"'), 'without cost: 8 columns, got: ' + w.pList.innerHTML);
+});

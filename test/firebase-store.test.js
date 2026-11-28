@@ -2314,3 +2314,16 @@ test('dailyWriteEstimate: per-collection breakdown', async () => {
   assert.equal(est.estimatedWrites, 6);
   assert.deepEqual(est.byCollection, { checkoutDrafts: 2, journeySummaries: 1 });
 });
+
+test('updateAdminRole: name/email ride in the same audited write (one write, one audit entry)', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['admins/uid-x'] = { name: 'قديم', email: 'old@b.c', role: 'customer-replies' };
+  await fb.updateAdminRole('uid-x', 'sales-manager', ['orders'], ['orders.view'], { name: 'أحمد', email: 'a@b.c' });
+  const doc = fake._store['admins/uid-x'];
+  assert.equal(doc.name, 'أحمد', 'the new name lands in the same write');
+  assert.equal(doc.email, 'a@b.c', 'the new email lands in the same write');
+  assert.equal(doc.role, 'sales-manager');
+  assert.deepEqual(doc.permissions.pages, ['orders']);
+  const audits = Object.values(fake._store).filter((v) => v && v.operation === 'role_edit');
+  assert.equal(audits.length, 1, 'one audited write carries the whole member record');
+});

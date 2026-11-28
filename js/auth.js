@@ -188,10 +188,30 @@ async function storeSignInFromLogin(){
 }
 
 // ── Entry gates (1.1.6 Task 4) ──
-// The minimum app version the store accepts. Bump with every release;
-// it must match package.json. No owner bypass: an old build updates
-// before it may enter.
-const APP_VERSION = '1.1.6';
+// The minimum app version the store accepts. No owner bypass: an
+// old build updates before it may enter. The build's own version is
+// NEVER hardcoded here — it comes from package.json through the
+// main process (electron app.getVersion() over the preload bridge),
+// so the gate can never drift from the shipped build. Until the
+// bridge answers, APP_VERSION is null; the gate treats an
+// unreadable version like unreadable settings (allow with a stale
+// warning, never a block).
+let APP_VERSION = null;
+let appVersionPromise = null;
+function resolveAppVersion() {
+  if (APP_VERSION) return Promise.resolve(APP_VERSION);
+  if (appVersionPromise) return appVersionPromise;
+  appVersionPromise = (async function () {
+    try {
+      if (typeof window !== 'undefined' && window.api && typeof window.api.getAppVersion === 'function') {
+        var v = await window.api.getAppVersion();
+        if (typeof v === 'string' && v.trim()) { APP_VERSION = v.trim(); return APP_VERSION; }
+      }
+    } catch (e) { /* no bridge (tests, old shell): the gate goes stale */ }
+    return null;
+  })();
+  return appVersionPromise;
+}
 const MIN_VERSION_BLOCK_MSG = 'يوجد إصدار جديد من البرنامج — حدّث للمتابعة';
 
 // Semver compare, mirroring main.js compareVersions: dotted
@@ -227,7 +247,8 @@ function cachedMinAppVersion() {
 // sign-in from cache with a stale warning; block ONLY when the
 // minimum is readable and this build is below it.
 async function checkMinAppVersion(current) {
-  var cur = current || APP_VERSION;
+  var cur = current || (await resolveAppVersion());
+  if (!cur) return { ok: true, stale: true };
   var min = cachedMinAppVersion();
   var readable = !!min;
   if (!min) {
@@ -556,7 +577,8 @@ App.auth = {
   runEntryGates,
   restoreUsageCounters,
   setLoginMsg,
-  appVersion: APP_VERSION,
+  get appVersion() { return APP_VERSION; },
+  getAppVersion: resolveAppVersion,
   minVersionBlockMessage: MIN_VERSION_BLOCK_MSG,
   startSplash,
   bootAfterSplash,

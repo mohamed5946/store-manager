@@ -140,3 +140,37 @@ test('checkMyAdminDoc: a doc passes; a missing doc blocks with the attach-role m
   assert.equal(offline.ok, true, 'an unreadable doc never blocks');
   assert.equal(offline.stale, true);
 });
+
+// ---- 1.1.6 Task 4b: APP_VERSION comes from the bridge, never hardcoded ----
+test('checkMinAppVersion: no explicit version reads the build version from the bridge', async () => {
+  const ctx = loadModules();
+  const auth = vm.runInContext('App.auth', ctx);
+  vm.runInContext(`storeWebsiteSettings = { settings: { minAdminAppVersion: '1.1.6' }, homepage: {}, design: {} };`, ctx);
+  ctx.window.api = { getAppVersion: async () => '1.1.5' };
+  const blocked = await auth.checkMinAppVersion();
+  assert.equal(blocked.ok, false, 'bridge 1.1.5 < minimum 1.1.6 blocks');
+  assert.equal(blocked.message, 'يوجد إصدار جديد من البرنامج — حدّث للمتابعة');
+  const ctx2 = loadModules();
+  const auth2 = vm.runInContext('App.auth', ctx2);
+  vm.runInContext(`storeWebsiteSettings = { settings: { minAdminAppVersion: '1.1.6' }, homepage: {}, design: {} };`, ctx2);
+  ctx2.window.api = { getAppVersion: async () => '1.1.6' };
+  assert.equal((await auth2.checkMinAppVersion()).ok, true, 'bridge 1.1.6 meets the minimum');
+  assert.equal(auth2.appVersion, '1.1.6', 'the resolved version is exposed on the namespace');
+});
+
+test('checkMinAppVersion: an unreadable bridge version allows sign-in with a stale warning', async () => {
+  const ctx = loadModules();
+  const auth = vm.runInContext('App.auth', ctx);
+  vm.runInContext(`storeWebsiteSettings = { settings: { minAdminAppVersion: '1.1.6' }, homepage: {}, design: {} };`, ctx);
+  ctx.window.api = { getAppVersion: async () => { throw new Error('no bridge'); } };
+  const res = await auth.checkMinAppVersion();
+  assert.equal(res.ok, true, 'an unreadable version never blocks');
+  assert.equal(res.stale, true);
+  const ctx2 = loadModules();
+  const auth2 = vm.runInContext('App.auth', ctx2);
+  vm.runInContext(`storeWebsiteSettings = { settings: { minAdminAppVersion: '1.1.6' }, homepage: {}, design: {} };`, ctx2);
+  ctx2.window.api = undefined;
+  const res2 = await auth2.checkMinAppVersion();
+  assert.equal(res2.ok, true);
+  assert.equal(res2.stale, true);
+});

@@ -235,3 +235,28 @@ test('governorates save: a failed save logs nothing', async () => {
   assert.equal(saved.length, 0);
   assert.equal(vm.runInContext('App.diagnostics.getLog().length', ctx), 0, 'a failed write leaves no log entry');
 });
+
+test('downloadAndInstallUpdate: passes the migration marker state to installUpdate', async () => {
+  const ctx = loadModules();
+  const settings = vm.runInContext('App.settings', ctx);
+  ctx._els.updProgress = ctx._makeEl();
+  ctx._els.updDlBtn = ctx._makeEl();
+  const installs = [];
+  ctx.window.api = {
+    downloadUpdate: async () => ({ ok: true, path: '/tmp/x.exe' }),
+    installUpdate: async (opts) => { installs.push(opts); return { ok: true }; },
+    onUpdateDownloadProgress: () => {},
+    openExternal: () => {},
+  };
+  vm.runInContext(`_updInfo = { updateAvailable: true, url: 'https://example.test/x.exe' };`, ctx);
+  await settings.downloadAndInstallUpdate();
+  assert.equal(installs.length, 1, 'the install runs after a good download');
+  assert.equal(installs[0].migrationMigrated, false, 'no marker → not migrated');
+  installs.length = 0;
+  ctx.localStorage.setItem('sb_migration_v1', JSON.stringify({ migrated: true, backupPath: 'backups/2026-11-28/local-stores.json' }));
+  await settings.downloadAndInstallUpdate();
+  assert.equal(installs.length, 1);
+  assert.equal(installs[0].migrationMigrated, true, 'the migrated marker travels with the install call');
+  assert.equal(installs[0].backupPath, 'backups/2026-11-28/local-stores.json');
+  assert.equal(installs[0].restoredFrom, null, 'no restore record exists yet');
+});
