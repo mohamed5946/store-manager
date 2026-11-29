@@ -23,6 +23,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Clone store fixtures for template tests
+        run: git clone --depth 1 --branch fix-template-preview-rules https://github.com/mohamed5946/store.git D:/store-work
+
       - name: Run syntax gate
         run: node --test
 
