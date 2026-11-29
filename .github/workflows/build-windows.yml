@@ -24,7 +24,7 @@ jobs:
         run: npm ci
 
       - name: Run syntax gate
-        run: node --test test/inline-script-syntax.test.js
+        run: node --test
 
       - name: Build NSIS installer
         run: npx electron-builder --win --x64 --publish never
