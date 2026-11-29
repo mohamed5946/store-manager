@@ -3,15 +3,15 @@
 // permission model (role defaults, picks, default-allow) + its
 // runtime enforcement (nav hiding, revocation redirect).
 // Member creation itself is NOT here: the Auth account is created in
-// Firebase Console (owner, or Selena on request) and the Team page
+// Firebase Console (owner only) and the Team page
 // only writes admins/{uid} — the UID comes from the Console receipt.
 globalThis.App = globalThis.App || {};
 
 // ── Pages & actions ──
 // Page ids are the sidebar data-p values (index.html #sb .ni) and the
 // pg-<id> page ids. Unlisted = denied (default-deny).
-const TEAM_PAGES = ['dashboard', 'sales', 'customers', 'orders', 'incomplete', 'templates', 'feedback', 'website-products', 'website-categories', 'website-homepage', 'website-preview', 'purchases', 'suppliers', 'inventory', 'returns', 'profits', 'expenses', 'settings', 'team', 'activitylog'];
-const TEAM_ACTIONS = ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view', 'cost.edit'];
+const TEAM_PAGES = ['dashboard', 'sales', 'customers', 'orders', 'incomplete', 'templates', 'feedback', 'website-products', 'website-categories', 'website-homepage', 'website-preview', 'purchases', 'suppliers', 'inventory', 'returns', 'profits', 'debts', 'expenses', 'settings', 'updates', 'team', 'activitylog', 'shortcuts'];
+const TEAM_ACTIONS = ['orders.view', 'orders.changeStatus', 'orders.notes', 'orders.delete', 'products.edit', 'inventory.editPrice', 'cost.view', 'cost.edit', 'debts.collect'];
 const TEAM_ROLES = ['owner', 'admin', 'sales-manager', 'customer-replies'];
 const PAGE_LABELS = {
   dashboard: 'لوحة التحكم', sales: 'فواتير البيع', customers: 'العملاء',
@@ -20,13 +20,14 @@ const PAGE_LABELS = {
   'website-categories': 'فئات الموقع', 'website-homepage': 'الرئيسية والتصميم',
   'website-preview': 'معاينة الموقع', purchases: 'فواتير الشراء', suppliers: 'الموردون',
   inventory: 'المنتجات', returns: 'المرتجعات', profits: 'الأرباح والتقارير',
-  expenses: 'المصروفات', settings: 'الإعدادات', team: 'الفريق', activitylog: 'سجل النشاط',
+  debts: 'الديون', expenses: 'المصروفات', settings: 'الإعدادات', updates: 'التحديثات', team: 'الفريق', activitylog: 'سجل النشاط',
+  shortcuts: 'الاختصارات',
 };
 const ACTION_LABELS = {
   'orders.view': 'عرض الطلبات', 'orders.changeStatus': 'تغيير حالة الطلب',
-  'orders.notes': 'ملاحظات الطلبات', 'products.edit': 'تعديل المنتجات',
+  'orders.notes': 'ملاحظات الطلبات', 'orders.delete': 'حذف الطلب', 'products.edit': 'تعديل المنتجات',
   'inventory.editPrice': 'تعديل الأسعار', 'cost.view': 'عرض عمود التكلفة',
-  'cost.edit': 'تعديل التكلفة',
+  'cost.edit': 'تعديل التكلفة', 'debts.collect': 'تحصيل الديون',
 };
 const ROLE_LABELS = {
   owner: 'مالك', admin: 'أدمن', 'sales-manager': 'مدير مبيعات',
@@ -41,8 +42,8 @@ const ROLE_DEFAULTS = {
   owner: { pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: true },
   admin: { pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: false },
   'sales-manager': {
-    pages: ['dashboard', 'orders', 'inventory', 'sales', 'customers', 'suppliers', 'returns', 'expenses', 'incomplete', 'feedback', 'profits'],
-    actions: ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view'],
+    pages: ['dashboard', 'orders', 'inventory', 'sales', 'customers', 'suppliers', 'returns', 'expenses', 'incomplete', 'feedback', 'profits', 'debts'],
+    actions: ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view', 'debts.collect'],
     quotaView: false,
   },
   'customer-replies': {
@@ -78,24 +79,36 @@ function roleLabel(role) { return ROLE_LABELS[normalizeTeamRole(role)] || '—';
 function resolvePermissions(member) {
   member = member || {};
   var role = normalizeTeamRole(member.role);
+  // 1.1.8 item 14: the shortcuts page is a local reference page
+  // with no sensitive data, so every member sees it whatever their
+  // role or stored picks say — the carve-out below appends it to
+  // every result, with no Firestore backfill. It lives here (not in
+  // canSee alone) because refreshMyPermissions() redirects away
+  // from a page missing from myPermissions.pages.
+  var out;
   if (role === 'owner' || role === 'admin') {
-    return { role: role, pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: role === 'owner' };
-  }
-  var picks = member.permissions || {};
-  var pages = Array.isArray(picks.pages) ? picks.pages.slice() : (Array.isArray(member.pages) ? member.pages.slice() : null);
-  var actions = Array.isArray(picks.actions) ? picks.actions.slice() : (Array.isArray(member.actions) ? member.actions.slice() : null);
-  if (pages === null && actions === null) {
-    if (LEGACY_DEFAULT_ALLOW_EMAILS.indexOf(String(member.email || '').toLowerCase()) !== -1) {
-      return { role: role, pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: false };
+    out = { role: role, pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: role === 'owner' };
+  } else {
+    var picks = member.permissions || {};
+    var pages = Array.isArray(picks.pages) ? picks.pages.slice() : (Array.isArray(member.pages) ? member.pages.slice() : null);
+    var actions = Array.isArray(picks.actions) ? picks.actions.slice() : (Array.isArray(member.actions) ? member.actions.slice() : null);
+    if (pages === null && actions === null) {
+      if (LEGACY_DEFAULT_ALLOW_EMAILS.indexOf(String(member.email || '').toLowerCase()) !== -1) {
+        out = { role: role, pages: TEAM_PAGES.slice(), actions: TEAM_ACTIONS.slice(), quotaView: false };
+      } else {
+        out = { role: role, pages: [], actions: [], quotaView: false };
+      }
+    } else {
+      out = {
+        role: role,
+        pages: pages || [],
+        actions: actions || [],
+        quotaView: false,
+      };
     }
-    return { role: role, pages: [], actions: [], quotaView: false };
   }
-  return {
-    role: role,
-    pages: pages || [],
-    actions: actions || [],
-    quotaView: false,
-  };
+  if (out.pages.indexOf('shortcuts') === -1) out.pages.push('shortcuts');
+  return out;
 }
 
 // ── Current member (null = unresolved, pre-sign-in) ──
@@ -212,7 +225,7 @@ function installPermissionRefresh() {
     document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshMyPermissions(); });
   }
   // Sync press: wrap the global manualSync so permissions refresh
-  // after the pull lands. (sync.js is not in Task 4's file list, so
+  // after the pull lands. (sync.js is not in the file list for that change, so
   // the hook lives here instead of inside manualSync.)
   if (typeof manualSync === 'function' && !manualSync.__permWrapped) {
     var origSync = manualSync;
@@ -228,8 +241,8 @@ function installPermissionRefresh() {
     manualSync = wrappedSync;
   }
   // Navigation guard: a denied page is never opened, from the nav or
-  // from anywhere else that calls nav(). (core.js is not in Task 4's
-  // file list, so the guard wraps the global instead of editing it.)
+  // from anywhere else that calls nav(). (core.js is not in the file
+  // list for that change, so the guard wraps the global instead of editing it.)
   if (typeof nav === 'function' && !nav.__permWrapped) {
     var origNav = nav;
     var wrappedNav = function (p) {
@@ -261,7 +274,7 @@ function rTeam(){
 }
 let teamMembers=[], teamDenied=false;
 
-// 1.1.6 fix round (N1): the Team page says in plain language that
+// The Team page says in plain language that
 // page permissions hide pages inside the app — they do not block
 // data access for old app versions; update the app to enforce them.
 // Plain text (textContent), injected above the table like the form
@@ -282,7 +295,7 @@ function renderTeamLimitationNotice(){
   note.textContent = 'صلاحيات الصفحات بتخفي الصفحات جوه البرنامج بس — مش بتمنع الوصول للبيانات من نسخة قديمة من البرنامج. حدّث البرنامج عند كل عضو عشان الصلاحيات تتطبق عليه.';
 }
 
-// ── Team form (owner only, JS-injected — index.html is not in Task 4's file list) ──
+// ── Team form (owner only, JS-injected — index.html is not in the file list for that change) ──
 // The UID comes from the Console creation receipt: the Auth account
 // must exist before the Team page writes admins/{uid}. No password
 // field anywhere — passwords live in Console only.
@@ -333,6 +346,7 @@ function renderTeamForm() {
     + '</div></div>'
     + '<div id="tfMsg" style="font-size:12px;color:var(--t3)"></div>'
     + '<div style="display:flex;gap:8px"><button id="tfSaveBtn" class="btn btn-p" onclick="submitTeamForm()">حفظ العضو</button><button class="btn btn-g" onclick="renderTeamForm()">إلغاء</button></div>'
+    + (isOwner()?'<div style="margin-top:10px"><button class="btn btn-g btn-sm" onclick="grantDebtsPageToSalesManagers()">إضافة صفحة الديون لمديري المبيعات الحاليين</button><span style="font-size:11px;color:var(--t3);margin-right:8px">هجرة لمرة واحدة — اللي عندهم صلاحيات مخزنة ناقصة «الديون» بس.</span></div>':'')
     + '</div></div>';
   syncTeamFormPicks();
   // 1.1.7: themed selects (tfMember / tfRole).
@@ -496,7 +510,7 @@ async function submitTeamForm() {
     actions = actions.filter(function (a) { return cap.actions.indexOf(a) !== -1; });
   }
   var before = targetMember;
-  // Task 4b: the WHOLE submit (name, email, role, picks) goes
+  // The WHOLE submit (name, email, role, picks) goes
   // through the outbox as one role-edit write — the sync push
   // applies it via updateAdminRole. Nothing is written directly:
   // a direct profile write would split the submit in two and
@@ -525,6 +539,42 @@ async function submitTeamForm() {
 }
 
 // ---- App namespace (1.1.6 Step 0): named interface for other modules ----
+// 1.1.8 item 11: the debts page is new — sales-managers who
+// already have stored picks do NOT inherit it (picks replace the
+// role defaults), so the owner runs this one-time migration:
+// every sales-manager with stored picks missing 'debts' gets it
+// (and 'debts.collect') through the same role-edit outbox the Team
+// form uses. Members with NO picks are untouched — they stay on
+// the legacy default-allow / DENY rules, and the legacy emails get
+// the page automatically through TEAM_PAGES.
+async function grantDebtsPageToSalesManagers() {
+  if (typeof isOwner !== 'function' || !isOwner()) {
+    if (typeof toast === 'function') toast('الهجرة دي للمالك بس', 'err');
+    return { error: 'forbidden' };
+  }
+  var updated = [], skipped = [];
+  for (var i = 0; i < (teamMembers || []).length; i++) {
+    var m = teamMembers[i];
+    if (!m || normalizeTeamRole(m.role) !== 'sales-manager') continue;
+    var perms = m.permissions || {};
+    if (!Array.isArray(perms.pages)) { skipped.push(m.id || m.email || '?'); continue; }
+    if (perms.pages.indexOf('debts') !== -1) { skipped.push(m.id || m.email || '?'); continue; }
+    var pages = perms.pages.concat(['debts']);
+    var actions = Array.isArray(perms.actions) ? perms.actions.slice() : [];
+    if (actions.indexOf('debts.collect') === -1) actions.push('debts.collect');
+    try {
+      await App.sync.enqueueOutbox({ kind: 'role-edit', uid: m.id, role: m.role, pages: pages, actions: actions, name: m.name || '', email: m.email || '' });
+      m.permissions = Object.assign({}, perms, { pages: pages, actions: actions });
+      updated.push(m.id || m.email || '?');
+    } catch (e) {
+      try { if (typeof logActivity === 'function') logActivity('debts-migration-failed', (m.id || '') + ' ' + (e.message || e)); } catch (_) {}
+      skipped.push(m.id || m.email || '?');
+    }
+  }
+  try { if (typeof logActivity === 'function') logActivity('debts-migration', 'updated ' + updated.length + ' skipped ' + skipped.length, { category: 'general' }); } catch (e) {}
+  if (typeof toast === 'function') toast(updated.length ? 'اتضافت صفحة الديون لـ ' + updated.length + ' مدير مبيعات' : 'مفيش حد محتاج الهجرة');
+  return { updated: updated, skipped: skipped };
+}
 App.team = {
   render: rTeam,
   resolvePermissions,
@@ -545,6 +595,7 @@ App.team = {
   loadTeamMemberIntoForm,
   onTeamMemberSelect,
   roleLabel,
+  grantDebtsPageToSalesManagers,
   allPages: function () { return TEAM_PAGES.slice(); },
   allActions: function () { return TEAM_ACTIONS.slice(); },
 };

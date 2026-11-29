@@ -51,9 +51,22 @@ function toggleNotif(){
   if(p.classList.contains('hidden')){
     buildNotifs();renderNotifs();
     p.classList.remove('hidden');
+    notifOpen=true;
   } else {
     p.classList.add('hidden');
+    notifOpen=false;
   }
+}
+
+// 1.1.8 item 14: the notifications panel's open state, for the
+// unified Esc path (closeTopLayer). Same flag-not-class rule as the
+// Spotlight/kbOverlay: stub-DOM worlds fabricate elements, so a
+// class read there would lie.
+let notifOpen=false;
+function isNotifOpen(){ return notifOpen; }
+function hideNotifPanel(){
+  var p=$('notifPanel'); if(p) p.classList.add('hidden');
+  notifOpen=false;
 }
 
 function clearNotifs(){
@@ -63,8 +76,10 @@ function clearNotifs(){
 }
 
 document.addEventListener('click',e=>{
-  if(!e.target.closest('#notifPanel')&&!e.target.closest('#notifBtn'))
+  if(!e.target.closest('#notifPanel')&&!e.target.closest('#notifBtn')){
     $('notifPanel').classList.add('hidden');
+    notifOpen=false;
+  }
 });
 
 
@@ -88,6 +103,7 @@ function toast(msg,type='suc'){
 // CONFIRM DIALOG (replaces browser confirm)
 // ════════════════════════════════════════
 let _confirmResolve=null, _confirmReject=null;
+let _confirmReasonValue='';
 function confirmAction(msg, opts={}){
   return new Promise(res=>{
     $('confirmMsg').textContent = msg;
@@ -97,22 +113,41 @@ function confirmAction(msg, opts={}){
     btn.textContent = opts.ok||'تأكيد';
     btn.style.background = opts.danger ? 'var(--redbtn)' : 'var(--acc)';
     btn.style.color = opts.danger ? '#fff' : 'var(--onacc)';
-    _confirmResolve = ()=>res(true);
+    // M4 (C4): an optional free-text reason field (e.g. the return
+    // reason, Q7). Empty means "no reason". Read it with
+    // confirmActionReason() after the promise resolves; cleared on
+    // every open so a stale reason never rides the next confirm.
+    _confirmReasonValue='';
+    const ri=$('confirmReasonInput');
+    if(ri){ if(opts.reason){ ri.style.display=''; ri.placeholder=opts.reason; ri.value=''; } else { ri.style.display='none'; ri.value=''; } }
+    _confirmResolve = ()=>{ try{ _confirmReasonValue=(ri&&ri.value)?String(ri.value).trim():''; }catch(e){ _confirmReasonValue=''; } res(true); };
     _confirmReject  = ()=>res(false);
     $('mConfirm').classList.remove('hidden');
   });
 }
 
+// The reason typed in the confirm dialog ('' when the field was
+// hidden or left empty). Valid only right after confirmAction
+// resolves true — the next confirm clears it.
+function confirmActionReason(){ return _confirmReasonValue||''; }
+
+// 1.1.8 item 14: reject the pending confirmAction (same as the
+// Cancel button). A function declaration, so closeTopLayer() in
+// js/core.js can call it without depending on the `let` bindings
+// above. Resolves only — the caller hides the modal.
+function rejectConfirm(){
+  try{
+    _confirmReasonValue='';
+    if(typeof _confirmReject==='function'){ var r=_confirmReject; _confirmReject=null; _confirmResolve=null; r(); }
+  }catch(e){}
+}
+
 // ════════════════════════════════════════
 // AUTH SYSTEM
 // ════════════════════════════════════════
-// Activity log — 1.1.6 Task 5: file-backed (one localStorage key per
-// day — Chromium persists localStorage to disk, so the log survives a
-// restart), daily rotation, 30-day retention, entry taxonomy, and
-// export-before-clear. The cap is 200 rows PER DAY, not per lifetime:
-// a busy day no longer eats another day's entries. No new IPC channel
-// (main.js/preload.js are outside the Task 5 boundary); a dedicated
-// userData file would need one — see the Task 5 report.
+// Activity log — file-backed (one localStorage key per day), daily
+// rotation, 30-day retention, entry taxonomy, export-before-clear.
+// The cap is 200 rows PER DAY, not per lifetime.
 const LOG_KEY  = 'sb_actlog_v1'; // legacy single key — migration only
 const LOG_DAY_PREFIX = 'sb_actlog_';
 const LOG_INDEX_KEY = 'sb_actlog_index'; // JSON list of day strings in use
@@ -122,7 +157,7 @@ const LOG_RETENTION_DAYS = 30;
 // Entry taxonomy (1.1.6): every log entry carries one of these
 // categories + the entity id + key fields. 'general' is the fallback
 // for the older two-arg call sites, which stay valid.
-const LOG_CATEGORIES = ['projection', 'sync', 'auth', 'permission', 'write-through', 'general'];
+const LOG_CATEGORIES = ['projection', 'sync', 'auth', 'permission', 'write-through', 'price', 'orders', 'general'];
 
 // Cairo calendar day (YYYY-MM-DD) for a timestamp — the rotation and
 // the retention window both run on Africa/Cairo, like the rest of the
@@ -397,7 +432,7 @@ function patchLoggers(){
   });
 }
 // ════════════════════════════════════════
-// QUARANTINE (1.1.6 Task 2) — projection-error ledger
+// QUARANTINE — projection-error ledger
 // A failed or skipped order is never silent: the ledger holds one row
 // per failure (order id, reason code, offending field, timestamp, raw
 // values). The dashboard shows a visible error-count badge; this
@@ -441,7 +476,7 @@ function showQuarantine(){
 }
 
 // ════════════════════════════════════════
-// STORE-ACCOUNT BOX GATE (1.1.6 Task 5)
+// STORE-ACCOUNT BOX GATE
 // The unified feed and the 'store account' box (computeStoreProfit)
 // must agree on the same data set — tolerance 0 for counts, 0.01 EGP
 // for amounts — before the box is demoted to a reconciliation line.
@@ -449,7 +484,7 @@ function showQuarantine(){
 // compare unified vs console (direct counts over the cached docs);
 // the realised checks compare all three. The box's realised rule is
 // mirrored here (delivered AND cod_paid on amountDue —
-// computeStoreProfit's filter, Task 5b) and the mirror is
+// computeStoreProfit's filter) and the mirror is
 // self-checked against the box's own revenue: if
 // the box's rule ever changes, mirrorOk goes false and the gate
 // reports 'mirror-drift' instead of comparing the wrong thing.
@@ -462,7 +497,14 @@ function compareStoreGate(boxFn, products){
   var feed = (typeof App !== 'undefined' && App.projection) ? App.projection.buildUnifiedFeed() : null;
   if (!feed) return { pass: false, reason: 'projection-unavailable', checks: [] };
   var orders = storeOrders;
-  function isExcluded(o){ return o.status === 'cancelled' || o.status === 'expired'; }
+  function isExcluded(o){ return o.status === 'cancelled' || o.status === 'expired' || o.status === 'returned'; }
+  // The customers check compares the same population deriveCustomers
+  // sees: a returned order's customer is still a customer (1.1.8 item
+  // 5 — deriveCustomers skips cancelled/expired only), so the console
+  // side counts non-cancelled/non-expired orders, not the booked set
+  // above. Using `booked` here would undercount the console side by
+  // every returned-only customer and turn the gate red.
+  function isCustomerOrder(o){ return o.status !== 'cancelled' && o.status !== 'expired'; }
   // Canonical realised: delivered AND cod_paid (a delivered-but-unpaid
   // COD order is a debt, not collected cash).
   function isRealised(o){ return o.status === 'delivered' && o.paymentStatus === 'cod_paid'; }
@@ -477,7 +519,7 @@ function compareStoreGate(boxFn, products){
   var mirrorOk = Math.abs(mirrorRevenue - (boxRes.revenue || 0)) <= 0.01;
   var norm = (App.projection && App.projection.normalizePhone) ? App.projection.normalizePhone : function (p) { return String(p || ''); };
   var consolePhones = {};
-  booked.forEach(function (o) {
+  orders.filter(isCustomerOrder).forEach(function (o) {
     var c = o.customer || {};
     var k = norm(c.phone || o.phone || '');
     if (k) consolePhones[k] = true;
@@ -515,6 +557,10 @@ App.diagnostics = {
   clearNotifications: clearNotifs,
   toast,
   confirmAction,
+  confirmActionReason,
+  rejectConfirm,
+  isNotifOpen,
+  hideNotifPanel,
   getLog,
   saveLog,
   storeIdentity,

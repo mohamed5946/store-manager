@@ -1,4 +1,4 @@
-// Store Manager 1.1.6 — projection (Task 1).
+// Store Manager 1.1.6 — projection.
 // Converts one Firestore order document into the sale shape the
 // dashboard/sales/customers screens consume, and builds the unified
 // feed (local manual records + projected website orders). The unified
@@ -18,17 +18,16 @@
 // 'duplicate-skipped' line; a new run (rebuild after sync) re-projects
 // from the current order document, so status changes still flow.
 //
-// NOTE (flagged for the coordinator): firebase-store.js
-// computeStoreProfit counts an order as realised when delivered OR
-// cod_paid, and the design's "delivered or paid" parenthetical says
-// the same — this module follows the plan's canonical table
-// (delivered AND cod_paid) instead, because a delivered-but-unpaid
-// COD order is a debt, not collected cash. The Task 5 gate test
-// compares the two on the same fixtures and reports the difference.
+// NOTE: firebase-store.js computeStoreProfit counts an order as
+// realised when delivered AND cod_paid (firebase-store.js:219),
+// and this module follows the same canonical rule — a
+// delivered-but-unpaid COD order is a debt, not collected cash.
+// The gate test compares the two on the same fixtures and
+// reports the difference.
 globalThis.App = globalThis.App || {};
 
 var BOOKED_STATUSES = ['new', 'accepted', 'preparing', 'ready', 'in_transit', 'delivered'];
-var EXCLUDED_STATUSES = ['cancelled', 'expired'];
+var EXCLUDED_STATUSES = ['cancelled', 'expired', 'returned'];
 var COD_DEBT_PAYMENTS = ['cod_pending', 'cod_refused', 'cod_failed'];
 
 // STATUS_MAP: the single status-mapping table (website order status
@@ -43,6 +42,7 @@ var STATUS_MAP = {
   delivered: { booked: true, excluded: false },
   cancelled: { booked: false, excluded: true, reason: 'cancelled' },
   expired: { booked: false, excluded: true, reason: 'expired' },
+  returned: { booked: false, excluded: true, reason: 'returned' },
 };
 
 function classifyOrder(status, paymentStatus) {
@@ -99,7 +99,7 @@ function orderCustomer(o) {
 
 // ---- Projection log + quarantine ledger (in-memory) ----
 // The log records every duplicate-skip and quarantine entry; the
-// ledger holds one row per failed order (Task 2 renders it). Both
+// ledger holds one row per failed order (the reconciliation view renders it). Both
 // are capped so a rebuild-heavy session cannot grow them without
 // bound. Entries never carry secrets — ids and reason codes only.
 var _projectionLog = [];
@@ -185,6 +185,10 @@ function storeOrderToSale(orderDoc) {
       qty: qty,
       price: price,
       unitCost: unitCost,
+      // 1.1.8 item 9a (B1): a line stamped by the backfill keeps its
+      // flag so the profit stays "approximate" for it — today's cost
+      // is an estimate, not the cost at sale time.
+      backfilled: it.backfilled === true,
       subtotal: (it.subtotal != null) ? it.subtotal : qty * price,
     };
   });
@@ -209,7 +213,21 @@ function storeOrderToSale(orderDoc) {
   }).map(function (l) { return { productId: l.productId, name: l.name, qty: l.qty }; });
   var missingCount = (orderMissing != null) ? orderMissing
     : missingLines.reduce(function (a, l) { return a + (l.qty || 0); }, 0);
+  // 1.1.8 item 9a (B1): backfilled lines are approximate by
+  // construction — counted separately from missing-cost lines, with
+  // the same "approximate profit" treatment downstream.
+  var backfilledLines = lines.filter(function (l) { return l.backfilled; })
+    .map(function (l) { return { productId: l.productId, name: l.name, qty: l.qty }; });
+  var backfilledCount = backfilledLines.length;
   var d = orderDateValue(o.createdAt);
+  // 1.1.8 item 9b/11/21: the projected sale carries the
+  // delivery date and the due date (both nullable — deliveredAt is
+  // stamped at delivery, dueDate only exists on orders the program
+  // itself wrote). s.date stays createdAt: period revenue is dated
+  // by creation; the delivery date is used only for "collected
+  // today" in the day-close report and for overdue days.
+  var delD = orderDateValue(o.deliveredAt);
+  var dueD = orderDateValue(o.dueDate);
   var payStatus = o.paymentStatus === 'cod_paid' ? 'paid'
     : (o.status === 'delivered' ? 'unpaid' : 'pending');
   var sale = {
@@ -227,7 +245,7 @@ function storeOrderToSale(orderDoc) {
     lines: lines,
     // Legacy sale shape, so rDash / calcPr / rSales consume projected
     // sales exactly like manual ones.
-    items: lines.map(function (l) { return { productId: l.productId, qty: l.qty, unitPrice: l.price, unitCost: l.unitCost, subtotal: l.subtotal }; }),
+    items: lines.map(function (l) { return { productId: l.productId, qty: l.qty, unitPrice: l.price, unitCost: l.unitCost, backfilled: l.backfilled, subtotal: l.subtotal }; }),
     totals: { products: lineSum, deliveryFee: deliveryFee, amountDue: amountDue },
     deliveryFee: deliveryFee,
     amountDue: amountDue,
@@ -243,6 +261,14 @@ function storeOrderToSale(orderDoc) {
     missingCost: missingCount > 0,
     missingCostCount: missingCount,
     missingCostLines: missingLines,
+    backfilledCostCount: backfilledCount,
+    backfilledCostLines: backfilledLines,
+    deliveredAt: delD ? delD.toISOString() : null,
+    dueDate: dueD ? dueD.toISOString() : null,
+    // N4: the order's last-change stamp — buildCodDebts dates a
+    // 'paid' flip from it when the flip is first detected, instead
+    // of stamping the detection day.
+    updatedAt: (function () { var u = orderDateValue(o.updatedAt); return u ? u.toISOString() : null; })(),
     source: 'store',
   };
   _projectedById[key] = sale;
@@ -337,9 +363,13 @@ function buildUnifiedFeed() {
   var feedCustomers = (localCustomers || []).concat(deriveCustomers(localCustomers, cachedOrders));
   var missingLines = [];
   var missingCount = 0;
+  var backfilledLines = [];
+  var backfilledCount = 0;
   projected.forEach(function (s) {
     missingCount += s.missingCostCount || 0;
     (s.missingCostLines || []).forEach(function (l) { missingLines.push({ orderId: s.orderId, productId: l.productId, name: l.name, qty: l.qty }); });
+    backfilledCount += s.backfilledCostCount || 0;
+    (s.backfilledCostLines || []).forEach(function (l) { backfilledLines.push({ orderId: s.orderId, productId: l.productId, name: l.name, qty: l.qty }); });
   });
   var localAmount = (localSales || []).reduce(function (a, s) { return a + (s.total || 0); }, 0);
   var projectedAmount = projected.reduce(function (a, s) { return a + (s.amountDue || 0); }, 0);
@@ -353,6 +383,8 @@ function buildUnifiedFeed() {
     excluded: excluded,
     missingCostCount: missingCount,
     missingCostLines: missingLines,
+    backfilledCostCount: backfilledCount,
+    backfilledCostLines: backfilledLines,
     splits: {
       local: { count: (localSales || []).length, amount: localAmount },
       projected: { count: projected.length, amount: projectedAmount },
@@ -362,7 +394,7 @@ function buildUnifiedFeed() {
   };
 }
 
-// ---- Reconciliation (Task 2) ----
+// ---- Reconciliation ----
 // Every live order appears exactly once: projected, explicitly
 // excluded with its reason (cancelled/expired), or failed (quarantine).
 // A duplicated document (same clientOrderId twice) is one row — the
@@ -388,7 +420,7 @@ function buildReconciliation() {
   };
 }
 
-// ---- Per-KPI source splits with drill-down (Task 2) ----
+// ---- Per-KPI source splits with drill-down ----
 // Each split carries its contributing records with their source IDs
 // (local sale id / Firestore clientOrderId), so any KPI number can be
 // traced back to the records that made it.
@@ -398,10 +430,18 @@ function kpiSourceSplit(metric) {
   var localCustomers = (typeof customers !== 'undefined') ? customers : [];
   function saleRecs(list) {
     return (list || []).map(function (s) {
-      return { id: (s.source === 'store') ? (s.orderId || '') : (s.id || ''), source: s.source || 'local', sourceOrderId: s.sourceOrderId || '', customer: s.customerName || '', amount: s.total || 0, date: s.date || '' };
+      return { id: (s.source === 'store') ? (s.orderId || '') : (s.id || ''), source: s.source || 'local', sourceOrderId: s.sourceOrderId || '', customer: s.customerName || '', amount: collectedAmt(s), date: s.date || '' };
     });
   }
-  function sum(list) { return (list || []).reduce(function (a, s) { return a + (s.total || 0); }, 0); }
+  // 1.1.8 item 9b (M9.7): the revenue split counts collected money
+  // only — the same definition as js/money.js. The drill-down
+  // separates realised from credit by the record's amount (0 for an
+  // open credit sale).
+  function collectedAmt(s) {
+    if (typeof saleCollectedAmount === 'function') return saleCollectedAmount(s);
+    return s.total || 0;
+  }
+  function sum(list) { return (list || []).reduce(function (a, s) { return a + collectedAmt(s); }, 0); }
   var out = { metric: metric };
   if (metric === 'customers') {
     var derived = deriveCustomers(localCustomers, (typeof storeOrders !== 'undefined') ? storeOrders : []);

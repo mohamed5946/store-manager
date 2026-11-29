@@ -34,8 +34,14 @@ function saveAll(){
     localStorage.setItem(STORE_KEY,JSON.stringify(d));
     localStorage.setItem('sb_data_v1',JSON.stringify(d));
   }catch(e){}
-  // حفظ كل البيانات في الملفات عبر Electron
-  if(window.api?.writeLocalSnapshot){
+  // Backup/restore lock (1.1.8 item 13): while a backup or restore
+  // runs, localStorage still updates synchronously, but the disk
+  // snapshot write is deferred until the lock lifts — otherwise a
+  // save mid-backup would mix a newer disk state into a frozen
+  // backup payload. backup.js flushes the pending write on unlock.
+  if(globalThis.__backupLock){
+    globalThis.__backupSnapshotPending=true;
+  } else if(window.api?.writeLocalSnapshot){
     window.api.writeLocalSnapshot({
       products,sales,purchases,customers,suppliers,returns,expenses,orders
     })?.catch?.(e=>console.warn('local snapshot failed',e));
@@ -207,7 +213,7 @@ function showPage(p){
     });
   }
   const ni=document.querySelector(`[data-p="${p}"]`);if(ni)ni.classList.add('active');
-  ({dashboard:rDash,inventory:rProds,sales:rSales,purchases:rPurchs,customers:rCusts,suppliers:rSups,returns:rRets,profits:()=>{calcPr();},expenses:rExps,settings:applyCfg,orders:()=>{ if(storeOrdersSource==='store'){ rStoreOrders(); runStoreSweep(); } else rOrders(); },activitylog:rFullActLog,team:rTeam,templates:rStoreTemplates,feedback:rStoreFeedback,incomplete:rIncompleteOrders,'website-products':rWebsiteProducts,'website-categories':rWebsiteCategories,'website-homepage':()=>{ renderWebsiteSettings(true); },'website-preview':()=>{ reloadWebsitePreview(); }})[p]?.();
+  ({dashboard:rDash,inventory:rProds,sales:rSales,purchases:rPurchs,customers:rCusts,suppliers:rSups,returns:rRets,profits:()=>{calcPr();},debts:rDebts,expenses:rExps,settings:applyCfg,updates:renderUpdatesPage,orders:()=>{ if(storeOrdersSource==='store'){ rStoreOrders(); runStoreSweep(); } else rOrders(); },activitylog:rFullActLog,shortcuts:renderShortcutsPage,team:rTeam,templates:rStoreTemplates,feedback:rStoreFeedback,incomplete:rIncompleteOrders,'website-products':rWebsiteProducts,'website-categories':rWebsiteCategories,'website-homepage':()=>{ renderWebsiteSettings(true); },'website-preview':()=>{ reloadWebsitePreview(); }})[p]?.();
 }
 
 // ════════════════════════════════════════
@@ -293,14 +299,90 @@ const statusClass={pending:'ds-pend',shipped:'ds-ship',delivered:'ds-done',late:
 // MODALS
 // ════════════════════════════════════════
 function closeM(id){$(id).classList.add('hidden');}
-document.querySelectorAll('.mo').forEach(el=>el.addEventListener('click',e=>{if(e.target===el)el.classList.add('hidden');}));
+// 1.1.8 item 14: one Esc path for every overlay, top layer first —
+// one press closes exactly one layer, never all of them at once.
+// Order: menus popup, Spotlight, confirm dialog (a close without the
+// confirm button counts as a refusal), tour, topmost modal, FAB /
+// notifications, shortcuts overlay. Nothing happens when no layer
+// is open. Returns true when it closed something.
+// Open-state is read from JS flags and from the open-modals list,
+// never from a bare getElementById: stub-DOM worlds fabricate an
+// element for any id, so a class check there would read "open" for
+// a layer that was never shown.
+function closeTopLayer(){
+  if(window.Menus&&window.Menus.closeTopPopup&&window.Menus.closeTopPopup()) return true;
+  if(typeof spotlightOpen!=='undefined'&&spotlightOpen){ closeSpotlight(); return true; }
+  var open=[];
+  try{ open=document.querySelectorAll('.mo:not(.hidden)')||[]; }catch(e){ open=[]; }
+  var find=function(id){ for(var i=0;i<open.length;i++){ if(open[i]&&open[i].id===id) return open[i]; } return null; };
+  var mc=find('mConfirm');
+  if(mc){
+    mc.classList.add('hidden');
+    if(typeof rejectConfirm==='function') rejectConfirm();
+    else if(typeof _confirmReject==='function') _confirmReject();
+    return true;
+  }
+  var md=find('mDeleteConfirm');
+  if(md){
+    if(typeof closeDeleteConfirm==='function') closeDeleteConfirm(false);
+    else { if(typeof _deleteConfirmReject==='function') _deleteConfirmReject(); md.classList.add('hidden'); }
+    return true;
+  }
+  try{
+    if(typeof App!=='undefined'&&App.auth&&typeof App.auth.isTourActive==='function'&&App.auth.isTourActive()){
+      App.auth.endTour(true); return true;
+    }
+  }catch(e){}
+  // N7: the daily summary closes through closeDailySummary() (which
+  // blurs the focused button), not through the generic hide — Esc
+  // must match the Enter path, not leave focus on a hidden button.
+  if(open&&open.length){
+    var top=open[open.length-1];
+    if(top&&top.id==='mDailySummary'&&typeof closeDailySummary==='function'){ closeDailySummary(); return true; }
+    // Hide the element itself, not closeM(top.id): a stub-world
+    // modal may have no id, and closeM would fabricate a new one.
+    if(top&&top.classList) top.classList.add('hidden');
+    return true;
+  }
+  if(typeof fabOpen!=='undefined'&&fabOpen){ closeFab(); return true; }
+  try{
+    if(typeof App!=='undefined'&&App.diagnostics&&typeof App.diagnostics.isNotifOpen==='function'&&App.diagnostics.isNotifOpen()){
+      if(typeof App.diagnostics.hideNotifPanel==='function') App.diagnostics.hideNotifPanel();
+      else $('notifPanel').classList.add('hidden');
+      return true;
+    }
+  }catch(e){}
+  if(typeof isKbOverlayOpen==='function'&&isKbOverlayOpen()){
+    if(typeof closeKbOverlay==='function') closeKbOverlay();
+    else $('kbOverlay').classList.add('hidden');
+    return true;
+  }
+  return false;
+}
+// 1.1.8 item 7: a backdrop click on the confirm modal rejects the
+// pending confirmAction (same as the Cancel button) — before this fix
+// the modal hid while its promise hung forever.
+document.querySelectorAll('.mo').forEach(el=>el.addEventListener('click',e=>{if(e.target===el){if(el.id==='mConfirm'){ if(typeof rejectConfirm==='function') rejectConfirm(); else if(typeof _confirmReject==='function')_confirmReject(); }if(el.id==='mDeleteConfirm'&&typeof _deleteConfirmReject==='function')_deleteConfirmReject();el.classList.add('hidden');}}));
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape'){
-    // A menus.js popup closes first; the modal underneath stays.
-    if(window.Menus&&window.Menus.closeTopPopup&&window.Menus.closeTopPopup()) return;
-    document.querySelectorAll('.mo:not(.hidden)').forEach(el=>el.classList.add('hidden'));
-    closeSpotlight();closeFab();
-    $('notifPanel').classList.add('hidden');
+  if(e.key==='Escape'){ closeTopLayer(); }
+  // 1.1.8 item 8: Enter closes the daily summary when its "start"
+  // button has the focus (or the focus is on the modal body). A
+  // focused task row is left alone: the button's own Enter fires
+  // its link instead of closing the modal.
+  if(e.key==='Enter'){
+    var openMods=[];
+    try{ openMods=document.querySelectorAll('.mo:not(.hidden)')||[]; }catch(err){ openMods=[]; }
+    var sumOpen=false;
+    for(var mi=0;mi<openMods.length;mi++){ if(openMods[mi]&&openMods[mi].id==='mDailySummary'){ sumOpen=true; break; } }
+    if(sumOpen){
+      var t=e.target;
+      var onTask=t&&t.closest?t.closest('[data-task]'):null;
+      if(!onTask&&(t===$('dailyStartBtn')||t===document.body)){
+        e.preventDefault();
+        if(typeof closeDailySummary==='function') closeDailySummary();
+        else closeM('mDailySummary');
+      }
+    }
   }
   // Cmd+K or Ctrl+K  spotlight
   if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();openSpotlight();}
@@ -315,43 +397,138 @@ document.addEventListener('keydown',e=>{
 // SPOTLIGHT SEARCH
 // ════════════════════════════════════════
 let spIdx=-1;
+let spotlightOpen=false;
 function openSpotlight(){
   $('spotlight').classList.remove('hidden');
+  spotlightOpen=true;
   $('spInput').value='';
   spSearch('');
   setTimeout(()=>$('spInput').focus(),50);
 }
 function closeSpotlight(){
   $('spotlight').classList.add('hidden');
+  spotlightOpen=false;
   spIdx=-1;
 }
 $('spotlight').addEventListener('click',e=>{if(e.target.id==='spotlight')closeSpotlight();});
 
+// 1.1.8 item 14: Arabic-insensitive matching for Spotlight —
+// diacritics and tatweel are dropped, hamza forms collapse to bare
+// alef, alef maksura to yeh, teh marbuta to heh (search-only: the
+// teh/heh merge can false-positive, e.g. "مدرسه" also finds
+// "مدرسة", which is accepted for search).
+function normalizeArabic(s){
+  return String(s||'').toLowerCase()
+    .replace(/[\u064B-\u0652\u0640]/g,'')
+    .replace(/[\u0623\u0625\u0622\u0671]/g,'\u0627')
+    .replace(/\u0624/g,'\u0648')
+    .replace(/\u0626/g,'\u064A')
+    .replace(/\u0649/g,'\u064A')
+    .replace(/\u0629/g,'\u0647');
+}
+// Phone matching in one form: digits only, a leading 20 country
+// code folded back to the local 01 form. Prefers the factory's
+// normalizeEgyptianMobile when it is loaded.
+function normalizePhone(s){
+  var F=(typeof window!=='undefined'&&window.StoreFBFactory)?window.StoreFBFactory:null;
+  if(F&&typeof F.normalizeEgyptianMobile==='function'){
+    try{ return F.normalizeEgyptianMobile(s); }catch(e){}
+  }
+  var digits=String(s||'').replace(/\D/g,'');
+  if(digits.length===12&&digits.indexOf('20')===0) return '0'+digits.slice(2);
+  return digits;
+}
+
 function spSearch(q){
   spIdx=-1;
-  const ql=q.toLowerCase().trim();
+  const ql=normalizeArabic(q).trim();
+  const qp=normalizePhone(q);
   const res=[];
+  const hasQ=!!ql;
 
-  // nav shortcuts
-  if(!ql||'dashboard لوحة التحكم'.includes(ql)) res.push({type:'nav',ico:'chart',name:isArabic?'لوحة التحكم':'Dashboard',sub:'',page:'dashboard'});
-  if(!ql||'sales مبيعات فواتير'.includes(ql)) res.push({type:'nav',ico:'cart',name:isArabic?'فواتير البيع':'Sales',sub:'',page:'sales'});
-  if(!ql||'inventory مخزون منتجات'.includes(ql)) res.push({type:'nav',ico:'box',name:isArabic?'المنتجات':'Inventory',sub:'',page:'inventory'});
-  if(!ql||'orders طلبات توصيل'.includes(ql)) res.push({type:'nav',ico:'truck',name:isArabic?'الطلبات':'Orders',sub:'',page:'orders'});
-  if(!ql||'profits أرباح'.includes(ql)) res.push({type:'nav',ico:'money',name:isArabic?'الأرباح':'Profits',sub:'',page:'profits'});
+  // Page keywords: Arabic + English, one explicit string per page
+  // (same pattern as the old five). Capped at 8, never unbounded.
+  const pages=[
+    {k:'dashboard لوحة التحكم الرئيسية',page:'dashboard',ico:'chart',ar:'لوحة التحكم',en:'Dashboard'},
+    {k:'sales مبيعات فواتير بيع',page:'sales',ico:'cart',ar:'فواتير البيع',en:'Sales'},
+    {k:'inventory مخزون منتجات',page:'inventory',ico:'box',ar:'المنتجات',en:'Inventory'},
+    {k:'orders طلبات توصيل',page:'orders',ico:'truck',ar:'الطلبات',en:'Orders'},
+    {k:'incomplete ناقصة طلبات غير مكتملة مسودات',page:'incomplete',ico:'phone',ar:'طلبات ناقصة',en:'Incomplete orders'},
+    {k:'customers عملاء',page:'customers',ico:'user',ar:'العملاء',en:'Customers'},
+    {k:'suppliers موردون',page:'suppliers',ico:'truck',ar:'الموردون',en:'Suppliers'},
+    {k:'returns مرتجعات',page:'returns',ico:'undo',ar:'المرتجعات',en:'Returns'},
+    {k:'profits أرباح تقارير',page:'profits',ico:'money',ar:'الأرباح',en:'Profits'},
+    {k:'debts ديون مستحقة',page:'debts',ico:'dot-r',ar:'الديون',en:'Debts'},
+    {k:'expenses مصروفات',page:'expenses',ico:'wallet',ar:'المصروفات',en:'Expenses'},
+    {k:'purchases مشتريات فواتير شراء',page:'purchases',ico:'box',ar:'فواتير الشراء',en:'Purchases'},
+    {k:'templates قوالب المتجر',page:'templates',ico:'grid',ar:'قوالب المتجر',en:'Store templates'},
+    {k:'feedback شكاوى اقتراحات رسائل',page:'feedback',ico:'chat',ar:'الشكاوى والاقتراحات',en:'Feedback'},
+    {k:'website-products منتجات الموقع',page:'website-products',ico:'box',ar:'منتجات الموقع',en:'Website products'},
+    {k:'website-categories فئات الموقع اقسام',page:'website-categories',ico:'grid',ar:'فئات الموقع',en:'Website categories'},
+    {k:'website-homepage الرئيسية والتصميم',page:'website-homepage',ico:'grid',ar:'الرئيسية والتصميم',en:'Homepage & design'},
+    {k:'website-preview معاينة الموقع',page:'website-preview',ico:'grid',ar:'معاينة الموقع',en:'Website preview'},
+    {k:'settings إعدادات',page:'settings',ico:'grid',ar:'الإعدادات',en:'Settings'},
+    {k:'updates تحديثات إصدار جديد',page:'updates',ico:'grid',ar:'التحديثات',en:'Updates'},
+    {k:'team فريق صلاحيات أعضاء',page:'team',ico:'users',ar:'الفريق',en:'Team'},
+    {k:'activitylog سجل النشاط',page:'activitylog',ico:'grid',ar:'سجل النشاط',en:'Activity log'},
+    {k:'shortcuts اختصارات لوحة مفاتيح كيبورد',page:'shortcuts',ico:'keyboard',ar:'الاختصارات',en:'Shortcuts'},
+  ];
+  pages.forEach(function(p){
+    if(!hasQ||normalizeArabic(p.k).includes(ql)) res.push({type:'nav',ico:p.ico,name:isArabic?p.ar:p.en,sub:'',page:p.page});
+  });
+  const navRes=res.splice(0,8);
+  res.length=0;
+  res.push.apply(res,navRes);
+
+  // Store orders: id, customer name, phone, status. Name and phone
+  // only in the subtitle — never the full address. The customer is
+  // read through storeCust() (js/customers.js): live orders carry
+  // FLAT customerName/customerPhone (manual PC, Flutter, website) —
+  // a nested o.customer block exists only on old orders, so reading
+  // it alone finds no real order by name/phone (B1). Status matches
+  // on the English status and on the Arabic status label.
+  if(hasQ) (typeof storeOrders!=='undefined'?storeOrders:[]).filter(function(o){
+    var c=(typeof storeCust==='function')?storeCust(o):(o.customer||{});
+    var stLbl=(typeof STORE_STATUS_LABEL!=='undefined'&&STORE_STATUS_LABEL)?(STORE_STATUS_LABEL[o.status||'new']||''):'';
+    return String(o.id||'').toLowerCase().includes(ql)
+      || normalizeArabic(c.name||'').includes(ql)
+      || (qp&&normalizePhone(c.phone||'').includes(qp))
+      || normalizeArabic(stLbl).includes(ql)
+      || String(o.status||'').toLowerCase().includes(ql);
+  }).slice(0,5).forEach(function(o){
+    var c=(typeof storeCust==='function')?storeCust(o):(o.customer||{});
+    res.push({type:'storeOrder',ico:'truck',name:'#'+String(o.id||'').slice(-6)+' — '+(c.name||'—'),sub:((o.status||'new')+' · '+curr(o.amountDue!=null?o.amountDue:(o.total||0))),page:'orders'});
+  });
+
+  // Incomplete drafts: name / phone.
+  if(hasQ) (typeof storeDrafts!=='undefined'?storeDrafts:[]).filter(function(d){
+    return normalizeArabic(d.name||'').includes(ql)
+      || (qp&&normalizePhone(d.phone||'').includes(qp));
+  }).slice(0,5).forEach(function(d){
+    res.push({type:'draft',ico:'phone',name:d.name||'—',sub:(d.phone||'')+((d.cart||[]).length?' · '+(d.cart||[]).length+' صنف':''),page:'incomplete'});
+  });
 
   // customers
-  if(ql) customers.filter(c=>c.name?.toLowerCase().includes(ql)||c.phone?.includes(q)).slice(0,4)
+  if(hasQ) customers.filter(c=>normalizeArabic(c.name||'').includes(ql)||(qp&&normalizePhone(c.phone||'').includes(qp))).slice(0,4)
     .forEach(c=>res.push({type:'customer',ico:'user',name:c.name,sub:c.phone||c.email||'',page:'customers'}));
 
-  // products
-  if(ql) products.filter(p=>p.name?.toLowerCase().includes(ql)||p.code?.toLowerCase().includes(ql)).slice(0,4)
-    .forEach(p=>res.push({type:'product',ico:'tag',name:p.name,sub:`${p.stock||0} ${p.unit||'قطعة'} — ${curr(p.price)}`,page:'inventory'}));
+  // products: local + store products, by name or code
+  if(hasQ){
+    products.filter(p=>normalizeArabic(p.name||'').includes(ql)||String(p.code||'').toLowerCase().includes(ql)).slice(0,4)
+      .forEach(p=>res.push({type:'product',ico:'tag',name:p.name,sub:`${p.stock||0} ${p.unit||'قطعة'} — ${curr(p.price)}`,page:'inventory'}));
+    (typeof storeProducts!=='undefined'?storeProducts:[]).filter(p=>normalizeArabic(p.name||'').includes(ql)||String(p.code||p.sku||'').toLowerCase().includes(ql)).slice(0,4)
+      .forEach(p=>res.push({type:'product',ico:'tag',name:p.name,sub:`${p.stock||0} — ${curr(p.price||0)}`,page:'inventory'}));
+  }
 
   // sales invoices
-  if(ql) sales.filter(s=>s.id?.includes(q)||s.customerName?.toLowerCase().includes(ql)).slice(0,3)
-    .forEach(s=>res.push({type:'invoice',ico:'receipt',name:`فاتورة #${s.id?.slice(-6)}`,sub:`${s.customerName||'نقدي'} — ${curr(s.total)}`,page:'sales'}));
+  if(hasQ) sales.filter(s=>String(s.id||'').includes(q)||normalizeArabic(s.customerName||'').includes(ql)).slice(0,3)
+    .forEach(s=>res.push({type:'invoice',ico:'receipt',name:`فاتورة #${String(s.id||'').slice(-6)}`,sub:`${s.customerName||'نقدي'} — ${curr(s.total)}`,page:'sales'}));
 
-  const typeLabel={nav:isArabic?'صفحات':'Pages',customer:isArabic?'عملاء':'Customers',product:isArabic?'منتجات':'Products',invoice:isArabic?'فواتير':'Invoices'};
+  // suppliers
+  if(hasQ) suppliers.filter(s=>normalizeArabic(s.name||'').includes(ql)||(qp&&normalizePhone(s.phone||'').includes(qp))).slice(0,4)
+    .forEach(s=>res.push({type:'supplier',ico:'truck',name:s.name,sub:s.phone||'',page:'suppliers'}));
+
+  const typeLabel={nav:isArabic?'صفحات':'Pages',storeOrder:isArabic?'طلبات متجر':'Store orders',draft:isArabic?'طلبات ناقصة':'Incomplete',customer:isArabic?'عملاء':'Customers',product:isArabic?'منتجات':'Products',invoice:isArabic?'فواتير':'Invoices',supplier:isArabic?'موردين':'Suppliers'};
   const groups={};
   res.forEach(r=>{(groups[r.type]=groups[r.type]||[]).push(r);});
 
@@ -524,7 +701,9 @@ function enableQuickEdit(tbodyId, fields, saveCallback){
     inp.addEventListener('blur',commit);
     inp.addEventListener('keydown',e2=>{
       if(e2.key==='Enter'){e2.preventDefault();inp.blur();}
-      if(e2.key==='Escape'){inp.value=original;inp.blur();}
+      // 1.1.8 item 14: Esc cancels the edit only — it must not
+      // bubble up to closeTopLayer() and close the modal as well.
+      if(e2.key==='Escape'){e2.stopPropagation();inp.value=original;inp.blur();}
     });
   });
 }
@@ -533,10 +712,17 @@ function initQuickEdits(){
   // Products quick edit
   enableQuickEdit('pList',['name','price','stock'],(id,field,val)=>{
     const p=products.find(x=>x.id===id); if(!p) return;
+    // 1.1.8 item 17: the old value is read BEFORE the assignment —
+    // quick edit never goes through saveProd, so this is the only
+    // place a price change here can be recorded.
+    const oldVal=(field==='price')?p.price:undefined;
     if(field==='price'||field==='stock') p[field]=parseFloat(val)||0;
     else p[field]=val;
     saveAll(); toast(`${icOrDot('check')} تم تحديث ${field==='name'?'الاسم':field==='price'?'السعر':'المخزون'}`);
     logActivity('تعديل سريع',`منتج @${id}`);
+    if(field==='price'&&typeof recordPriceChange==='function'){
+      try { recordPriceChange({ productId: id, productName: p.name, field: 'price', from: oldVal, to: p.price, source: 'quick-edit' }); } catch (e) {}
+    }
   });
   // Customers quick edit
   enableQuickEdit('cList',['name','phone','email'],(id,field,val)=>{
@@ -560,8 +746,11 @@ document.addEventListener('keydown',e=>{
 
   const k=e.key.toUpperCase();
 
-  // ?  shortcuts overlay
-  if(e.key==='?'&&!e.shiftKey){ $('kbOverlay').classList.remove('hidden'); return; }
+  // ?  shortcuts overlay — accepts both the Latin '?' and the
+  // Arabic '؟' (U+061F), with or without Shift: the old condition
+  // (!e.shiftKey) could never fire, since '?' needs Shift on
+  // standard layouts and the Arabic key produces '؟', not '?'.
+  if(e.key==='?'||e.key==='؟'){ if(typeof openKbOverlay==='function') openKbOverlay(); else $('kbOverlay').classList.remove('hidden'); return; }
 
   // N  new sale
   if(k==='N'&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey){
@@ -594,10 +783,10 @@ document.addEventListener('keydown',e=>{
   }
 });
 
-// close kb overlay on ESC (handled in existing keydown, add to kbOverlay)
-document.getElementById('kbOverlay').addEventListener('keydown',e=>{
-  if(e.key==='Escape') $('kbOverlay').classList.add('hidden');
-});
+// 1.1.8 item 14: the kbOverlay Esc listener lived on the overlay
+// itself, which has no focusable children, so it almost never fired.
+// Esc for the overlay is step 7 of closeTopLayer() now — no separate
+// listener here.
 
 // ════════════════════════════════════════
 // START — Splash → Store login → App
@@ -646,6 +835,9 @@ App.core = {
   toggleFab,
   closeFab,
   closeM,
+  closeTopLayer,
+  normalizeArabic,
+  normalizePhone,
   openSpotlight,
   closeSpotlight,
   spSearch,

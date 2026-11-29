@@ -1,4 +1,4 @@
-// Store Manager 1.1.6 — waybill data page (Task 6).
+// Store Manager 1.1.6 — waybill data page.
 // The waybill data page owns the data printed on every waybill:
 // brand name, delivery-company name, contact phone. Set once,
 // printed on every waybill. Storage: Firestore storeSettings/waybill

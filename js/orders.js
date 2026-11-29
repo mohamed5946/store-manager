@@ -310,6 +310,21 @@ async function saveStoreOrder(){
       seenPrices: seenPrices,
       seenTotal: Math.round(seenTotal*100)/100
     };
+    // 1.1.8 item 16: warn on a duplicate before any write. "إلغاء"
+    // leaves the form open with its data; an override rides the
+    // input into the create audit (best-effort) + the activity log.
+    if (typeof buildManualOrderCandidate === 'function' && typeof checkOrderDuplicate === 'function') {
+      const dupCandidate = buildManualOrderCandidate({ phone: phone, items: items, seenPrices: seenPrices });
+      let dup = null;
+      try { dup = await checkOrderDuplicate(dupCandidate, fb); } catch (e) { dup = null; }
+      if (dup) {
+        let proceed = false;
+        try { proceed = await confirmDuplicateSave(dup); } catch (e) { proceed = false; }
+        if (!proceed) return;
+        input.duplicateOverride = true;
+        input.duplicateOf = dup.id;
+      }
+    }
     const res=await fb.createManualOrder(input);
     // Attach the ERP-side metadata the callable does not store (the
     // sale link + the delivery dates the form keeps) in one audited
@@ -327,6 +342,9 @@ async function saveStoreOrder(){
     closeM('mOrder');
     toast('تم إنشاء الطلب في المتجر');
     SFX.success();
+    if (input.duplicateOverride && res && res.order && res.order.id && typeof logDuplicateOverride === 'function') {
+      try { logDuplicateOverride(res.order.id, input.duplicateOf); } catch (e) {}
+    }
     if(storeOrdersSource==='store') rStoreOrders();
   }catch(e){
     // A price move re-renders the form rows from the website catalog
@@ -373,16 +391,18 @@ function rStoreOrders(){
   // report strip (same shape as the local one, from the store orders)
   const total=storeOrders.length;
   const del=storeOrders.filter(function(o){return o.status==='delivered';}).length;
-  const undel=storeOrders.filter(function(o){return o.status!=='delivered'&&o.status!=='cancelled'&&o.status!=='expired';}).length;
+  const ret=storeOrders.filter(function(o){return o.status==='returned';}).length;
+  const undel=storeOrders.filter(function(o){return o.status!=='delivered'&&o.status!=='cancelled'&&o.status!=='expired'&&o.status!=='returned';}).length;
   const pend=storeOrders.filter(function(o){return o.status==='new';}).length;
   const rate=total?Math.round((del/total)*100):0;
-  $('storeOrdReport').innerHTML=`<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:4px">
+  $('storeOrdReport').innerHTML=`<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:4px">
     <div class="sc cg" style="padding:14px 16px;cursor:default"><div class="sc-iw" style="width:36px;height:36px;font-size:18px;margin-bottom:8px">${icOrDot('check')}</div><div class="sc-v" style="font-size:18px">${del}</div><div class="sc-l">تم التوصيل</div><div class="sc-bar"></div></div>
+    <div class="sc co" style="padding:14px 16px;cursor:default"><div class="sc-iw" style="width:36px;height:36px;font-size:18px;margin-bottom:8px">${icOrDot('undo')}</div><div class="sc-v" style="font-size:18px">${ret}</div><div class="sc-l">مرتجع</div><div class="sc-bar"></div></div>
     <div class="sc cr" style="padding:14px 16px;cursor:default"><div class="sc-iw" style="width:36px;height:36px;font-size:18px;margin-bottom:8px">${icOrDot('clock')}</div><div class="sc-v mr" style="font-size:18px">${undel}</div><div class="sc-l">غير مستلمة</div><div class="sc-bar"></div></div>
     <div class="sc co" style="padding:14px 16px;cursor:default"><div class="sc-iw" style="width:36px;height:36px;font-size:18px;margin-bottom:8px">${icOrDot('star')}</div><div class="sc-v" style="font-size:18px">${pend}</div><div class="sc-l">جديدة</div><div class="sc-bar"></div></div>
     <div class="sc cb" style="padding:14px 16px;cursor:default"><div class="sc-iw" style="width:36px;height:36px;font-size:18px;margin-bottom:8px">${icOrDot('chart')}</div><div class="sc-v mb" style="font-size:18px">${rate}%</div><div class="sc-l">نسبة التوصيل</div><div class="sc-bar"></div></div>
   </div>`;
-  // 1.1.6 Task 2: reconciliation summary strip — every live order
+  // Reconciliation summary strip — every live order
   // accounted for once: projected / excluded / failed. The button
   // opens the full reconciliation view (showReconciliation).
   try{
@@ -414,7 +434,7 @@ function rStoreOrders(){
       <td style="font-weight:700">${storeCust(o).name||'-'}<br><span style="font-weight:400;font-size:11px;color:var(--t3)">${storeCust(o).phone||''}</span>${storeCust(o).email?`<br><span style="font-weight:400;font-size:11px;color:var(--t3)">${storeCust(o).email}</span>`:''}</td>
       <td style="font-size:12px">${items||'-'}</td>
       <td class="mn-t mo2">${curr(o.amountDue!=null?o.amountDue:(o.total||0))}</td>
-      <td><span class="ds ${STORE_STATUS_CLASS[st]||'ds-pend'}"><span class="ds-dot"></span>${STORE_STATUS_LABEL[st]||st}</span>
+      <td><span class="ds ${STORE_STATUS_CLASS[st]||'ds-pend'}"><span class="ds-dot"></span>${STORE_STATUS_LABEL[st]||st}</span>${st==='delivered'&&typeof returnBadgeHtml==='function'?'<br>'+returnBadgeHtml(o):''}
         ${next.length?`<br><select style="margin-top:6px;padding:4px 8px;font-size:11px" onchange="setStoreOrderStatus('${o.id}','${st}',this.value)"><option value="">نقل إلى…</option>${next.map(function(n){return `<option value="${n}">${STORE_STATUS_LABEL[n]||n}</option>`;}).join('')}</select>`:''}
       </td>
       <td><select style="padding:4px 8px;font-size:11px" onchange="setStoreOrderPayment('${o.id}','${pay}',this.value)">${['cod_pending','cod_paid','cod_refused','cod_failed'].map(function(p){return `<option value="${p}"${p===pay?' selected':''}>${STORE_PAY_LABEL[p]}</option>`;}).join('')}</select></td>
@@ -425,6 +445,8 @@ function rStoreOrders(){
         <button class="ra view" onclick="showStoreOrderDetail('${o.id}')" title="التفاصيل">${icOrDot('eye')}</button>
         <button class="ra view" onclick="printStoreOrder('${o.id}')" title="طباعة الفاتورة">${icOrDot('printer')}</button>
         <button class="ra view" onclick="printWaybill('${o.id}')" title="بوليصة شحن">${icOrDot('truck')}</button>
+        ${typeof orderWhatsAppButtonHtml==='function'?orderWhatsAppButtonHtml(o):''}
+        ${typeof orderDeleteButtonHtml==='function'?orderDeleteButtonHtml(o):''}
       </div></td>
     </tr>`;
   }).join(''):'<tr><td colspan="10">'+es(icOrDot('truck'),'لا توجد طلبات من المتجر')+'</td></tr>';
@@ -433,7 +455,7 @@ function rStoreOrders(){
     listEl.querySelectorAll('select').forEach(function(s){window.Menus.enhanceSelect(s);});
   }
   // undelivered report
-  const und=storeOrders.filter(function(o){return o.status!=='delivered'&&o.status!=='cancelled'&&o.status!=='expired';});
+  const und=storeOrders.filter(function(o){return o.status!=='delivered'&&o.status!=='cancelled'&&o.status!=='expired'&&o.status!=='returned';});
   $('storeUndelList').innerHTML=und.length?und.map(function(o){
     return`<tr>
       <td><span class="ci">#${String(o.id||'').slice(-6)}</span></td>
@@ -451,7 +473,45 @@ async function setStoreOrderStatus(id,from,to){
   if(!o) return;
   const prevStatus=o.status||'new';
   if(prevStatus===to) return;
-  // 1.1.6 Task 3: no direct Firestore write — the change is recorded
+  // 1.1.8 items 5/7: the return gate runs BEFORE the optimistic edit —
+  // a refused late return must leave the cache untouched, and a late
+  // return that is approved rides the outbox with returnOverride set.
+  var returnOverride=false;
+  var returnReason='';
+  if(to==='returned'){
+    if(typeof returnWindow!=='function'){
+      // returns.js failed to load: fail closed, never a blind return.
+      try{ if(typeof logActivity==='function') logActivity('return-blocked', id+' returns.js missing'); }catch(e){}
+      toast('تعذر التحقق من مهلة الاسترجاع','err');
+      rStoreOrders();
+      return;
+    }
+    var win=returnWindow(o);
+    if(win.state!=='within'){
+      if(typeof canOverrideReturn==='function'&&canOverrideReturn()){
+        var ok=false;
+        try{ ok=await confirmAction(RETURN_LATE_WARNING,{title:'انتهت مهلة الاسترجاع',ok:'أوافق على الاسترجاع',reason:'سبب الاسترجاع (اختياري)'}); }catch(e){ ok=false; }
+        if(!ok){ rStoreOrders(); return; }
+        returnOverride=true;
+        if(typeof confirmActionReason==='function') returnReason=confirmActionReason();
+      }else{
+        try{ if(typeof logActivity==='function') logActivity('return-denied', id+' late return denied (not owner/admin)', {category:'orders', entityId:id, fields:{from:prevStatus, to:to}}); }catch(e){}
+        if(typeof showInfoModal==='function') showInfoModal('انتهت مهلة الاسترجاع','<div style="font-size:13px;line-height:1.9">'+RETURN_LATE_WARNING+'<br>'+RETURN_OVERRIDE_DENIED+'</div><div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn btn-p" onclick="closeM(\'mInfo\')">فهمت</button></div>');
+        else toast(RETURN_OVERRIDE_DENIED,'err');
+        rStoreOrders();
+        return;
+      }
+    }else{
+      // M4 (C4/Q7): a within-window return asks for an optional
+      // free-text reason — empty means no reason, and the return
+      // still goes through.
+      var okIn=false;
+      try{ okIn=await confirmAction('تأكيد استرجاع الطلب؟ المخزون هيرجع والطلب هيتقفل كمرتجع.',{title:'استرجاع الطلب',ok:'استرجاع',reason:'سبب الاسترجاع (اختياري)'}); }catch(e){ okIn=false; }
+      if(!okIn){ rStoreOrders(); return; }
+      if(typeof confirmActionReason==='function') returnReason=confirmActionReason();
+    }
+  }
+  // No direct Firestore write — the change is recorded
   // optimistically in the cache and enqueued in the outbox; the sync
   // press pushes it. Works offline; the push carries the PRE-change
   // status (the factory no-ops when from === to).
@@ -460,7 +520,10 @@ async function setStoreOrderStatus(id,from,to){
   try{
     if(typeof updateCachedOrder==='function') updateCachedOrder(id,{status:to});
     if(typeof enqueueOutbox==='function'){
-      const r=await enqueueOutbox({ kind:'order-status', orderId:id, from:from||prevStatus, to:to });
+      const entry={ kind:'order-status', orderId:id, from:from||prevStatus, to:to };
+      if(returnOverride) entry.returnOverride=true;
+      if(returnReason) entry.returnReason=returnReason;
+      const r=await enqueueOutbox(entry);
       if(!r.ok) throw new Error('تعذر تسجيل التغيير');
     }
     toast('تم تسجيل التحديث — هيتم الإرسال في المزامنة');
@@ -478,7 +541,7 @@ async function setStoreOrderPayment(id,from,to){
   const o=storeOrders.find(function(x){return x.id===id;});
   if(!o) return;
   const prevPay=o.paymentStatus||'cod_pending';
-  // 1.1.6 Task 3: outbox, same as the status change above.
+  // Outbox, same as the status change above.
   o.paymentStatus=to;
   o.updatedAt=new Date().toISOString();
   try{
@@ -504,7 +567,10 @@ async function reopenStoreOrder(orderId){
   const o=storeOrders.find(function(x){return x.id===orderId;});
   if(!o) return;
   const prevStatus=o.status||'new';
-  if(prevStatus==='new') return;
+  // 1.1.8 item 5 (D1): only a cancelled order reopens — a returned
+  // order is terminal and never comes back, so the guard is here in
+  // the function, not only in the UI that shows the button.
+  if(prevStatus!=='cancelled') return;
   o.status='new';
   o.updatedAt=new Date().toISOString();
   try{
@@ -543,7 +609,7 @@ function showStoreOrderDetail(id){
   const st=o.status||'new';
   const next=(window.StoreFBFactory?window.StoreFBFactory.ORDER_TRANSITIONS[st]:[])||[];
   const pay=o.paymentStatus||'cod_pending';
-  // 1.1.6 Task 4b: the per-line cost column is gated by cost.view —
+  // The per-line cost column is gated by cost.view —
   // it shows the stamped unitCost only (never a substituted local
   // cost); a line with no stamp shows '—'. Without the permission
   // no cost value appears anywhere in the detail.
@@ -566,7 +632,7 @@ function showStoreOrderDetail(id){
   const due=o.amountDue!=null?o.amountDue:(o.total||0);
   showInfoModal('طلب #'+String(o.id||'').slice(-6),
     `<div style="font-size:13px;line-height:1.9">
-      <div>الحالة: <span class="ds ${STORE_STATUS_CLASS[o.status||'new']||'ds-pend'}"><span class="ds-dot"></span>${STORE_STATUS_LABEL[o.status||'new']||o.status}</span>${(o.status||'new')==='cancelled'?'· طلب ملغي — يُحسب مرتجع':''}</div>
+      <div>الحالة: <span class="ds ${STORE_STATUS_CLASS[o.status||'new']||'ds-pend'}"><span class="ds-dot"></span>${STORE_STATUS_LABEL[o.status||'new']||o.status}</span>${(o.status||'new')==='cancelled'?'· طلب ملغي — يُحسب مرتجع':''}${(o.status||'new')==='returned'?'· طلب مرتجع — تاريخ الاستلام '+fbDateStr(o.deliveredAt):''}${(o.status||'new')==='delivered'&&typeof returnBadgeHtml==='function'?'<br>'+returnBadgeHtml(o):''}</div>
       <div>${icOrDot('user')} ${storeCust(o).name||'-'} — ${storeCust(o).phone||''}${o.customerPhone2?' · تليفون تاني: '+o.customerPhone2:''}${storeCust(o).email?' — '+storeCust(o).email:''}</div>
       <div>${icOrDot('pin')} ${o.governorate?draftGovName(o.governorate)+' — ':''}${o.detailedAddress||storeCust(o).address||'-'}</div>
       <div>${icOrDot('truck')} ${storeShipName(o.shippingCompanyId)} · ${o.dueDate?('موعد التسليم'+fdt(o.dueDate)):'بدون موعد'}</div>
@@ -581,6 +647,8 @@ function showStoreOrderDetail(id){
         <select style="padding:6px 10px;font-size:12px" onchange="setStoreOrderPaymentFromDetail('${o.id}','${pay}',this.value)">${['cod_pending','cod_paid','cod_refused','cod_failed'].map(function(p){return `<option value="${p}"${p===pay?' selected':''}>${STORE_PAY_LABEL[p]}</option>`;}).join('')}</select>
         <button class="btn btn-g btn-sm" onclick="printStoreOrder('${o.id}')">${icOrDot('printer')} طباعة الفاتورة</button>
         <button class="btn btn-g btn-sm" onclick="printWaybill('${o.id}')">${icOrDot('truck')} بوليصة شحن</button>
+        ${(typeof whatsappUrlFor==='function'&&whatsappUrlFor(o))?`<button class="btn btn-g btn-sm" onclick="orderWhatsApp('${o.id}')">${icOrDot('chat')} ${whatsappButtonLabel(o)}</button>`:''}
+        ${(typeof orderDeleteButtonHtml==='function'&&orderDeleteButtonHtml(o))?`<button class="btn btn-g btn-sm" style="color:var(--red)" onclick="deleteStoreOrderUI('${o.id}')">${icOrDot('trash')} حذف الطلب</button>`:''}
       </div>
     </div>
     <table style="margin-top:12px"><thead><tr><th>المنتج</th><th>الكمية</th><th>السعر</th>${showCost?'<th>التكلفة</th>':''}<th>الإجمالي</th></tr></thead><tbody>${items||'<tr><td colspan="'+(showCost?5:4)+'">—</td></tr>'}</tbody></table>`);
@@ -826,9 +894,22 @@ async function convertDraftFromDetail(id){
     detailedAddress:($('drAddr')?.value||'').trim(),
     customerAddress:($('drAddr')?.value||'').trim()
   };
+  // 1.1.8 item 16: the same warning before a draft conversion.
+  if (typeof buildDraftOrderCandidate === 'function' && typeof checkOrderDuplicate === 'function') {
+    const dc = buildDraftOrderCandidate(d, input);
+    let dup = null;
+    try { dup = await checkOrderDuplicate(dc, fb); } catch (e) { dup = null; }
+    if (dup) {
+      let go = false;
+      try { go = await confirmDuplicateSave(dup); } catch (e) { go = false; }
+      if (!go) return;
+      input.duplicateOverride = true;
+      input.duplicateOf = dup.id;
+    }
+  }
   try{
     const res=await fb.convertDraft(input);
-    if(res&&res.result==='ok'){ toast('تم تحويل الطلب — رقم الطلب #'+String(res.order.id).slice(-6)); $('mInfo').classList.add('hidden'); nav('orders'); }
+    if(res&&res.result==='ok'){ toast('تم تحويل الطلب — رقم الطلب #'+String(res.order.id).slice(-6)); if (input.duplicateOverride && res.order && res.order.id && typeof logDuplicateOverride === 'function') { try { logDuplicateOverride(res.order.id, input.duplicateOf); } catch (e) {} } $('mInfo').classList.add('hidden'); nav('orders'); }
     else if(res&&res.result==='ALREADY_CONVERTED'){ toast('الطلب ده اتحوّل قبل كده'); $('mInfo').classList.add('hidden'); }
     else if(res&&res.result==='MOOT'){ toast('العميل طلب من الموقع بنفسه — الطلب الناقص اتقفل','err'); $('mInfo').classList.add('hidden'); }
     else if(res&&res.result==='PRICE_CHANGED'){ toast('السعر اتغيّر في الموقع — راجع السلة وحاول تاني','err'); }
@@ -878,8 +959,15 @@ async function deleteDraftCard(id){
 function openExternalOrCopy(url,label){
   try{
     if(window.api&&window.api.openExternal){ window.api.openExternal(url); return; }
-  }catch(e){}
-  if(navigator.clipboard) navigator.clipboard.writeText(url).then(function(){ toast('اتنسخ: '+label); },function(){ toast(label); });
+  }catch(e){
+    // 1.1.8 item 20: a failed open must not vanish silently — the
+    // diagnostics log carries the reason (label only, never a phone).
+    try{ var fb0=window.StoreFB; if(fb0&&typeof fb0.logDiag==='function') fb0.logDiag('openExternal failed for '+label+': '+((e&&e.message)||e)); }catch(_){}
+  }
+  if(navigator.clipboard) navigator.clipboard.writeText(url).then(function(){ toast('اتنسخ: '+label); },function(err){
+    try{ var fb1=window.StoreFB; if(fb1&&typeof fb1.logDiag==='function') fb1.logDiag('openExternal clipboard fallback failed for '+label+': '+((err&&err.message)||err)); }catch(_){}
+    toast('تعذر فتح الرابط ونسخه: '+label,'err');
+  });
   else toast(label);
 }
 function draftCall(phone){
@@ -1047,7 +1135,7 @@ function doPrintWaybill(id){
   $('mInfo').classList.add('hidden');
 }
 // ════════════════════════════════════════
-// RECONCILIATION VIEW (1.1.6 Task 2)
+// RECONCILIATION VIEW
 // One row per live order: projected (counted in the reports), excluded
 // with its reason (cancelled/expired), or failed (quarantine). If the
 // row count here does not equal the live order count, something was

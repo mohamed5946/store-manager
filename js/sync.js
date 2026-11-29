@@ -2,7 +2,7 @@
 // Store connection: Firebase sign-in, the offline snapshot cache, the
 // manual sync press, the outbox, and the remaining live listeners.
 // The quota-critical collections (orders, products, inventory) are
-// CACHE-ONLY since 1.1.6 Task 3: no listener, no read outside a sync
+// CACHE-ONLY since 1.1.6: no listener, no read outside a sync
 // press. The other collections (templates, feedback, drafts, attempts,
 // shipping, categories, admins, settings docs) still have live
 // listeners — they are small, and the snapshot pull records them for
@@ -30,19 +30,23 @@ globalThis.App = globalThis.App || {};
 let storeOrders=[],storeTemplates=[],storeFeedback=[],storeShipping=[],storeInventoryMap={},storeAttempts=[];
 let storePointer={}; // storeSettings/activeTemplate — full pointer doc (id + version + hash + history)
 let storeDrafts=[],storeGovernorates={},storeDeletion={autoDeleteDays:0},storeQuota={cutoffLevel:'none'},draftMootByPhone={};
+// 1.1.8 item 15: drafts arrive ONLY through the live listener, so
+// before its first callback the incomplete count is unknown, not
+// zero — draftsKnown flips true on the first delivery and stays.
+let draftsKnown=false;
 let storeProducts=[],storeCategories=[],storeWebsiteSettings={settings:{},homepage:{},design:{}};
-let storeProductCosts={}; // productCosts/{productId} -> costPrice (Task 4 cost column reads this)
+let storeProductCosts={}; // productCosts/{productId} -> costPrice (the cost column reads this)
 let storeOrdersSource='store';
 let storeUnsubs=[];
 let storeFbStarted=false;
 let storeFbInitPromise=null;
 
-const STORE_STATUS_LABEL={new:'جديد',accepted:'مقبول',preparing:'قيد التحضير',ready:'جاهز',in_transit:'في الطريق',delivered:'تم التوصيل',cancelled:'ملغي',expired:'منتهي'};
-const STORE_STATUS_CLASS={new:'ds-pend',accepted:'ds-pend',preparing:'ds-ship',ready:'ds-ship',in_transit:'ds-ship',delivered:'ds-done',cancelled:'ds-delay',expired:'ds-late'};
+const STORE_STATUS_LABEL={new:'جديد',accepted:'مقبول',preparing:'قيد التحضير',ready:'جاهز',in_transit:'في الطريق',delivered:'تم التوصيل',cancelled:'ملغي',expired:'منتهي',returned:'مرتجع'};
+const STORE_STATUS_CLASS={new:'ds-pend',accepted:'ds-pend',preparing:'ds-ship',ready:'ds-ship',in_transit:'ds-ship',delivered:'ds-done',cancelled:'ds-delay',expired:'ds-late',returned:'ds-ret'};
 const STORE_PAY_LABEL={cod_pending:'بانتظار الدفع',cod_paid:'مدفوع',cod_refused:'مرفوض',cod_failed:'فشل'};
 
 // ════════════════════════════════════════
-// CACHE + SYNC (1.1.6 Task 3)
+// CACHE + SYNC
 // Snapshot schema v1, file-backed through window.api (main process:
 // userData/cache/snapshot.json). The design doc forbids localStorage
 // for the cache — the file is the cache. Without the Electron api
@@ -181,7 +185,7 @@ function evictSnapshot(snap, nowMs, maxBytes){
 }
 
 // ---- Cache persistence (file via Electron IPC; memory-only without it) ----
-// ---- Snapshot serialization (coordinator steer, Task 3 follow-up) ----
+// ---- Snapshot serialization (coordinator steer follow-up) ----
 // A Firestore Timestamp does not survive JSON: stringify keeps its
 // {seconds, nanoseconds} data but drops toDate()/toMillis(), and other
 // Firestore values (references, sentinels, circular structures,
@@ -318,6 +322,12 @@ function persistCache(){
 }
 
 // ---- Sync status + badges ----
+// The backup/restore flow needs to know whether a sync is running
+// (inProgress) and whether a restore is holding the sync lock
+// (restoreLocked), plus the pending outbox entries themselves —
+// the restore summary lists them before asking to discard them.
+let restoreLock = false;
+function setRestoreLock(v) { restoreLock = !!v; return restoreLock; }
 function getOutboxBacklog(){
   var list=(storeCache&&storeCache.outbox)||[];
   var b={pending:0,retrying:0,failed:0,total:list.length};
@@ -336,6 +346,11 @@ function getSyncStatus(){
     readsUsed: s.readsUsed||0,
     perCollection: s.perCollection||{},
     outbox: getOutboxBacklog(),
+    outboxEntries: ((storeCache && storeCache.outbox) || []).map(function (e) {
+      return { id: e.id || '', type: e.type || e.kind || 'تعديل', state: e.state || '', orderId: e.orderId || e.docId || e.id || '' };
+    }),
+    inProgress: syncInProgress,
+    restoreLocked: restoreLock,
     stale: stale,
   };
 }
@@ -362,7 +377,7 @@ function syncBadgeHtml(st){
   return '<button id="syncBadge" class="btn btn-g btn-sm" onclick="manualSync()" title="اضغط للمزامنة">'+lines.join('<br>')+'</button>';
 }
 function canRender(){ return (typeof $==='function')&&typeof document!=='undefined'&&!!document.querySelector; }
-// ---- Per-collection sync times (M5) ----
+// ---- Per-collection sync times ----
 // One muted line in the dashboard header: each collection's last
 // successful sync time, '—' when it never synced. Today shows
 // HH:MM; an older sync carries its date too.
@@ -393,7 +408,7 @@ function renderSyncBadge(){
     var old=document.getElementById('syncBadge');
     if(old&&old.remove) old.remove();
     var st=getSyncStatus();
-    // The per-collection times line (M5) renders whenever the header
+    // The per-collection times line renders whenever the header
     // exists — even when the badge itself has nothing to say.
     var det=document.getElementById('syncDetail');
     if(!det){
@@ -402,7 +417,7 @@ function renderSyncBadge(){
       det.style.cssText='font-size:11px;color:var(--t3);margin-inline-start:8px';
       host.appendChild(det);
     }
-    det.textContent='آخر مزامنة: '+syncTimesText(st.perCollection);
+    det.textContent=syncInProgress?'جارٍ المزامنة…':'آخر مزامنة: '+syncTimesText(st.perCollection);
     var html=syncBadgeHtml({ stale:st.stale, partial:st.partial, guardrailHit:st.guardrailHit, backlog:st.outbox.pending+st.outbox.retrying+st.outbox.failed, lastError:st.lastError });
     if(!html) return;
     var btn=document.createElement('button');
@@ -420,11 +435,13 @@ function renderSyncButton(){
   try{
     var host=document.querySelector('#pg-dashboard .pg-hd');
     if(!host) return;
-    if(document.getElementById('syncBtn')) return;
+    var existing=document.getElementById('syncBtn');
+    if(existing){ existing.disabled=syncInProgress; return; }
     var btn=document.createElement('button');
     btn.id='syncBtn';
     btn.className='btn btn-p btn-sm';
     btn.textContent='مزامنة';
+    btn.disabled=syncInProgress;
     btn.setAttribute('title','مزامنة مع المتجر: إرسال التغييرات المعلقة ثم سحب أحدث البيانات');
     btn.setAttribute('onclick','manualSync()');
     if(btn.addEventListener) btn.addEventListener('click',function(){ manualSync(); });
@@ -552,6 +569,9 @@ function rerenderFromCache(){
   ['rDash','rStoreOrders','calcPr'].forEach(function(fn){
     try{ if(typeof window[fn]==='function') window[fn](); }catch(e){}
   });
+  // 1.1.8 item 15: refresh the daily-summary task counts in place
+  // when a sync lands while the summary is still open.
+  try{ if(typeof updateTodayTasks==='function') updateTodayTasks(); }catch(e){}
 }
 // Patch one cached order (optimistic outbox edit) and persist the file.
 // Patches both the snapshot array and the live storeOrders array when
@@ -566,6 +586,22 @@ function updateCachedOrder(orderId, patch){
     });
   });
   if(!found) return Promise.resolve(false);
+  return persistCache();
+}
+
+// Remove one cached order (1.1.8 item 6): the order is gone from
+// the snapshot array AND from the live storeOrders array, then the
+// file is persisted — otherwise a deleted order comes back from
+// the cache after a restart (orders load from a paged pull, not a
+// live subscription).
+function removeCachedOrder(orderId){
+  if(!storeCache||!storeCache.collections) return Promise.resolve(false);
+  var before=((storeCache.collections.orders)||[]).length;
+  storeCache.collections.orders=((storeCache.collections.orders)||[]).filter(function(o){return o&&o.id!==orderId;});
+  if(typeof storeOrders!=='undefined'&&Array.isArray(storeOrders)){
+    for(var i=storeOrders.length-1;i>=0;i--){ if(storeOrders[i]&&storeOrders[i].id===orderId) storeOrders.splice(i,1); }
+  }
+  if(storeCache.collections.orders.length===before) return Promise.resolve(false);
   return persistCache();
 }
 
@@ -598,17 +634,19 @@ function pushOne(fb, entry){
   if(entry.kind==='order-status'){
     // The factory reads `from` off the passed order and no-ops when
     // from === to — so the push carries the PRE-change status recorded
-    // at enqueue time, never the optimistic cached value.
-    return fb.updateOrderStatus({ id:entry.orderId, status:entry.from||'new' }, entry.to);
+    // at enqueue time, never the optimistic cached value. Return
+    // fields ride along when present; old entries without them push
+    // exactly as before.
+    return fb.updateOrderStatus({ id:entry.orderId, status:entry.from||'new' }, entry.to, { returnReason: entry.returnReason, returnOverride: entry.returnOverride });
   }
   if(entry.kind==='order-payment'){
     return fb.updateOrderPaymentStatus({ id:entry.orderId, paymentStatus:entry.from||'cod_pending' }, entry.to);
   }
   if(entry.kind==='role-edit'){
     if(typeof fb.updateAdminRole!=='function'){
-      return Promise.reject(new Error('role-edit has no pusher yet (Task 4 wires updateAdminRole)'));
+      return Promise.reject(new Error('role-edit has no pusher yet'));
     }
-    // Task 4b: the whole member submit rides in the one role-edit
+    // The whole member submit rides in the one role-edit
     // write — name/email travel with role + picks, never separately.
     return fb.updateAdminRole(entry.uid, entry.role, entry.pages, entry.actions, { name: entry.name, email: entry.email });
   }
@@ -808,7 +846,7 @@ async function runSync(opts){
   if(!storeCache) await loadCacheIntoState();
   var snap=storeCache;
   var nowIso=new Date().toISOString();
-  // (0) Daily read guardrail (M1): past 40,000 counted reads today
+  // (0) Daily read guardrail: past 40,000 counted reads today
   // the press issues NO fresh reads — not even the outbox push, like
   // Android's sync() which returns before pushing — and serves the
   // cache with a stale badge until midnight Africa/Cairo, when the
@@ -929,7 +967,7 @@ async function runSync(opts){
   // per-collection stamps are re-attached here. A failed pull keeps
   // the previous stamps (mergedPc is empty then).
   snap.sync.perCollection=(pullRes&&pullRes.ok)?mergedPc:prevPc;
-  // Per-day counters live in the snapshot (Task 4 extends them).
+  // Per-day counters live in the snapshot (extended for role edits).
   var day=cairoDay();
   if(!snap.counters||snap.counters.day!==day) snap.counters={ day:day, reads:0, writes:0 };
   snap.counters.reads+=(pullRes?pullRes.readsUsed:0);
@@ -953,7 +991,19 @@ async function runSync(opts){
   if(pullRan&&typeof fb.runLazySweep==='function'){
     try{
       var swept=await fb.runLazySweep();
-      if(swept&&swept.swept>0){ syncLog('lazy-sweep','expired '+swept.swept); }
+      // 1.1.8 item 10: the sweep reads/writes outside the pull
+      // budget, so they are counted, not hidden — checked reads and
+      // swept writes join the day counters, and every run is logged
+      // (not only the ones that expired something).
+      var sweptChecked=(swept&&swept.checked)||0, sweptExpired=(swept&&swept.swept)||0;
+      syncLog('lazy-sweep','checked '+sweptChecked+', expired '+sweptExpired);
+      if(sweptChecked||sweptExpired){
+        if(!snap.counters) snap.counters={day:cairoDay(),reads:0,writes:0};
+        snap.counters.reads+=sweptChecked;
+        snap.counters.writes+=sweptExpired;
+        syncStatus.readsUsed+=sweptChecked;
+        await persistCache();
+      }
     }catch(e){ syncLog('lazy-sweep-failed',(e&&e.message)||String(e)); }
   }
   return {
@@ -965,22 +1015,86 @@ async function runSync(opts){
     failed: pushRes.failed,
   };
 }
+// ---- Auto-sync on entry (1.1.8 item 10) ----
+// One automatic manualSync({source:'auto'}) per entry, after
+// enterProgram() has awaited init(). Fire-and-forget: the caller
+// never awaits it, so the dashboard never waits on the network. The
+// flag lives in memory only — a fresh boot is a fresh entry — and
+// showLogin() resets it, so a second sign-in in the same boot syncs
+// again. The checkbox (cfg.autoSync, default on: any value except
+// false means on) is the kill-switch.
+let autoSyncDoneThisEntry=false;
+function resetAutoSyncFlag(){ autoSyncDoneThisEntry=false; }
+function isAutoSyncEnabled(){
+  try{ if(typeof cfg!=='undefined'&&cfg&&cfg.autoSync===false) return false; }catch(e){}
+  return true;
+}
+function autoSyncOnce(){
+  if(autoSyncDoneThisEntry) return Promise.resolve(false);
+  if(!isAutoSyncEnabled()) return Promise.resolve(false);
+  autoSyncDoneThisEntry=true;
+  var p;
+  try{ p=Promise.resolve(manualSync({source:'auto'})); }
+  catch(e){ p=Promise.reject(e); }
+  return p.catch(function(e){ syncLog('auto-sync-failed',(e&&e.message)||String(e)); return {ok:false,step:'auto-sync-failed'}; });
+}
+function isDraftsKnown(){ return draftsKnown; }
+
+// N4: a sign-out ends the drafts knowledge with the session —
+// after sign-out + sign-in, the first listener delivery must flip
+// draftsKnown again instead of trusting the previous account's
+// list (and its stale count) before any delivery arrives.
+function resetDraftsKnown(){
+  draftsKnown=false;
+  storeDrafts=[];
+  try{ if(typeof updateDraftBadge==='function') updateDraftBadge(); }catch(e){}
+}
+
+// Sync-in-progress chrome (1.1.8 item 10): the header shows
+// "جارٍ المزامنة…" and the sync button is disabled while a sync
+// runs. No cancel button in v1 — the press always runs to
+// completion; the button just cannot be pressed twice.
+function setSyncRunningUI(){
+  if(!canRender()) return;
+  try{
+    var btn=document.getElementById('syncBtn');
+    if(btn) btn.disabled=syncInProgress;
+    var det=document.getElementById('syncDetail');
+    if(det&&syncInProgress) det.textContent='جارٍ المزامنة…';
+    else if(det) renderSyncBadge();
+  }catch(e){}
+}
+
+// Toast matrix (1.1.8 item 10): the auto-sync is quiet on success
+// and on partial (the badge says the state) and warns once on
+// failure; the manual press toasts as before. In-progress is silent
+// in both cases — a manual press during an auto-sync used to show a
+// false "sync failed" error.
 async function manualSync(opts){
+  if(restoreLock) return { ok:false, step:'restore-in-progress' };
   if(syncInProgress) return { ok:false, step:'in-progress' };
   syncInProgress=true;
+  var source=(opts&&opts.source)||'manual';
   try{
+    setSyncRunningUI();
     var res=await runSync(opts||{});
     if(canRender()){
       try{
         if(typeof toast==='function'){
-          if(res.ok) toast(res.partial?'تمت مزامنة جزئية — اضغط تاني لاستكمالها':'تمت المزامنة');
-          else toast('تعذرت المزامنة — جرّب تاني','err');
+          if(res.ok){
+            if(source==='manual') toast(res.partial?'تمت مزامنة جزئية — اضغط تاني لاستكمالها':'تمت المزامنة');
+          }else if(source==='auto'){
+            toast('تعذرت المزامنة التلقائية — البيانات من آخر نسخة محفوظة','warn');
+          }else{
+            toast('تعذرت المزامنة — جرّب تاني','err');
+          }
         }
       }catch(e){}
     }
     return res;
   }finally{
     syncInProgress=false;
+    setSyncRunningUI();
   }
 }
 
@@ -1026,7 +1140,7 @@ function onStoreStateChange(snap){
   updateFbBadge();
 }
 
-// Live listeners — 1.1.6 Task 3: ONLY the collections that are NOT in
+// Live listeners — ONLY the collections that are NOT in
 // the cache schema. Orders, products, and inventory are cache-only
 // (their listeners are gone: no read outside a sync press). The rest
 // are small and stay live; the sync pull records them in the snapshot
@@ -1057,6 +1171,7 @@ function startLiveListeners(){
   // subscription re-renders the list and the nav badge on every change.
   storeUnsubs.push(fb.subscribeDrafts(function(list,err){
     if(err) return;
+    draftsKnown=true;
     storeDrafts=list||[];
     updateDraftBadge();
     if(!$('pg-incomplete').classList.contains('hidden')) rIncompleteOrders();
@@ -1154,7 +1269,7 @@ function openStoreSite(){
 }
 
 // ════════════════════════════════════════
-// LAZY SWEEP — contract §5 (inside the sync press, Task 3)
+// LAZY SWEEP — contract §5 (inside the sync press)
 // The sweep expires stale unpaid orders and frees their reserved
 // stock. It runs after a good pull inside manualSync — never on a
 // timer, never at boot — so it issues no reads outside a sync press.
@@ -1181,7 +1296,7 @@ function runStoreSweep(){
 // as the REPAIRING admin with a fresh timestamp (the audit-create
 // rule requires actor == request.auth.uid and timestamp ==
 // request.time — the order's creator / createdAt cannot be reused).
-// NOTE (1.1.6 Task 3): the orphan check is an explicit on-demand
+// NOTE: the orphan check is an explicit on-demand
 // admin action from the orders page (button press), not a background
 // read — it still reads live until a later task moves it to the cache.
 // ════════════════════════════════════════
@@ -1245,6 +1360,11 @@ App.sync = {
   saveSnapshot: persistCache,
   loadCacheIntoState,
   manualSync,
+  autoSyncOnce,
+  resetAutoSyncFlag,
+  isAutoSyncEnabled,
+  isDraftsKnown,
+  resetDraftsKnown,
   runSync,
   retryOutbox,
   enqueueOutbox,
@@ -1254,6 +1374,7 @@ App.sync = {
   applyPulledById,
   updateCachedOrder,
   getSyncStatus,
+  setRestoreLock,
   getOutboxBacklog,
   flushPendingSyncLogs,
   getPendingSyncLogs,

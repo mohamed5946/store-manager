@@ -23,12 +23,16 @@ function applyCfg(){
   $('cfgCo').value=cfg.companyName||'Store Manager';
   $('cfgCur').value=cfg.currency||'ج.م';
   $('cfgLs').value=cfg.lowStockLimit||5;
+  if($('cfgDebtGrace')) $('cfgDebtGrace').value=(cfg.debtGraceDays??0);
   $('cfgAd').value=cfg.address||'';
   $('cfgPh').value=cfg.phone||'';
   $('cfgEm').value=cfg.email||'';
+  if($('cfgAutoSync')) $('cfgAutoSync').checked=cfg.autoSync!==false;
   if($('cfgPayTerms')) $('cfgPayTerms').value=cfg.payTerms||'';
   if($('cfgInvNote')) $('cfgInvNote').value=cfg.invNote||'';
   applyBrand();
+  try { if (typeof renderBackupSettings === 'function') renderBackupSettings(); } catch (e) {}
+  try { if (typeof renderBackfillCard === 'function') renderBackfillCard(); } catch (e) {}
   if($('logoPreview')){
     const logo=localStorage.getItem('sb_logo');
     if(logo){$('logoPreview').innerHTML=`<img src="${logo}" style="width:100%;height:100%;object-fit:contain;border-radius:12px">`;}
@@ -159,9 +163,18 @@ window.addEventListener('resize',function(){
     const st=window.Tour.TOUR_STEPS[tourIdx]; if(st) positionTourStep(st);
   }
 });
+// 1.1.8 item 14: Esc is unified in closeTopLayer() (js/core.js),
+// where ending the tour is one step in the same top-layer order, so
+// one press never closes a layer AND ends the tour together. This
+// listener stays only as the fallback for the engine running without
+// core.js (the standalone extraction tour-engine.test.js runs): when
+// closeTopLayer exists it does nothing.
 document.addEventListener('keydown',function(e){
-  if(tourActive&&e.key==='Escape'){ endTour(true); }
+  if(e.key!=='Escape') return;
+  if(typeof closeTopLayer==='function') return;
+  if(tourActive) endTour(true);
 });
+function isTourActive(){ return tourActive; }
 
 // Core store sign-in: persistence first (remember-me), then the
 // Firebase sign-in. Returns true on success. A failure never throws
@@ -199,7 +212,7 @@ async function storeSignInFromLogin(){
   }
 }
 
-// ── Entry gates (1.1.6 Task 4) ──
+// ── Entry gates ──
 // The minimum app version the store accepts. No owner bypass: an
 // old build updates before it may enter. The build's own version is
 // NEVER hardcoded here — it comes from package.json through the
@@ -361,6 +374,13 @@ async function bootAfterSplash(){
 // ── Store login screen ──
 function showLogin(){
   programEntered=false;
+  // 1.1.8 item 10: a sign-out ends the entry, so the next sign-in in
+  // the same boot is a fresh entry and gets its own auto-sync.
+  if(typeof resetAutoSyncFlag==='function'){ try{ resetAutoSyncFlag(); }catch(e){} }
+  // N4: the drafts knowledge ends with the session too — the next
+  // sign-in must wait for its own first drafts delivery instead of
+  // trusting the previous account's list.
+  if(typeof App!=='undefined'&&App.sync&&typeof App.sync.resetDraftsKnown==='function'){ try{ App.sync.resetDraftsKnown(); }catch(e){} }
   $('loginScreen').classList.remove('hidden');
   try{
     const em=$('loginStoreEmail');
@@ -393,7 +413,11 @@ async function enterProgram(){
     if(App.team && typeof App.team.refreshMyPermissions==='function') App.team.refreshMyPermissions();
     $('loginScreen').classList.add('hidden');
     renderStoreUserCard();
-    init();
+    // 1.1.8 item 10: init() is awaited so the arrays are loaded
+    // before the auto-sync reads them; the auto-sync itself is
+    // fire-and-forget and never blocks the dashboard.
+    await init();
+    if(typeof autoSyncOnce==='function'){ try{ autoSyncOnce(); }catch(e){} }
     logActivity('تسجيل دخول','');
     SFX.login();
     // ملخص اليوم بعد ثانية من تسجيل الدخول
@@ -475,6 +499,96 @@ async function doLogout(){
   showLogin();
 }
 
+// ── Today tasks (1.1.8 items 8/15) ──
+// The three task rows share one computation (js/today-tasks.js).
+// Debts use the same function the dashboard card and the debts page
+// share (buildDebtGroups, js/money.js) over a read-only COD ledger
+// (loadCodDebts) — never syncCodDebts(), which writes. When
+// buildDebtGroups is not loaded, getTodayTasks falls back to the
+// plain uSales filter inside js/today-tasks.js.
+function computeTodayTasks(){
+  if(typeof getTodayTasks!=='function') throw new Error('getTodayTasks is not loaded');
+  var feed=null;
+  try{ feed=(typeof buildUnifiedFeed==='function')?buildUnifiedFeed():null; }catch(e){ feed=null; }
+  if(!feed||!Array.isArray(feed.products)||!Array.isArray(feed.sales)) feed={products:products,sales:sales};
+  var lateCount=orders.filter(function(o){ return getOrderStatus(o)==='late'; }).length;
+  var debtCalc=null;
+  // N8: debtCalc reads the STORED COD ledger (loadCodDebts) — the
+  // ledger is rebuilt from the feed by rDash (syncCodDebts) before
+  // the summary is shown, so the stored rows are fresh here; this
+  // function never rebuilds (and never writes) the ledger itself.
+  if(typeof buildDebtGroups==='function'&&typeof loadCodDebts==='function'){
+    debtCalc=function(feedSales){
+      try{
+        var g=buildDebtGroups(feedSales,loadCodDebts(),{today:td(),graceDays:(typeof debtGraceDaysOf==='function')?debtGraceDaysOf(cfg):0,customerFor:(typeof localCustomerFor==='function')?localCustomerFor:null});
+        return {count:g.count,amount:g.total};
+      }catch(e){
+        if(typeof plainDebtTotals==='function') return plainDebtTotals(feedSales);
+        return {count:0,amount:0};
+      }
+    };
+  }
+  var draftsKnown=false;
+  try{ draftsKnown=(typeof App!=='undefined'&&App.sync&&typeof App.sync.isDraftsKnown==='function')?App.sync.isDraftsKnown():false; }catch(e){ draftsKnown=false; }
+  var drafts=(typeof storeDrafts!=='undefined')?storeDrafts:[];
+  var tasks=getTodayTasks(feed,drafts,{lowStockLimit:cfg.lowStockLimit||5,draftsKnown:draftsKnown,isCallable:(typeof draftIsCallable==='function')?draftIsCallable:undefined,debtCalc:debtCalc,lateCount:lateCount});
+  return {tasks:tasks,lateCount:lateCount};
+}
+
+function todaySyncLine(){
+  try{
+    if(typeof getSyncStatus!=='function') return '';
+    var st=getSyncStatus();
+    if(st.inProgress) return 'جارٍ المزامنة…';
+    if(st.lastSyncAt){
+      var d=new Date(st.lastSyncAt);
+      if(!isNaN(d.getTime())){
+        var p=function(n){ return String(n).padStart(2,'0'); };
+        return 'آخر مزامنة '+p(d.getHours())+':'+p(d.getMinutes());
+      }
+    }
+    if(st.stale) return 'بيانات قديمة — آخر مزامنة من فترة';
+    return '';
+  }catch(e){ return ''; }
+}
+
+// Close the welcome modal and move focus off the hidden button, so
+// the next Tab starts from the first focusable element on the
+// dashboard instead of a hidden button.
+function closeDailySummary(){
+  closeM('mDailySummary');
+  try{ var a=document.activeElement; if(a&&a.blur) a.blur(); }catch(e){}
+}
+
+// A task row: close the summary, then go to the row's page. The
+// low-stock row goes to the dashboard (lsList shows exactly the
+// count in the row); debts to the debts page; incomplete to the
+// incomplete page (nav() itself refuses it offline).
+function goTodayTask(target){
+  closeDailySummary();
+  var page=(typeof TODAY_TASK_TARGETS!=='undefined'&&TODAY_TASK_TARGETS[target])?TODAY_TASK_TARGETS[target]:target;
+  if(typeof nav==='function') nav(page);
+}
+
+// Refresh the task counts in place after a sync finishes, without
+// rebuilding the modal (rebuilding would steal the focus from the
+// "start" button). No-op while the summary is closed.
+function updateTodayTasks(){
+  try{
+    var sum=$('mDailySummary'); if(!sum||sum.classList.contains('hidden')) return;
+    var t=computeTodayTasks().tasks;
+    var set=function(id,txt){ var el=$(id); if(el) el.textContent=txt; };
+    set('ttLowValue',t.lowStock.count+' منتج');
+    set('ttDebtValue',t.debts.count+' فاتورة');
+    set('ttDebtSub','إجمالي:'+curr(t.debts.amount));
+    if(t.incomplete.offline){ set('ttIncValue','—'); set('ttIncSub','غير متصل — العدد مش معروف'); }
+    else{ set('ttIncValue',t.incomplete.count+' طلب'); set('ttIncSub','اضغط لعرض الطلبات الناقصة'); }
+    set('ttSyncLine',todaySyncLine());
+  }catch(e){
+    try{ if(typeof logActivity==='function') logActivity('today-tasks-update-failed',(e&&e.message)||String(e),{category:'general'}); }catch(_){}
+  }
+}
+
 // ════════════════════════════════════════
 // DAILY SUMMARY
 // ════════════════════════════════════════
@@ -492,6 +606,15 @@ function showDailySummary(){
 
   const totalSalesRev = todaySales.reduce((a,s)=>a+(s.total||0),0);
   const totalDebt = unpaidSales.reduce((a,s)=>a+(s.payStatus==='unpaid'?s.total:(s.total-(s.partialAmt||0))),0);
+
+  // 1.1.8 item 15: the three task rows come from one computation
+  // (js/today-tasks.js). If it fails, the summary still shows with
+  // the old local rows — a broken counter must never hide the modal.
+  var tasks=null;
+  try{ tasks=computeTodayTasks().tasks; }catch(e){
+    try{ if(typeof logActivity==='function') logActivity('today-tasks-failed',(e&&e.message)||String(e),{category:'general'}); }catch(_){}
+    tasks=null;
+  }
 
   const rows = [];
 
@@ -513,8 +636,18 @@ function showDailySummary(){
     good: false, urgent: true
   });
 
-  // ديون مستحقة
-  if(unpaidSales.length > 0) rows.push({
+  // ديون مستحقة — صف مهمة (لينك لصفحة الديون)
+  if(tasks){
+    if(tasks.debts.count > 0) rows.push({
+      ico:'dot-r', color: 'var(--redg)', textColor: 'var(--red)',
+      label: 'ديون مستحقة',
+      value: tasks.debts.count + ' فاتورة',
+      valueId: 'ttDebtValue',
+      sub: 'إجمالي:' + curr(tasks.debts.amount),
+      subId: 'ttDebtSub',
+      good: false, task: 'debts'
+    });
+  } else if(unpaidSales.length > 0) rows.push({
     ico:'dot-r', color: 'var(--redg)', textColor: 'var(--red)',
     label: 'ديون مستحقة',
     value: unpaidSales.length + 'فاتورة',
@@ -522,8 +655,38 @@ function showDailySummary(){
     good: false
   });
 
-  // مخزون منخفض
-  if(lowStock.length > 0) rows.push({
+  // مخزون منخفض — صف مهمة (لينك للوحة: lsList فيها نفس العدد بالظبط)
+  if(tasks){
+    if(tasks.lowStock.count > 0) rows.push({
+      ico:'box', color: 'var(--orng)', textColor: 'var(--acctx)',
+      label: 'مخزون منخفض',
+      value: tasks.lowStock.count + ' منتج',
+      valueId: 'ttLowValue',
+      sub: lowStock.slice(0,3).map(p=>p.name).join('،') + (lowStock.length>3?'...':''),
+      good: false, task: 'lowStock'
+    });
+    // طلبات ناقصة — صف مهمة (لينك لصفحة الطلبات الناقصة).
+    // Offline the count is unknown, never 0: the row shows "—" and
+    // stays disabled, because nav('incomplete') refuses offline.
+    if(tasks.incomplete.offline) rows.push({
+      ico:'phone', color: 'var(--orng)', textColor: 'var(--acctx)',
+      label: 'طلبات ناقصة',
+      value: '—',
+      valueId: 'ttIncValue',
+      sub: 'غير متصل — العدد مش معروف',
+      subId: 'ttIncSub',
+      good: false, task: 'incomplete', disabled: true
+    });
+    else if(tasks.incomplete.count > 0) rows.push({
+      ico:'phone', color: 'var(--orng)', textColor: 'var(--acctx)',
+      label: 'طلبات ناقصة',
+      value: tasks.incomplete.count + ' طلب',
+      valueId: 'ttIncValue',
+      sub: 'اضغط لعرض الطلبات الناقصة',
+      subId: 'ttIncSub',
+      good: false, task: 'incomplete'
+    });
+  } else if(lowStock.length > 0) rows.push({
     ico:'box', color: 'var(--orng)', textColor: 'var(--acctx)',
     label: 'مخزون منخفض',
     value: lowStock.length + 'منتج',
@@ -549,8 +712,11 @@ function showDailySummary(){
     good: false
   });
 
-  // إذا كل حاجة تمام
-  if(!lateOrders.length && !unpaidSales.length && !lowStock.length) rows.push({
+  // إذا كل حاجة تمام — على المدخلات الأربعة: لا متأخرة، لا ديون،
+  // لا مخزون منخفض، والناقصة معروفة وصفر. عدد مش معروف يمنع
+  // الـ all-clear: مينفعش يتقال "كل شيء تمام" على معلومة ناقصة.
+  var allClear = tasks ? tasks.allClear : (!lateOrders.length && !unpaidSales.length && !lowStock.length);
+  if(allClear) rows.push({
     ico:'check', color: 'var(--grng)', textColor: 'var(--grn)',
     label: 'كل شيء على ما يرام',
     value: 'لا توجد تنبيهات',
@@ -563,17 +729,29 @@ function showDailySummary(){
       <div style="font-size:14px;color:var(--t2)">مرحباً، <strong style="color:var(--t1)">${escHtml(getDisplayName(email))}</strong> </div>
       <div style="font-size:12px;color:var(--t3);margin-top:4px">${new Date().toLocaleDateString('ar-EG',{weekday:'long',year:'numeric',month:'long',day:'numeric'})}</div>
     </div>
-    ${rows.map(r=>`
-    <div style="display:flex;align-items:center;gap:14px;padding:12px 16px;background:${r.color};border-radius:12px;${r.urgent?'border:1px solid var(--red)':''}">
+    ${rows.map(r=>{
+      const vId=r.valueId?` id="${r.valueId}"`:'';
+      const sId=r.subId?` id="${r.subId}"`:'';
+      const inner=`
       <div style="font-size:24px;width:36px;text-align:center;display:flex;align-items:center;justify-content:center">${icOrDot(r.ico)}</div>
       <div style="flex:1">
         <div style="font-size:13px;color:var(--t2);font-weight:600">${r.label}</div>
-        <div style="font-size:16px;font-weight:700;color:${r.textColor}">${r.value}</div>
-        <div style="font-size:11px;color:var(--t3);margin-top:2px">${r.sub}</div>
-      </div>
-    </div>`).join('')}`;
+        <div style="font-size:16px;font-weight:700;color:${r.textColor}"${vId}>${r.value}</div>
+        <div style="font-size:11px;color:var(--t3);margin-top:2px"${sId}>${r.sub}</div>
+      </div>`;
+      // Task rows are real <button> elements, so Enter/Space on a
+      // focused row follows its link instead of closing the modal.
+      if(r.task){
+        return `<button type="button" data-task="${r.task}"${r.disabled?' disabled':''} onclick="goTodayTask('${r.task}')" style="display:flex;align-items:center;gap:14px;padding:12px 16px;background:${r.color};border-radius:12px;width:100%;text-align:right;font-family:inherit;cursor:${r.disabled?'default':'pointer'};border:none;${r.urgent?'border:1px solid var(--red)':''};${r.disabled?'opacity:.65':''}">${inner}</button>`;
+      }
+      return `<div style="display:flex;align-items:center;gap:14px;padding:12px 16px;background:${r.color};border-radius:12px;${r.urgent?'border:1px solid var(--red)':''}">${inner}</div>`;
+    }).join('')}
+    <div id="ttSyncLine" style="font-size:11px;color:var(--t3);text-align:center">${todaySyncLine()}</div>`;
 
   $('mDailySummary').classList.remove('hidden');
+  // 1.1.8 item 8: the "start" button is the modal's default action —
+  // focused on open, so Enter closes the summary with no mouse.
+  var startBtn=$('dailyStartBtn'); if(startBtn&&startBtn.focus) startBtn.focus();
 }
 // ---- App namespace (1.1.6 Step 0): named interface for other modules ----
 App.auth = {
@@ -592,6 +770,12 @@ App.auth = {
   maybeShowTour,
   signInToStore: doStoreSignIn,
   signInFromLogin: storeSignInFromLogin,
+  isTourActive,
+  computeTodayTasks,
+  todaySyncLine,
+  closeDailySummary,
+  goTodayTask,
+  updateTodayTasks,
   compareVersions,
   checkMinAppVersion,
   checkMyAdminDoc,

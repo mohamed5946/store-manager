@@ -6,7 +6,7 @@ globalThis.App = globalThis.App || {};
 // PRODUCTS
 // ════════════════════════════════════════
 function rProds(){
-  // 1.1.6 Task 4b: the cost column is gated by cost.view — a member
+  // The cost column is gated by cost.view — a member
   // without it sees no cost cell, no cost value, and no header.
   // Fail-open when the team module is not loaded (pre-sign-in the
   // team resolver itself is fail-open; see js/team.js can()).
@@ -29,13 +29,24 @@ function rProds(){
     <td class="mn-t mo2" data-field="price" class="qe-cell" title="دبل كليك للتعديل">${p.price||0}</td>
     <td data-field="stock" class="qe-cell" title="دبل كليك للتعديل"><span class="bx ${low?'bx-r':'bx-g'}">${p.stock||0} ${p.unit||''}</span></td>
     <td>${p.unit||'قطعة'}</td>
-    <td><div class="row-acts"><button class="ra edit" onclick="editProd('${p.id}')" title="تعديل">${icOrDot('edit')}</button><button class="ra del" onclick="delProd('${p.id}')" title="حذف">${icOrDot('trash')}</button></div></td>
+    <td><div class="row-acts">${low?`<button class="ra" onclick="orderFromSupplier('${p.id}','local')" title="اطلب من المورد">${icOrDot('truck')}</button>`:''}<button class="ra edit" onclick="editProd('${p.id}')" title="تعديل">${icOrDot('edit')}</button><button class="ra del" onclick="delProd('${p.id}')" title="حذف">${icOrDot('trash')}</button></div></td>
   </tr>`;}).join(''):'<tr><td colspan="'+(showCost?9:8)+'">'+es(icOrDot('box'),'لا توجد منتجات بعد')+'</td></tr>';
   requestAnimationFrame(initQuickEdits);
 }
 function openProdM(){['pId','pNm','pCd','pCat','pCst','pPr','pSt','pDs'].forEach(id=>$(id).value='');$('pMs').value='5';$('pUn').value='قطعة';$('mProdT').textContent='إضافة منتج جديد';$('mProd').classList.remove('hidden');}
 function editProd(id){const p=products.find(x=>x.id===id);if(!p)return;$('pId').value=p.id;$('pNm').value=p.name||'';$('pCd').value=p.code||'';$('pCat').value=p.category||'';$('pCst').value=p.costPrice||'';$('pPr').value=p.price||'';$('pSt').value=p.stock||'';$('pDs').value=p.description||'';$('pMs').value=p.minStock||5;$('pUn').value=p.unit||'قطعة';$('mProdT').textContent='تعديل المنتج';$('mProd').classList.remove('hidden');}
-async function saveProd(){const nm=$('pNm').value.trim();if(!nm){toast('اسم المنتج مطلوب','err');return;}const p={id:$('pId').value||null,name:nm,code:$('pCd').value,category:$('pCat').value,costPrice:parseFloat($('pCst').value)||0,price:parseFloat($('pPr').value)||0,stock:parseInt($('pSt').value)||0,unit:$('pUn').value,minStock:parseInt($('pMs').value)||5,description:$('pDs').value};let sv=window.api?await window.api.saveProduct(p):{...p,id:p.id||uid()};const i=products.findIndex(x=>x.id===sv.id);if(i!==-1)products[i]=sv;else products.push(sv);closeM('mProd');rProds();saveAll();SFX.success();toast('تم حفظ المنتج');}
+async function saveProd(){const nm=$('pNm').value.trim();if(!nm){toast('اسم المنتج مطلوب','err');return;}const p={id:$('pId').value||null,name:nm,code:$('pCd').value,category:$('pCat').value,costPrice:parseFloat($('pCst').value)||0,price:parseFloat($('pPr').value)||0,stock:parseInt($('pSt').value)||0,unit:$('pUn').value,minStock:parseInt($('pMs').value)||5,description:$('pDs').value};
+// 1.1.8 item 17: capture the old price/cost BEFORE the save so a
+// real change is recorded in the price history afterwards.
+const oldProd=p.id?products.find(x=>x.id===p.id):null;
+const oldPrice=oldProd?oldProd.price:undefined, oldCost=oldProd?oldProd.costPrice:undefined;
+let sv=window.api?await window.api.saveProduct(p):{...p,id:p.id||uid()};const i=products.findIndex(x=>x.id===sv.id);if(i!==-1)products[i]=sv;else products.push(sv);closeM('mProd');rProds();saveAll();SFX.success();toast('تم حفظ المنتج');
+if(oldProd&&typeof recordPriceChange==='function'){
+  try{
+    await recordPriceChange({productId:sv.id,productName:sv.name,field:'price',from:oldPrice,to:sv.price,source:'local-product'});
+    await recordPriceChange({productId:sv.id,productName:sv.name,field:'costPrice',from:oldCost,to:sv.costPrice,source:'local-product'});
+  }catch(e){}
+}}
 async function delProd(id){const ok=await confirmAction('هل تريد حذف هذا المنتج نهائياً؟',{ico:'trash',ok:'حذف',danger:true});if(!ok)return;if(window.api)await window.api.deleteProduct(id);products=products.filter(p=>p.id!==id);rProds();saveAll();toast('تم الحذف');}
 function updStockBadge(sel){
   const opt=sel.options[sel.selectedIndex];
@@ -429,9 +440,9 @@ function rStoreLowStock(){
   if(countEl) countEl.textContent=low.length?low.length+' منتج':'تمام';
   body.innerHTML=low.length
     ? low.map(function(x){
-        return `<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--bdr)">
+        return `<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--bdr);align-items:center">
           <span style="font-weight:600">${escHtml(x.name)}</span>
-          <span style="color:var(--red);font-size:12px">المتاح ${x.available} — الحد ${x.minStock} (مخزون ${x.stock}، محجوز ${x.reserved})</span>
+          <span style="display:flex;gap:10px;align-items:center"><span style="color:var(--red);font-size:12px">المتاح ${x.available} — الحد ${x.minStock} (مخزون ${x.stock}، محجوز ${x.reserved})</span><button class="btn btn-g btn-sm" onclick="orderFromSupplier('${x.id}','store')">اطلب من المورد</button></span>
         </div>`;
       }).join('')
     : '<div style="color:var(--t3)">كل منتجات الموقع فوق حد التنبيه.</div>';
@@ -518,6 +529,43 @@ function pcDiscountAgeDays(ts){
   const d=pcTsToDate(ts); if(!d) return null;
   return Math.max(0, Math.floor((Date.now()-d.getTime())/86400000));
 }
+// 1.1.8 item 9d — one image-URL extractor for website products.
+// The app itself always writes imageUrl/images as strings, but a
+// product written from outside the program can carry images[0] as
+// an object. The real key in Firestore is UNVERIFIED (Q9), so every
+// plausible key is tried in order: url, src, downloadURL, imageUrl.
+// Returns '' when there is no usable URL (renders as "—").
+function extractImageUrlFromObject(o){
+  if(!o||typeof o!=='object') return '';
+  var keys=['url','src','downloadURL','imageUrl'];
+  for(var i=0;i<keys.length;i++){
+    var v=o[keys[i]];
+    if(typeof v==='string'&&v.trim()) return v.trim();
+  }
+  return '';
+}
+function productImageUrl(p){
+  if(!p) return '';
+  var v=p.imageUrl;
+  if(typeof v==='string'&&v.trim()) return v.trim();
+  if(v&&typeof v==='object'){ var u=extractImageUrlFromObject(v); if(u) return u; }
+  var imgs=p.images;
+  if(Array.isArray(imgs)&&imgs.length){
+    var first=imgs[0];
+    if(typeof first==='string'&&first.trim()) return first.trim();
+    if(first&&typeof first==='object'){ var u2=extractImageUrlFromObject(first); if(u2) return u2; }
+  }
+  return '';
+}
+// Save guard (D9): empty is allowed (no image); anything else must
+// be an http(s)/data URL. '[object Object]' and other junk fail.
+function isValidProductImageUrl(v){
+  if(v==null||v==='') return true;
+  if(typeof v!=='string') return false;
+  var s=v.trim();
+  if(!s||s==='[object Object]') return false;
+  return s.indexOf('http://')===0||s.indexOf('https://')===0||s.indexOf('data:')===0;
+}
 function rWebsiteProducts(){
   const el=$('webProdList'); if(!el) return;
   const st=$('webProdStatus');
@@ -532,7 +580,7 @@ function rWebsiteProducts(){
   if(st) st.textContent=storeProducts.length?storeProducts.length+' منتج على الموقع':'لا توجد منتجات على الموقع بعد.';
   el.innerHTML=l.length?l.map(function(p){
     const avail=storeInvAvail(p.id);
-    const img=p.imageUrl||(p.images&&p.images[0])||'';
+    const img=productImageUrl(p);
     return`<tr>
       <td>${img?`<img src="${escHtml(img)}" style="width:44px;height:44px;object-fit:cover;border-radius:8px">`:'<span style="color:var(--t3)">—</span>'}</td>
       <td style="font-weight:700">${escHtml(p.name||p.id)}<br><span style="font-weight:400;font-size:11px;color:var(--t3)">${escHtml(p.description||'')}</span></td>
@@ -555,19 +603,19 @@ function openWebProductM(){
   fillWebProductSelects();
   $('wpCat').value='';
   $('mWebProductT').textContent='منتج جديد';
-  // 1.1.6 Task 4c: the cost field is hidden without cost.view.
+  // The cost field is hidden without cost.view.
   setWpCostVisible(canSeeCost());
   $('mWebProduct').classList.remove('hidden');
 }
-// 1.1.6 Task 4c: the website-product cost field is gated by
-// cost.view — the same check Task 4b uses for the products-page cost
+// The website-product cost field is gated by
+// cost.view — the same check for the products-page cost
 // column. Fail-open when the team module is not loaded (see rProds).
 function canSeeCost(){
   var showCost = true;
   try { if (typeof App !== 'undefined' && App.team && typeof App.team.can === 'function') showCost = App.team.can('cost.view'); } catch (e) {}
   return showCost;
 }
-// 1.1.6 fix round (M9): the productCosts write is allowed by the
+// The productCosts write is allowed by the
 // rules only for owner/admin (isAdmin) — including it in a
 // sales-manager's batch would deny the WHOLE batch and break their
 // product save. Gate it on the cost.edit action AND the owner/admin
@@ -605,14 +653,20 @@ function editWebProduct(id){
   $('wpCat').value=p.categoryId||p.category||'';
   $('wpPrice').value=p.price||'';
   $('wpBasePrice').value=(p.basePrice!=null)?p.basePrice:'';
-  // 1.1.6 Task 4c: without cost.view the field stays blank — the
+  // Without cost.view the field stays blank — the
   // recorded cost is never shown in the input.
   $('wpCost').value=canSeeCost()?(p.costPrice||''):'';
   const inv=storeInventoryMap[p.id]||{};
   $('wpStock').value=(inv.stock!=null)?inv.stock:'';
   $('wpMinStock').value=(p.minStock!=null)?p.minStock:5;
   $('wpDesc').value=p.description||'';
-  $('wpImg').value=p.imageUrl||((p.images&&p.images[0])||'');
+  // 1.1.8 item 9d: the image field shows a URL string (or a
+  // preview), never "[object Object]" — productImageUrl extracts
+  // the URL from a string or an {url/src/downloadURL/imageUrl}
+  // object. The real images[0] shape in Firestore is UNVERIFIED
+  // (Q9) — the extraction is defensive and covers every key the
+  // storefront could have written.
+  $('wpImg').value=productImageUrl(p);
   $('wpImgPreview').innerHTML=$('wpImg').value?`<img src="${escHtml($('wpImg').value)}" style="width:90px;height:90px;object-fit:cover;border-radius:10px">`:'';
   $('wpFeatured').checked=!!p.featured;
   $('mWebProductT').textContent='تعديل المنتج';
@@ -655,7 +709,7 @@ async function saveWebProduct(){
     if(basePrice===price) basePrice=null;
   }
   const id=$('wpId').value||fb.newUuid();
-  // 1.1.6 Task 4c: without cost.view the cost field is hidden and
+  // Without cost.view the cost field is hidden and
   // blank, so its value must NOT be saved — it would wipe the
   // recorded cost to 0. Keep the recorded cost on edit (product,
   // then inventory record), 0 on a new product. The below-cost
@@ -676,6 +730,15 @@ async function saveWebProduct(){
     belowCostConfirmed=true;
   }
   const imgUrl=($('wpImg').value||'').trim();
+  // 1.1.8 item 9d (D9): never save a corrupt image value. A pasted
+  // "[object Object]" (or any non-URL) would overwrite a good image
+  // in Firestore — refuse the save and keep the old value instead
+  // of blanking it.
+  if(!isValidProductImageUrl(imgUrl)){
+    toast('رابط الصورة مش صالح — احفظ رابط يبدأ بـ https:// أو سيب الخانة فاضية','err');
+    try{ if(typeof logActivity==='function') logActivity('product-image-blocked',($('wpId').value||'')+' bad image value'); }catch(e){}
+    return;
+  }
   const featured=$('wpFeatured').checked;
   const minStock=parseInt($('wpMinStock').value,10);
   const writes={};
@@ -726,7 +789,7 @@ async function saveWebProduct(){
     writes['products/'+id].inStock=(stock-reserved)>0;
     sensitive['products/'+id].inStock=(stock-reserved)>0;
   }
-  // 1.1.6 fix round (M9): stamp productCosts in the SAME audited
+  // Stamp productCosts in the SAME audited
   // write, and keep inventory.costPrice in step. The sync merge lets
   // inventory win on disagreement and logs a cost-mismatch, so
   // writing productCosts alone would be reverted on the next sync.
@@ -752,9 +815,36 @@ async function saveWebProduct(){
   try{
     const topNewValues={ productId: id, basePrice: basePrice };
     if(belowCostConfirmed) topNewValues.belowCostConfirmed=true;
-    await fb.auditedWrite({ writes: writes, sensitive: sensitive, operation: $('wpId').value?'product_update':'product_create', topNewValues: topNewValues });
+    // 1.1.8 item 17: pass the old values so /audit records from→to.
+    // costPrice is NOT added to sensitive['products/'+id] — the
+    // products doc carries no costPrice field, so that would record
+    // a change that was never written.
+    const oldCostRec=(typeof storeProductCosts!=='undefined'&&storeProductCosts)?storeProductCosts[id]:undefined;
+    const oldCost=(storeInventoryMap[id]&&storeInventoryMap[id].costPrice!=null)?storeInventoryMap[id].costPrice
+      :((typeof oldCostRec==='number')?oldCostRec:(oldCostRec&&oldCostRec.costPrice!=null?oldCostRec.costPrice:(existingProd?existingProd.costPrice:undefined)));
+    const oldValues={};
+    if(existingProd) oldValues['products/'+id]={ price: existingProd.price, basePrice: existingProd.basePrice };
+    if(writes['inventory/'+id]) oldValues['inventory/'+id]={ stock: (storeInventoryMap[id]||{}).stock, costPrice: oldCost };
+    if(writes['productCosts/'+id]) oldValues['productCosts/'+id]={ costPrice: oldCost };
+    // C10/B1: the real Firestore SDK rejects a whole batch.set when
+    // any value is `undefined` — a new product has no old stock /
+    // cost, and a product without basePrice has no old basePrice, so
+    // drop the absent keys before the write instead of recording a
+    // change that never existed.
+    Object.keys(oldValues).forEach(function (k) {
+      Object.keys(oldValues[k]).forEach(function (f) { if (oldValues[k][f] === undefined) delete oldValues[k][f]; });
+      if (!Object.keys(oldValues[k]).length) delete oldValues[k];
+    });
+    await fb.auditedWrite({ writes: writes, sensitive: sensitive, oldValues: oldValues, operation: $('wpId').value?'product_update':'product_create', topNewValues: topNewValues });
     closeM('mWebProduct');
     toast('تم حفظ المنتج');
+    if(existingProd&&typeof recordPriceChange==='function'){
+      try{
+        await recordPriceChange({productId:id,productName:name,field:'price',from:existingProd.price,to:price,source:'website-product'});
+        await recordPriceChange({productId:id,productName:name,field:'basePrice',from:existingProd.basePrice,to:basePrice,source:'website-product'});
+        await recordPriceChange({productId:id,productName:name,field:'costPrice',from:oldCost,to:cost,source:'website-product'});
+      }catch(e){}
+    }
   }catch(e){
     toast(e.message||'تعذر حفظ المنتج','err');
   }
@@ -1077,6 +1167,8 @@ App.products = {
   uploadWebProductImage,
   saveWebProduct,
   toggleFeatured,
+  productImageUrl,
+  isValidProductImageUrl,
   deleteWebProduct: delWebProduct,
   renderWebsiteCategories: rWebsiteCategories,
   openWebCategory: openWebCategoryM,
@@ -1089,8 +1181,8 @@ App.products = {
   setPromoEndDate,
   saveWebsiteHomepage,
   reloadWebsitePreview,
-  // 1.1.6 Task 1: the unified products feed (local + Firestore +
-  // inventory). The products page merge itself waits for the Task 6
+  // The unified products feed (local + Firestore +
+  // inventory). The products page merge itself waits for the migration
   // migration; this is the feed the dashboard widgets read.
   unifiedProducts: function(){ return App.projection.unifiedProducts(); },
 };

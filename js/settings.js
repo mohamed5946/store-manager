@@ -21,7 +21,7 @@ const TRANSLATIONS={
     nav_orders_grp:'الطلبات والشحن',nav_orders:'الطلبات والتوصيل',
     nav_purchases_grp:'المشتريات',nav_purchases:'فواتير الشراء',nav_suppliers:'الموردون',
     nav_warehouse_grp:'المستودع',nav_inventory:'المنتجات',nav_returns:'المرتجعات',
-    nav_finance_grp:'المالية',nav_profits:'الأرباح والتقارير',nav_expenses:'المصروفات',
+    nav_finance_grp:'المالية',nav_profits:'الأرباح والتقارير',nav_debts:'الديون',nav_expenses:'المصروفات',
     nav_admin_grp:'الإدارة',nav_settings:'الإعدادات',
     pg_dashboard:'لوحة التحكم',dash_sales7:'مبيعات آخر 7 أيام',dash_lowstock:'مخزون منخفض',
     dash_delivery_today:'حالة التوصيل اليوم',dash_delivery_rate:'نسبة التسليم الإجمالية',dash_recent_sales:'آخر المبيعات',
@@ -30,7 +30,8 @@ const TRANSLATIONS={
     pg_purchases:'فواتير الشراء',pg_purchases_sub:'تتبع مشترياتك من الموردين',
     pg_customers:'إدارة العملاء',pg_suppliers:'إدارة الموردين',
     pg_orders:'الطلبات والتوصيل',pg_orders_sub:'متابعة الشحن والاستلام ومواعيد التسليم',
-    pg_returns:'المرتجعات',pg_profits:'الأرباح والتقارير',
+    pg_returns:'المرتجعات',pg_profits:'الأرباح والتقارير',pg_debts:'الديون',
+    stat_collected_today:'المحصّل اليوم',stat_credit_today:'آجل اليوم',
     pg_expenses:'المصروفات',pg_settings:'الإعدادات',
     th_invoice:'رقم الفاتورة',th_customer:'العميل',th_date:'التاريخ',th_total:'الإجمالي',th_status:'الحالة',
     th_product:'المنتج',th_code:'الكود',th_category:'الفئة',th_buy_price:'سعر الشراء',th_sell_price:'سعر البيع',
@@ -66,7 +67,7 @@ const TRANSLATIONS={
     nav_orders_grp:'Orders & Shipping',nav_orders:'Orders & Delivery',
     nav_purchases_grp:'Purchases',nav_purchases:'Purchase Invoices',nav_suppliers:'Suppliers',
     nav_warehouse_grp:'Warehouse',nav_inventory:'Products',nav_returns:'Returns',
-    nav_finance_grp:'Finance',nav_profits:'Profits & Reports',nav_expenses:'Expenses',
+    nav_finance_grp:'Finance',nav_profits:'Profits & Reports',nav_debts:'Debts',nav_expenses:'Expenses',
     nav_admin_grp:'Administration',nav_settings:'Settings',
     pg_dashboard:'Dashboard ',dash_sales7:'Sales – Last 7 Days',dash_lowstock:'Low Stock',
     dash_delivery_today:"Today's Deliveries",dash_delivery_rate:'Overall Delivery Rate',dash_recent_sales:'Recent Sales',
@@ -75,7 +76,8 @@ const TRANSLATIONS={
     pg_purchases:' Purchase Invoices',pg_purchases_sub:'Track purchases from suppliers',
     pg_customers:' Customer Management',pg_suppliers:' Supplier Management',
     pg_orders:' Orders & Delivery',pg_orders_sub:'Track shipping, receiving & delivery dates',
-    pg_returns:' Returns',pg_profits:' Profits & Reports',
+    pg_returns:' Returns',pg_profits:' Profits & Reports',pg_debts:' Debts',
+    stat_collected_today:'Collected Today',stat_credit_today:'Credit Today',
     pg_expenses:' Expenses',pg_settings:' Settings',
     th_invoice:'Invoice #',th_customer:'Customer',th_date:'Date',th_total:'Total',th_status:'Status',
     th_product:'Product',th_code:'Code',th_category:'Category',th_buy_price:'Buy Price',th_sell_price:'Sell Price',
@@ -198,7 +200,7 @@ async function saveGovernoratesSettings(){
   });
   try{
     await fb.saveGovernorates(entries);
-    // 1.1.6 Task 5: the toggle writes an activity-log entry per
+    // The toggle writes an activity-log entry per
     // CHANGED governorate (governorate, before → after, timestamp) —
     // category write-through, entity = the governorate id. Unchanged
     // governorates log nothing; a failed save logs nothing either.
@@ -233,7 +235,7 @@ async function saveDeletionSettings(){
   }catch(e){ toast(e.message||'تعذر الحفظ','err'); }
 }
 
-// ── Owner quota view (1.1.6 Task 4) ──
+// ── Owner quota view ──
 // Spark limits: 50,000 reads/day, 20,000 writes/day, 1 GiB storage.
 // Reads/writes are this device's client-observed counts (the
 // counting wrapper in firebase-store.js); storage is an estimate
@@ -391,104 +393,18 @@ async function saveDeliveryFeeSettings(){
   }
 }
 
-// ---- In-app update (Hosting manifest, /updates/) ----
-let _updInfo=null;
-let _updProgSubscribed=false; // progress listener is attached once, not per click
-async function checkForUpdate(){
-  const st=$('updStatus'), btn=$('updCheckBtn'), dl=$('updDlBtn');
-  if(!window.api||!window.api.checkUpdate){
-    if(st) st.textContent='فحص التحديثات غير متوفر في النسخة دي.';
-    return;
-  }
-  if(st) st.textContent='جارٍ الفحص…';
-  if(btn) btn.disabled=true;
-  try{
-    const res=await window.api.checkUpdate();
-    _updInfo=res;
-    if(res.error){ if(st) st.textContent='تعذر الفحص:'+res.error; }
-    else if(res.updateAvailable){
-      if(st) st.innerHTML='فيه إصدار جديد: <b>'+res.latestVersion+'</b> (الحالي'+res.currentVersion+') — الحجم'+((res.size||0)/1048576).toFixed(1)+' MB';
-      if(dl) dl.style.display='';
-    }else{
-      if(st) st.textContent='البرنامج محدّث — الإصدار'+res.currentVersion+'هو الأحدث.';
-      if(dl) dl.style.display='none';
-    }
-  }catch(e){
-    if(st) st.textContent='تعذر الفحص:'+(e.message||e);
-  }finally{
-    if(btn) btn.disabled=false;
-  }
-}
-
-async function downloadAndInstallUpdate(){
-  const prog=$('updProgress'), dl=$('updDlBtn');
-  if(!_updInfo||!_updInfo.updateAvailable){ toast('مفيش تحديث متاح','err'); return; }
-  if(!window.api||!window.api.downloadUpdate){ toast('التنزيل غير متوفر في النسخة دي','err'); return; }
-  if(prog) prog.textContent='جارٍ التنزيل…';
-  if(dl) dl.disabled=true;
-  // Live progress from the main process (subscribed once): 'جارٍ التنزيل… 42٪ (55 MB من 130 MB)'.
-  // When the server gives no total, show the received MB only.
-  if(window.api.onUpdateDownloadProgress&&!_updProgSubscribed){
-    _updProgSubscribed=true;
-    window.api.onUpdateDownloadProgress(function(p){
-      if(!prog) return;
-      const mb=function(b){ return (b/1048576).toFixed(1); };
-      if(p&&p.total>0){
-        const pct=Math.round((p.received/p.total)*100);
-        prog.textContent='جارٍ التنزيل… '+pct+'٪ ('+mb(p.received)+' MB من '+mb(p.total)+' MB)';
-      }else if(p){
-        prog.textContent='جارٍ التنزيل… '+mb(p.received)+' MB';
-      }
-    });
-  }
-  try{
-    const res=await window.api.downloadUpdate();
-    if(!res.ok){
-      if(prog) prog.textContent='تعذر التنزيل:'+(res.error||'')+'— حمّل المثبّت من الرابط:'+(_updInfo.url||'');
-      if(_updInfo.url&&window.api.openExternal) window.api.openExternal(_updInfo.url);
-      return;
-    }
-    if(prog) prog.textContent='تم التنزيل والتحقق  — جارٍ تشغيل المثبّت…';
-    // 1.1.6 Task 4b: the downgrade guard in main.js needs the
-    // migration marker state (it lives in this renderer's
-    // localStorage). The restore record is read if a restore flow
-    // has written one ({restoredFrom}); no in-app restore writes
-    // it yet, so until one exists a migrated install refuses every
-    // downgrade — the safe direction.
-    var marker = (typeof getMigrationMarker === 'function') ? getMigrationMarker() : null;
-    var restoreRec = null;
-    try { restoreRec = JSON.parse(localStorage.getItem('sb_migration_restore') || 'null'); } catch (e) { restoreRec = null; }
-    const r2=await window.api.installUpdate({
-      migrationMigrated: !!(marker && marker.migrated),
-      backupPath: marker ? marker.backupPath : null,
-      restoredFrom: restoreRec ? restoreRec.restoredFrom : null,
-    });
-    if(!r2.ok&&prog) prog.textContent='تعذر تشغيل المثبّت:'+(r2.error||'');
-  }catch(e){
-    if(prog) prog.textContent='تعذر التنزيل:'+(e.message||e);
-  }finally{
-    if(dl) dl.disabled=false;
-  }
-}
-
 // ════════════════════════════════════════
 // SETTINGS
 // ════════════════════════════════════════
-async function saveCfg(){cfg.companyName=$('cfgCo').value.trim()||'Store Manager';cfg.currency=$('cfgCur').value;cfg.lowStockLimit=parseInt($('cfgLs').value)||5;cfg.address=$('cfgAd').value;cfg.phone=$('cfgPh').value;cfg.email=$('cfgEm').value;cfg.payTerms=$('cfgPayTerms')?.value||'';cfg.invNote=$('cfgInvNote')?.value||'';if(window.api)await window.api.saveConfig(cfg);applyBrand();saveAll();SFX.success();toast('تم حفظ الإعدادات');}
+async function saveCfg(){cfg.companyName=$('cfgCo').value.trim()||'Store Manager';cfg.currency=$('cfgCur').value;cfg.lowStockLimit=parseInt($('cfgLs').value)||5;if($('cfgAutoSync')) cfg.autoSync=$('cfgAutoSync').checked;if(typeof isOwner==='function'&&isOwner()) cfg.debtGraceDays=Math.max(0,parseInt($('cfgDebtGrace')?.value)||0);cfg.address=$('cfgAd').value;cfg.phone=$('cfgPh').value;cfg.email=$('cfgEm').value;cfg.payTerms=$('cfgPayTerms')?.value||'';cfg.invNote=$('cfgInvNote')?.value||'';if(window.api)await window.api.saveConfig(cfg);applyBrand();saveAll();SFX.success();toast('تم حفظ الإعدادات');}
 // ════════════════════════════════════════
-// LOCAL-PRODUCTS MIGRATION (1.1.6 Task 6) — UI only, NOT run here.
-// The local products (the PC's own store) merge into the website
-// store so the unified products page has one source. This module
-// only PLANS the migration (dry-run), records the owner's per-product
-// picks, and guards the downgrade. The actual run — writing the
-// merged products to Firestore — is a deploy step (see D5/D6), not
-// code in this version. The pre-migration backup is the launch backup
-// main.js already takes (dataDir/backups/<stamp>/); the dry-run also
-// packs both local stores (smartbulse_v1 + sb_data_v1) into a dated
-// payload the run step writes to userData/backups/<date>/.
-// Marker + choices live in localStorage (sb_migration_v1); the
-// in-app updater must check the marker before any downgrade (main.js
-// wiring is a follow-up — the marker shape is defined here).
+// LOCAL-PRODUCTS MIGRATION — UI only, NOT run here.
+// The local products merge into the website store so the unified
+// products page has one source. This module only PLANS the migration
+// (dry-run), records the owner's picks, and guards the downgrade;
+// the actual run (writing merged products to Firestore) is a deploy
+// step (see D5/D6), not code in this version. Marker + choices live
+// in localStorage (sb_migration_v1).
 // ════════════════════════════════════════
 const MIGRATION_KEY = 'sb_migration_v1';
 
@@ -727,8 +643,6 @@ App.settings = {
   renderDraftFunnel,
   saveWhatsAppSettings,
   saveDeliveryFeeSettings,
-  checkForUpdate,
-  downloadAndInstallUpdate,
   saveConfig: saveCfg,
   applyTheme,
   planMigration,
