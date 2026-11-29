@@ -1,0 +1,43 @@
+name: Attach installer to release
+
+on:
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: feature/1.1.6-unified-store-team
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Clone store fixtures for template tests
+        run: git clone --depth 1 --branch fix-template-preview-rules https://github.com/mohamed5946/store.git D:/store-work
+
+      - name: Run syntax gate
+        run: node --test
+
+      - name: Build NSIS installer
+        run: npx electron-builder --win --x64 --publish never
+
+      - name: Upload exe to release v1.1.8
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist/*.exe | Select-Object -First 1
+          if (-not $exe) { throw "no exe found in dist/" }
+          Write-Output "Uploading $($exe.FullName) ($($exe.Length) bytes)"
+          gh release upload v1.1.8 $exe.FullName --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
