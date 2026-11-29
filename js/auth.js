@@ -43,11 +43,11 @@ function applyCfg(){
 // again" checkbox, restartable from Settings via startTour(true).
 // Overlay only — no existing feature behaviour is changed.
 // ════════════════════════════════════════
-let tourIdx=-1, tourActive=false, tourNavTimer=null, tourAutoTries=0;
+let tourIdx=-1, tourActive=false, tourNavTimer=null, tourAutoTries=0, tourRepositionTries=0;
 function tourStoreConnected(){ return !!(window.StoreFB&&window.StoreFB.state&&window.StoreFB.state.connected); }
 function startTour(manual){
   if(!window.Tour||tourActive) return;
-  tourActive=true; tourIdx=0;
+  tourActive=true; tourIdx=0; tourRepositionTries=0;
   if($('tourNever')) $('tourNever').checked=false;
   showTourStep();
 }
@@ -65,6 +65,7 @@ function showTourStep(){
   const steps=window.Tour.TOUR_STEPS;
   if(tourIdx<0||tourIdx>=steps.length){ endTour(true); return; }
   const st=steps[tourIdx];
+  tourRepositionTries=0;
   const gatedBlocked=st.gated && !tourStoreConnected();
   const pg=$('pg-'+st.page);
   const alreadyThere=pg && !pg.classList.contains('hidden');
@@ -105,7 +106,18 @@ function positionTourStep(st){
   if(top<12){ top=Math.max(12,window.innerHeight-ch-12); }
   card.style.top=Math.max(12,top)+'px';
   card.style.left=Math.max(16,left)+'px';
-  if(el.scrollIntoView&&(r.top<0||r.bottom>window.innerHeight)){
+  // A target that is already fully visible (within a 1px tolerance
+  // for sub-pixel / zoom / DPR rounding) or at least as tall as the
+  // viewport cannot be moved by scrollIntoView — scrolling it is a
+  // no-op, so re-positioning on it would loop forever every 200ms.
+  // Skip the scroll + the reschedule and place the ring/card with the
+  // clipped values above. The 3-attempt cap is a second belt: after
+  // it, the step is placed once with no further reschedule, so no
+  // other path (e.g. the resize listener) can loop forever either.
+  var fullyVisible=r.top>=0&&r.bottom<=window.innerHeight+1;
+  var fullHeight=r.height>=window.innerHeight;
+  if(el.scrollIntoView&&!fullyVisible&&!fullHeight&&tourRepositionTries<3){
+    tourRepositionTries++;
     el.scrollIntoView({block:'nearest'});
     setTimeout(function(){ if(tourActive) positionTourStep(st); },200);
   }
@@ -119,7 +131,7 @@ function tourNext(){
 function tourPrev(){ if(tourIdx>0){ tourIdx--; showTourStep(); } }
 function tourSkip(){ endTour(true); }
 function endTour(markDone){
-  tourActive=false; tourIdx=-1;
+  tourActive=false; tourIdx=-1; tourRepositionTries=0;
   clearTimeout(tourNavTimer);
   const ov=$('tourOverlay'); if(ov) ov.classList.add('hidden');
   if(markDone&&window.Tour){ try{ Tour.markTourDone(localStorage); }catch(e){} }
@@ -394,8 +406,9 @@ function renderStoreUserCard(){
   const st=window.StoreFB&&window.StoreFB.state;
   const email=st&&st.user?st.user.email:'';
   const prof=getAccProfile(email);
-  $('sbUserAv').textContent=(prof.name||email||'S').charAt(0).toUpperCase();
-  $('sbUserName').textContent=prof.name||email;
+  const name=getDisplayName(email);
+  $('sbUserAv').textContent=(name||'S').charAt(0).toUpperCase();
+  $('sbUserName').textContent=name;
   $('sbUserPhone').textContent=prof.phone||'أضف رقم الموبايل';
 }
 
@@ -412,6 +425,12 @@ function getAccProfile(email){
   }catch(e){}
   return { name: 'محمد', phone: '' };
 }
+// Single source of truth for the name shown in the UI (sidebar chip,
+// account modal, daily-summary greeting). getAccProfile() always
+// returns the 'محمد' default, so this never returns '' or an email.
+function getDisplayName(email){
+  return getAccProfile(email).name;
+}
 function saveAccProfile(email, prof){
   try{ localStorage.setItem(accProfileKey(email), JSON.stringify({ name: prof.name || 'محمد', phone: prof.phone || '' })); }catch(e){}
 }
@@ -420,7 +439,7 @@ function openAccountM(){
   const email=st&&st.user?st.user.email:'';
   const role=st?st.role:'';
   const prof=getAccProfile(email);
-  $('accName').value=prof.name||'محمد';
+  $('accName').value=getDisplayName(email);
   $('accPhone').value=prof.phone||'';
   $('accEmail').value=email;
   $('accRole').value=(App.team&&App.team.roleLabel)?App.team.roleLabel(role):(role==='admin'?'أدمن':(role==='manager'?'مدير':''));
@@ -460,6 +479,8 @@ async function doLogout(){
 // DAILY SUMMARY
 // ════════════════════════════════════════
 function showDailySummary(){
+  const st=window.StoreFB&&window.StoreFB.state;
+  const email=st&&st.user?st.user.email:'';
   const todayStr = td();
   const todaySales = sales.filter(s=>s.date?.startsWith(todayStr));
   const todayPurchs = purchases.filter(p=>p.date?.startsWith(todayStr));
@@ -539,7 +560,7 @@ function showDailySummary(){
 
   $('dailySummaryContent').innerHTML = `
     <div style="text-align:center;padding:4px 0 16px;border-bottom:1px solid var(--br);margin-bottom:4px">
-      <div style="font-size:14px;color:var(--t2)">مرحباً، <strong style="color:var(--t1)">${escHtml((storeIdentity()||{}).user||'')}</strong> </div>
+      <div style="font-size:14px;color:var(--t2)">مرحباً، <strong style="color:var(--t1)">${escHtml(getDisplayName(email))}</strong> </div>
       <div style="font-size:12px;color:var(--t3);margin-top:4px">${new Date().toLocaleDateString('ar-EG',{weekday:'long',year:'numeric',month:'long',day:'numeric'})}</div>
     </div>
     ${rows.map(r=>`
@@ -587,6 +608,7 @@ App.auth = {
   renderStoreUserCard,
   accProfileKey,
   getAccProfile,
+  getDisplayName,
   saveAccProfile,
   openAccountModal: openAccountM,
   saveAccount,

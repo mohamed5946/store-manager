@@ -340,15 +340,26 @@ function getSyncStatus(){
   };
 }
 // Pure badge HTML: '' when fresh with an empty outbox, else the state.
-// Rendered into the dashboard header by renderSyncBadge().
+// Rendered into the dashboard header by renderSyncBadge(). The last
+// error (when there is one) rides as its own line under the state
+// line, HTML-escaped, truncated to 120 chars with an ellipsis, and
+// single-line — so a stale snapshot and an error show together.
+function syncEscHtml(s){
+  return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
 function syncBadgeHtml(st){
-  var parts=[];
-  if(st.guardrailHit) parts.push('وصلنا لحد القراءات اليومي (40,000) — نعرض النسخة المحفوظة حتى منتصف الليل');
-  else if(st.partial) parts.push('مزامنة جزئية — اضغط تاني لاستكمالها');
-  else if(st.stale) parts.push('البيانات قديمة — آخر مزامنة من فترة');
-  if(st.backlog&&st.backlog>0) parts.push('بانتظار الإرسال: '+st.backlog);
-  if(!parts.length) return '';
-  return '<button id="syncBadge" class="btn btn-g btn-sm" onclick="manualSync()" title="اضغط للمزامنة">'+parts.join(' · ')+'</button>';
+  var lines=[];
+  if(st.guardrailHit) lines.push('وصلنا لحد القراءات اليومي (40,000) — نعرض النسخة المحفوظة حتى منتصف الليل');
+  else if(st.partial) lines.push('مزامنة جزئية — اضغط تاني لاستكمالها');
+  else if(st.stale) lines.push('البيانات قديمة — آخر مزامنة من فترة');
+  if(st.backlog&&st.backlog>0) lines.push('بانتظار الإرسال: '+st.backlog);
+  if(st.lastError){
+    var msg=String(st.lastError);
+    if(msg.length>120) msg=msg.slice(0,120)+'…';
+    lines.push('<span style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">آخر خطأ: '+syncEscHtml(msg)+'</span>');
+  }
+  if(!lines.length) return '';
+  return '<button id="syncBadge" class="btn btn-g btn-sm" onclick="manualSync()" title="اضغط للمزامنة">'+lines.join('<br>')+'</button>';
 }
 function canRender(){ return (typeof $==='function')&&typeof document!=='undefined'&&!!document.querySelector; }
 // ---- Per-collection sync times (M5) ----
@@ -392,12 +403,12 @@ function renderSyncBadge(){
       host.appendChild(det);
     }
     det.textContent='آخر مزامنة: '+syncTimesText(st.perCollection);
-    var html=syncBadgeHtml({ stale:st.stale, partial:st.partial, guardrailHit:st.guardrailHit, backlog:st.outbox.pending+st.outbox.retrying+st.outbox.failed });
+    var html=syncBadgeHtml({ stale:st.stale, partial:st.partial, guardrailHit:st.guardrailHit, backlog:st.outbox.pending+st.outbox.retrying+st.outbox.failed, lastError:st.lastError });
     if(!html) return;
     var btn=document.createElement('button');
     btn.id='syncBadge';
     btn.className='btn btn-g btn-sm';
-    btn.textContent=html.replace(/<[^>]*>/g,'');
+    btn.textContent=html.replace(/<br\s*\/?>/gi,' · ').replace(/<[^>]*>/g,'');
     btn.setAttribute('title','اضغط للمزامنة');
     btn.setAttribute('onclick','manualSync()');
     if(btn.addEventListener) btn.addEventListener('click',function(){ manualSync(); });
@@ -421,8 +432,77 @@ function renderSyncButton(){
   }catch(e){}
 }
 // Best-effort activity-log write (never breaks a sync when signed out).
+// Category 'sync' (the taxonomy in diagnostics.js). logActivity
+// drops the entry silently while signed out, so a dropped entry is
+// queued in localStorage instead and flushed on the next sign-in
+// (flushPendingSyncLogs, called from onStoreStateChange).
 function syncLog(action, detail){
-  try{ if(typeof logActivity==='function') logActivity(action, detail); }catch(e){}
+  try{
+    if(typeof logActivity==='function'){
+      var entry=logActivity(action, detail, { category:'sync' });
+      if(!entry) queuePendingSyncLog(action, detail);
+    }
+  }catch(e){}
+}
+
+// ---- Signed-out sync-failure fallback (1.1.7) ----
+// diagnostics.js has no identity-free persistence path: logActivity
+// returns null unless a user is connected (storeIdentity() requires
+// connected + user), so a sync failure that happens signed out would
+// vanish. The queue below (localStorage, capped) holds those entries
+// until the next successful sign-in flushes them into the activity
+// log — the flush runs in onStoreStateChange, after auth completes.
+const PENDING_SYNC_LOG_KEY='sb_sync_pending_log';
+const PENDING_SYNC_LOG_CAP=50;
+function readPendingSyncLogs(){
+  try{
+    if(typeof localStorage==='undefined'||!localStorage.getItem) return [];
+    var raw=localStorage.getItem(PENDING_SYNC_LOG_KEY);
+    if(!raw) return [];
+    var list=JSON.parse(raw);
+    return Array.isArray(list)?list:[];
+  }catch(e){ return []; }
+}
+function writePendingSyncLogs(list){
+  try{
+    if(typeof localStorage==='undefined'||!localStorage.setItem) return false;
+    localStorage.setItem(PENDING_SYNC_LOG_KEY, JSON.stringify((list||[]).slice(0,PENDING_SYNC_LOG_CAP)));
+    return true;
+  }catch(e){ return false; }
+}
+function queuePendingSyncLog(action, detail){
+  var list=readPendingSyncLogs();
+  list.push({ action:action, detail:detail, at:new Date().toISOString() });
+  writePendingSyncLogs(list);
+  return list.length;
+}
+function getPendingSyncLogs(){ return readPendingSyncLogs(); }
+function flushPendingSyncLogs(){
+  var list=readPendingSyncLogs();
+  if(!list.length) return 0;
+  var flushed=0;
+  list.forEach(function(e){
+    try{
+      if(typeof logActivity==='function'&&logActivity(e.action, e.detail, { category:'sync' })) flushed++;
+    }catch(err){}
+  });
+  // Keep what could not be written (still signed out) for the next
+  // sign-in; clear only what landed.
+  if(flushed>=list.length) writePendingSyncLogs([]);
+  else if(flushed>0) writePendingSyncLogs(list.slice(flushed));
+  return flushed;
+}
+
+// Per-run dedup for sync-failure entries: the same reason is logged
+// once per runSync, so repeated offline attempts do not flood the
+// log. Reset at the start of every runSync; applies to every
+// sync-failure entry (the early returns + the pull/push entries).
+let syncFailLogged=new Set();
+function syncFailLog(key, action, detail){
+  if(syncFailLogged.has(key)) return false;
+  syncFailLogged.add(key);
+  syncLog(action, detail);
+  return true;
 }
 
 // ---- Cache load (boot + sign-in): file only, zero Firestore reads ----
@@ -717,10 +797,12 @@ async function pullAll(fb, snap, opts){
 
 // ---- The sync press: push -> pull -> rebuild -> lastSyncAt ----
 async function runSync(opts){
+  syncFailLogged=new Set();
   var fb=window.StoreFB;
-  if(!fb) return { ok:false, step:'no-connection' };
-  if(fb.state&&!fb.state.connected) return { ok:false, step:'no-connection' };
+  if(!fb){ syncFailLog('no-connection','sync-failed','no-connection: no store connection (signed out or offline)'); return { ok:false, step:'no-connection' }; }
+  if(fb.state&&!fb.state.connected){ syncFailLog('no-connection','sync-failed','no-connection: store is disconnected'); return { ok:false, step:'no-connection' }; }
   if(typeof fb.fetchOrdersPage!=='function'||typeof fb.fetchCollectionPage!=='function'){
+    syncFailLog('no-fetch','sync-failed','no-fetch: fetchOrdersPage/fetchCollectionPage is not available');
     return { ok:false, step:'no-fetch' };
   }
   if(!storeCache) await loadCacheIntoState();
@@ -821,6 +903,19 @@ async function runSync(opts){
   var pushOk=pushRes.failed===0&&pushRes.remaining===0&&failedLeft===0;
   var pullRan=!!(pullRes&&pullRes.ok);
   var pullComplete=pullRan&&!pullRes.partial;
+  // Sync-failure entries for the activity log (deduped once per run):
+  // the pull error with its full message, and the run-level push
+  // failure with the failed entries' reasons. (A single failed entry
+  // is already logged by pushOutbox as 'outbox-failed'; this is the
+  // run-level record.) in-progress in manualSync is NOT a failure
+  // and is never logged here.
+  if(pullErr||(pullRes&&!pullRes.ok)){
+    syncFailLog('pull','sync-failed','pull: '+((pullRes&&pullRes.error)||(pullErr&&pullErr.message)||'sync failed'));
+  }
+  if(!pushOk){
+    var failedReasons=(snap.outbox||[]).filter(function(e){ return e.state==='failed'; }).map(function(e){ return e.reason||''; }).filter(Boolean);
+    syncFailLog('push','sync-failed','push: '+(failedReasons.join('; ')||'outbox-failed'));
+  }
   if(pushOk&&pullComplete){
     snap.lastSyncAt=nowIso;
     snap.lastSyncError=null;
@@ -909,6 +1004,9 @@ function onStoreStateChange(snap){
   renderStoreConnection();
   if(snap.connected){
     loadCacheIntoState();
+    // A sync failure that happened signed out was queued, not lost:
+    // the identity exists again now, so flush it into the log.
+    flushPendingSyncLogs();
     startLiveListeners();
     if(storeOrdersSource==='store') rStoreOrders();
     rStoreTemplates(); rStoreFeedback();
@@ -1157,6 +1255,8 @@ App.sync = {
   updateCachedOrder,
   getSyncStatus,
   getOutboxBacklog,
+  flushPendingSyncLogs,
+  getPendingSyncLogs,
   guardrailHit,
   readsToday,
   syncTimesText,

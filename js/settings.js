@@ -184,7 +184,7 @@ function renderGovernoratesSettings(){
   const active=entries.filter(function(g){return g.active!==false;}).length;
   if(st) st.textContent=active+' مفعّلة من '+entries.length;
   el.innerHTML=entries.map(function(g){
-    return `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-gov="${g.id}"${g.active!==false?' checked':''}><span>${escHtml(g.name)}</span></label>`;
+    return `<label class="cbx" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-gov="${g.id}"${g.active!==false?' checked':''}><span class="cbx-box">✓</span><span>${escHtml(g.name)}</span></label>`;
   }).join('')||'<div style="font-size:12px;color:var(--t3)">لسه مفيش قايمة محافظات — احفظ مرة عشان تتسجّل.</div>';
 }
 async function saveGovernoratesSettings(){

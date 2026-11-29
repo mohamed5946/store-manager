@@ -287,6 +287,7 @@ function addSI(item=null){
   if(item){d.querySelector('.sp').value=item.productId||'';}
   updStockBadge(d.querySelector('.sp'));
   updST();
+  if(window.Menus&&window.Menus.enhanceSelect) window.Menus.enhanceSelect(d.querySelector('.sp'));
 }
 async function saveSale(){
   const items=[];let total=0;
@@ -374,7 +375,7 @@ function editPurch(id){
   updPT(); $('mPurchT').textContent='تعديل فاتورة الشراء';
   $('mPurch').classList.remove('hidden');
 }
-function addPI(item=null){const d=document.createElement('div');d.className='iv-row';d.innerHTML=`<select class="pp">${products.map(p=>`<option value="${p.id}">${p.name}</option>`).join('')}</select><input type="number" class="pq" value="${item?.qty||1}" min="1" oninput="updPT()"><input type="number" class="pcs" step="0.01" oninput="updPT()" value="${item?.unitCost||products[0]?.costPrice||0}"><div class="iv-tot pt">0.00</div><button class="ra del" style="width:30px;height:30px" onclick="this.parentElement.remove();updPT()">${icOrDot('x')}</button>`;$('puItems').appendChild(d);if(item)d.querySelector('.pp').value=item.productId||'';updPT();}
+function addPI(item=null){const d=document.createElement('div');d.className='iv-row';d.innerHTML=`<select class="pp">${products.map(p=>`<option value="${p.id}">${p.name}</option>`).join('')}</select><input type="number" class="pq" value="${item?.qty||1}" min="1" oninput="updPT()"><input type="number" class="pcs" step="0.01" oninput="updPT()" value="${item?.unitCost||products[0]?.costPrice||0}"><div class="iv-tot pt">0.00</div><button class="ra del" style="width:30px;height:30px" onclick="this.parentElement.remove();updPT()">${icOrDot('x')}</button>`;$('puItems').appendChild(d);if(item)d.querySelector('.pp').value=item.productId||'';updPT();if(window.Menus&&window.Menus.enhanceSelect)window.Menus.enhanceSelect(d.querySelector('.pp'));}
 function updPT(){let t=0;document.querySelectorAll('#puItems .iv-row').forEach(r=>{const q=parseFloat(r.querySelector('.pq').value)||0,c=parseFloat(r.querySelector('.pcs').value)||0,s=q*c;r.querySelector('.pt').textContent=fmt(s);t+=s;});$('puTtl').textContent=fmt(t);}
 async function savePurch(){
   const items=[];let total=0;
@@ -479,6 +480,10 @@ function rRets(){
     return`<tr><td><span class="ci">#${String(o.id||'').slice(-6)}</span></td><td><span class="bx bx-r">طلب ملغي</span></td><td style="font-weight:600">${storeCust(o).name||'-'}</td><td>${fbDateStr(o.createdAt)}</td><td class="mn-t mo2">${curr(o.total||0)}</td><td style="color:var(--t2)">طلب متجر ملغي — يُحسب مرتجع</td><td><div style="display:flex;gap:6px;align-items:center">${next.length?`<select style="padding:4px 8px;font-size:11px" onchange="setStoreOrderStatus('${o.id}','${st}',this.value)"><option value="">نقل إلى…</option>${next.map(function(n){return `<option value="${n}">${STORE_STATUS_LABEL[n]||n}</option>`;}).join('')}</select>`:''}<button class="ra view" onclick="showStoreOrderDetail('${o.id}')" title="التفاصيل">${icOrDot('eye')}</button></div></td></tr>`;
   }).join('');
   $('retList').innerHTML=(returns.length||cancRows.length)?(localHtml+cancHtml):'<tr><td colspan="7">'+es(icOrDot('undo'),'لا توجد مرتجعات')+'</td></tr>';
+  // 1.1.7: themed selects (cancelled-order status transfer).
+  if(window.Menus&&window.Menus.enhanceSelect){
+    $('retList').querySelectorAll('select').forEach(function(s){window.Menus.enhanceSelect(s);});
+  }
 }
 function openRetM(){$('retDt').value=td();$('retRs').value='';$('retItems').innerHTML='';$('retCr').textContent=cfg.currency||'ج.م';updRetPty();addRI();updRT();$('mRet').classList.remove('hidden');}
 function updRetPty(){
@@ -494,6 +499,7 @@ function addRI(item=null){
   $('retItems').appendChild(d);
   if(item) d.querySelector('.rp').value=item.productId||'';
   updRT();
+  if(window.Menus&&window.Menus.enhanceSelect) window.Menus.enhanceSelect(d.querySelector('.rp'));
 }
 function updRIPrice(sel){
   const tp=$('retTp').value;
@@ -971,6 +977,8 @@ function initMonthlyYear(list){
   expenses.forEach(e=>{if(e.date) years.add(e.date.slice(0,4));});
   if(!years.size) years.add(String(curY));
   sel.innerHTML=[...years].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${y==curY?'selected':''}>${y}</option>`).join('');
+  // 1.1.7: re-sync the themed monthlyYear after the refill.
+  if(window.Menus&&window.Menus.refreshSelect) window.Menus.refreshSelect(sel);
 }
 function renderMonthly(list){
   // 1.1.6 Task 4c: the monthly table's COGS, net and margin columns
@@ -1276,6 +1284,7 @@ function addQI(item=null){
   $('qItems').appendChild(d);
   if(item) d.querySelector('.qp').value=item.productId||'';
   updQT();
+  if(window.Menus&&window.Menus.enhanceSelect) window.Menus.enhanceSelect(d.querySelector('.qp'));
 }
 function fQP(s){ s.closest('.iv-row').querySelector('.qpr').value=s.options[s.selectedIndex].dataset.pr||0; updQT(); }
 function updQT(){

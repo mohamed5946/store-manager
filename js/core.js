@@ -296,6 +296,8 @@ function closeM(id){$(id).classList.add('hidden');}
 document.querySelectorAll('.mo').forEach(el=>el.addEventListener('click',e=>{if(e.target===el)el.classList.add('hidden');}));
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'){
+    // A menus.js popup closes first; the modal underneath stays.
+    if(window.Menus&&window.Menus.closeTopPopup&&window.Menus.closeTopPopup()) return;
     document.querySelectorAll('.mo:not(.hidden)').forEach(el=>el.classList.add('hidden'));
     closeSpotlight();closeFab();
     $('notifPanel').classList.add('hidden');

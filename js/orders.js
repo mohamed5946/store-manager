@@ -135,6 +135,7 @@ function addOrderItemRow(item){
   if(item) d.querySelector('.rp').value=item.productId||'';
   updOrderItemPrice(d.querySelector('.rp'));
   updOrderItemsTotal();
+  if(window.Menus&&window.Menus.enhanceSelect) window.Menus.enhanceSelect(d.querySelector('.rp'));
 }
 function updOrderItemPrice(sel){
   const opt=sel.options[sel.selectedIndex];
@@ -427,6 +428,10 @@ function rStoreOrders(){
       </div></td>
     </tr>`;
   }).join(''):'<tr><td colspan="10">'+es(icOrDot('truck'),'لا توجد طلبات من المتجر')+'</td></tr>';
+  // 1.1.7: themed selects (row status / payment transfer).
+  if(window.Menus&&window.Menus.enhanceSelect){
+    listEl.querySelectorAll('select').forEach(function(s){window.Menus.enhanceSelect(s);});
+  }
   // undelivered report
   const und=storeOrders.filter(function(o){return o.status!=='delivered'&&o.status!=='cancelled'&&o.status!=='expired';});
   $('storeUndelList').innerHTML=und.length?und.map(function(o){
@@ -579,6 +584,10 @@ function showStoreOrderDetail(id){
       </div>
     </div>
     <table style="margin-top:12px"><thead><tr><th>المنتج</th><th>الكمية</th><th>السعر</th>${showCost?'<th>التكلفة</th>':''}<th>الإجمالي</th></tr></thead><tbody>${items||'<tr><td colspan="'+(showCost?5:4)+'">—</td></tr>'}</tbody></table>`);
+  // 1.1.7: themed selects (status / payment transfer in the detail).
+  if(window.Menus&&window.Menus.enhanceSelect){
+    document.querySelectorAll('#mInfoBody select').forEach(function(s){window.Menus.enhanceSelect(s);});
+  }
 }
 
 // ---- Store feedback: one-way cards (contract §6) ----
@@ -798,6 +807,8 @@ function showDraftDetail(id){
       </div>
       ${terminal?'<div style="font-size:12px;color:var(--t3);margin-top:8px">الطلب ده اتقفل — مينفعش يتعدّل أو يتحوّل تاني.</div>':''}
     </div>`);
+  // 1.1.7: themed select (drGov governorate in the draft detail).
+  if(window.Menus&&window.Menus.enhanceSelect) window.Menus.enhanceSelect($('drGov'));
 }
 
 async function convertDraftFromDetail(id){

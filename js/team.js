@@ -110,6 +110,33 @@ function getMyPermissions() { return myPermissions; }
 function canSee(page) { return !myPermissions || myPermissions.pages.indexOf(page) !== -1; }
 function can(action) { return !myPermissions || myPermissions.actions.indexOf(action) !== -1; }
 function isOwner() { return !!(myPermissions && myPermissions.role === 'owner'); }
+function isAdmin() { return !!(myPermissions && myPermissions.role === 'admin'); }
+
+// Who may edit whom (1.1.7). The editor role comes from
+// myPermissions.role — never from localStorage or the form. Both the
+// target's CURRENT role and the NEW role must be editable by the
+// editor, or the form could promote a member (admin edits a
+// sales-manager and flips the role to admin). Unknown / undefined
+// editor roles are denied by default.
+//   owner: admin / sales-manager / customer-replies (current AND new);
+//     his own record only when it stays owner (self-demotion would
+//     leave the program with no owner); never another owner.
+//   admin: sales-manager / customer-replies only (current AND new).
+//   sales-manager / customer-replies: nobody.
+var EDITABLE_BY_OWNER = ['admin', 'sales-manager', 'customer-replies'];
+var EDITABLE_BY_ADMIN = ['sales-manager', 'customer-replies'];
+function canEditMember(editorRole, targetCurrentRole, targetNewRole, isSelf) {
+  if (editorRole === 'owner') {
+    if (isSelf) return targetCurrentRole === 'owner' && targetNewRole === 'owner';
+    return EDITABLE_BY_OWNER.indexOf(targetCurrentRole) !== -1
+      && EDITABLE_BY_OWNER.indexOf(targetNewRole) !== -1;
+  }
+  if (editorRole === 'admin') {
+    return EDITABLE_BY_ADMIN.indexOf(targetCurrentRole) !== -1
+      && EDITABLE_BY_ADMIN.indexOf(targetNewRole) !== -1;
+  }
+  return false;
+}
 
 // Toast that never throws (the stub-DOM test worlds have no toast
 // element and no SFX; production keeps the real toast).
@@ -260,7 +287,7 @@ function renderTeamLimitationNotice(){
 // must exist before the Team page writes admins/{uid}. No password
 // field anywhere — passwords live in Console only.
 function teamFormCheckbox(id, value, label, checked) {
-  return '<label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer"><input type="checkbox" id="' + id + '" value="' + value + '"' + (checked ? ' checked' : '') + '> ' + escHtml(label) + '</label>';
+  return '<label class="cbx" style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer"><input type="checkbox" id="' + id + '" value="' + value + '"' + (checked ? ' checked' : '') + '><span class="cbx-box">✓</span>' + escHtml(label) + '</label>';
 }
 function renderTeamForm() {
   if (typeof document === 'undefined' || !document.getElementById) return;
@@ -274,10 +301,13 @@ function renderTeamForm() {
     if (tableCard) page.insertBefore(host, tableCard);
     else page.appendChild(host);
   }
-  if (!isOwner()) { host.innerHTML = ''; return; }
+  if (!isOwner() && !isAdmin()) { host.innerHTML = ''; return; }
   var memberOpts = '<option value="">— عضو جديد —</option>' + (teamMembers || []).map(function (m) {
     return '<option value="' + escHtml(m.id || '') + '">' + escHtml((m.name || m.email || m.id || '—')) + '</option>';
   }).join('');
+  // The role select only offers roles the editor may actually grant:
+  // an admin can never pick admin/owner (the promotion hole).
+  var roleOpts = (isOwner() ? TEAM_ROLES : ['sales-manager', 'customer-replies']).map(function (r) { return '<option value="' + r + '">' + ROLE_LABELS[r] + '</option>'; }).join('');
   host.innerHTML = '<div class="cd" style="margin-bottom:16px"><div class="cd-hd"><div class="cd-t"><span>إضافة / تعديل عضو</span></div></div>'
     + '<div style="padding:22px;display:flex;flex-direction:column;gap:14px">'
     + '<div class="fg"><div class="fgr full"><label>العضو</label><select id="tfMember" onchange="onTeamMemberSelect()">' + memberOpts + '</select>'
@@ -289,7 +319,7 @@ function renderTeamForm() {
     + '<div style="display:flex;gap:12px;flex-wrap:wrap">'
     + '<div class="fg" style="flex:1;min-width:200px"><div class="fgr full"><label>UID — من إيصال إنشاء الحساب في Console</label><input id="tfUid" dir="ltr" style="text-align:left" placeholder="Auth UID"></div></div>'
     + '<div class="fg" style="flex:1;min-width:200px"><div class="fgr full"><label>الدور</label><select id="tfRole" onchange="syncTeamFormPicks()">'
-    + TEAM_ROLES.map(function (r) { return '<option value="' + r + '">' + ROLE_LABELS[r] + '</option>'; }).join('')
+    + roleOpts
     + '</select></div></div>'
     + '<div class="fg" style="flex:0 0 auto;align-self:flex-end"><button class="btn btn-g" onclick="loadTeamMemberIntoForm()">تحميل بيانات العضو</button></div>'
     + '</div>'
@@ -302,9 +332,14 @@ function renderTeamForm() {
     + TEAM_ACTIONS.map(function (a) { return teamFormCheckbox('tfAction_' + a, a, ACTION_LABELS[a] || a, false); }).join('')
     + '</div></div>'
     + '<div id="tfMsg" style="font-size:12px;color:var(--t3)"></div>'
-    + '<div style="display:flex;gap:8px"><button class="btn btn-p" onclick="submitTeamForm()">حفظ العضو</button><button class="btn btn-g" onclick="renderTeamForm()">إلغاء</button></div>'
+    + '<div style="display:flex;gap:8px"><button id="tfSaveBtn" class="btn btn-p" onclick="submitTeamForm()">حفظ العضو</button><button class="btn btn-g" onclick="renderTeamForm()">إلغاء</button></div>'
     + '</div></div>';
   syncTeamFormPicks();
+  // 1.1.7: themed selects (tfMember / tfRole).
+  if(window.Menus&&window.Menus.enhanceSelect){
+    window.Menus.enhanceSelect($('tfMember'));
+    window.Menus.enhanceSelect($('tfRole'));
+  }
 }
 
 // Reset the form's checkboxes to the selected role's defaults (the
@@ -328,6 +363,26 @@ function setTeamFormMsg(text) {
   if (el) el.textContent = text || '';
 }
 
+// Read-only mode for a member the editor may not edit: every field,
+// select and checkbox in the form is disabled, and so is the save
+// button — the values still load, for viewing only. Call with false
+// to re-enable (e.g. after loading an editable member).
+function setTeamFormReadOnly(ro) {
+  var ids = ['tfMember', 'tfName', 'tfEmail', 'tfUid', 'tfRole', 'tfSaveBtn'];
+  ids.forEach(function (id) {
+    var el = typeof $ === 'function' ? $(id) : null;
+    if (el) el.disabled = !!ro;
+  });
+  TEAM_PAGES.forEach(function (p) {
+    var el = typeof $ === 'function' ? $('tfPage_' + p) : null;
+    if (el) el.disabled = !!ro;
+  });
+  TEAM_ACTIONS.forEach(function (a) {
+    var el = typeof $ === 'function' ? $('tfAction_' + a) : null;
+    if (el) el.disabled = !!ro;
+  });
+}
+
 // Fill the form from a member (edit mode) or report create mode.
 // This is the "email in Auth with no admins doc" offer: the owner
 // pastes the UID from the Console receipt and attaches the role here.
@@ -342,9 +397,18 @@ async function loadTeamMemberIntoForm() {
     try { doc = await fb.getAdminDoc(uid); } catch (e) { doc = null; }
   }
   if (!doc) {
+    setTeamFormReadOnly(false);
     setTeamFormMsg('الـ UID ده لسه مفيش ليه ملف — تأكد إن الحساب اتعمل في Console الأول، وبعدين احفظ الدور من هنا.');
     return { ok: true, mode: 'create' };
   }
+  // A member the editor may not edit still loads — read-only, for
+  // viewing: every field/select/checkbox and the save button are
+  // disabled. The current and the new role are both the member's
+  // role here (no role change happens at load time).
+  var myUid = (window.StoreFB && window.StoreFB.state && window.StoreFB.state.user && window.StoreFB.state.user.uid) || null;
+  var editable = canEditMember(myPermissions ? myPermissions.role : undefined, normalizeTeamRole(doc.role), normalizeTeamRole(doc.role), !!(myUid && uid === myUid));
+  setTeamFormReadOnly(!editable);
+  if (!editable) setTeamFormMsg('العضو ده مش قابل للتعديل من حسابك — العرض بس.');
   var setVal = function (id, v) { var el = typeof $ === 'function' ? $(id) : null; if (el) el.value = v || ''; };
   setVal('tfName', doc.name);
   setVal('tfEmail', doc.email);
@@ -358,8 +422,8 @@ async function loadTeamMemberIntoForm() {
     var el = typeof $ === 'function' ? $('tfAction_' + a) : null;
     if (el) el.checked = perms.actions.indexOf(a) !== -1;
   });
-  setTeamFormMsg('بيانات العضو اتحملت — عدّل واحفظ.');
-  return { ok: true, mode: 'edit' };
+  if (editable) setTeamFormMsg('بيانات العضو اتحملت — عدّل واحفظ.');
+  return { ok: true, mode: 'edit', readOnly: !editable };
 }
 
 function onTeamMemberSelect() {
@@ -372,15 +436,12 @@ function onTeamMemberSelect() {
     var setVal = function (id, v) { var el = typeof $ === 'function' ? $(id) : null; if (el) el.value = v || ''; };
     setVal('tfName', ''); setVal('tfEmail', ''); setVal('tfRole', 'sales-manager');
     setTeamFormMsg('');
+    setTeamFormReadOnly(false);
     syncTeamFormPicks();
   }
 }
 
 async function submitTeamForm() {
-  if (!isOwner()) {
-    teamToast('دي مش من صلاحياتك', 'err');
-    return { ok: false, error: 'دي مش من صلاحياتك' };
-  }
   var getVal = function (id) {
     var el = typeof $ === 'function' ? $(id) : null;
     return el ? (el.value || '').trim() : '';
@@ -404,6 +465,17 @@ async function submitTeamForm() {
     teamToast('سجّل دخول الأول — مينفعش تحفظ وانت مسجّل خروج', 'err');
     return { ok: false, error: 'سجّل دخول الأول — مينفعش تحفظ وانت مسجّل خروج' };
   }
+  // Edit gate (1.1.7): the editor's role from myPermissions, checked
+  // against the target's CURRENT role (from the member list) and the
+  // NEW role (from the form) before anything is enqueued.
+  var editorRole = myPermissions ? myPermissions.role : undefined;
+  var targetMember = (teamMembers || []).find(function (m) { return m.id === uid; }) || null;
+  var currentRole = targetMember ? normalizeTeamRole(targetMember.role) : role;
+  var isSelf = fb.state.user.uid === uid;
+  if (!canEditMember(editorRole, currentRole, role, isSelf)) {
+    teamToast('دي مش من صلاحياتك', 'err');
+    return { ok: false, error: 'دي مش من صلاحياتك' };
+  }
   var pages = TEAM_PAGES.filter(function (p) {
     var el = typeof $ === 'function' ? $('tfPage_' + p) : null;
     return el && el.checked;
@@ -412,7 +484,18 @@ async function submitTeamForm() {
     var el = typeof $ === 'function' ? $('tfAction_' + a) : null;
     return el && el.checked;
   });
-  var before = (teamMembers || []).find(function (m) { return m.id === uid; }) || null;
+  // Picks ceiling (1.1.7): the submitted picks must stay inside
+  // ROLE_DEFAULTS of the target's NEW role — an admin cannot grant a
+  // sales-manager a pick outside that role's ceiling. The submit
+  // TRIMS the picks to the ceiling (it does not refuse the whole
+  // save). The owner is exempt: the root's permissions are complete
+  // by definition.
+  if (editorRole === 'admin') {
+    var cap = ROLE_DEFAULTS[role] || { pages: [], actions: [] };
+    pages = pages.filter(function (p) { return cap.pages.indexOf(p) !== -1; });
+    actions = actions.filter(function (a) { return cap.actions.indexOf(a) !== -1; });
+  }
+  var before = targetMember;
   // Task 4b: the WHOLE submit (name, email, role, picks) goes
   // through the outbox as one role-edit write — the sync push
   // applies it via updateAdminRole. Nothing is written directly:
@@ -448,6 +531,9 @@ App.team = {
   canSee,
   can,
   isOwner,
+  isAdmin,
+  canEditMember,
+  setTeamFormReadOnly,
   setMyPermissions,
   getMyPermissions,
   applyPageVisibility,
