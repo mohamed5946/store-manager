@@ -50,13 +50,30 @@ contextBridge.exposeInMainWorld('api', {
   saveOrder: (o) => ipcRenderer.invoke('save-order', o),           // was missing
   deleteOrder: (id) => ipcRenderer.invoke('delete-order', id),     // was missing
 
-  // Offline snapshot cache (1.1.6 Task 3): userData/cache/snapshot.json
+  // Offline snapshot cache: userData/cache/snapshot.json
   cacheRead: () => ipcRenderer.invoke('cache:read'),
   cacheWrite: (snap) => ipcRenderer.invoke('cache:write', snap),
   outboxPush: (entry) => ipcRenderer.invoke('outbox:push', entry),
 
   // Write full snapshot (local disk persistence)
   writeLocalSnapshot: (data) => ipcRenderer.invoke('write-local-snapshot', data),
+
+  // Manual backup / restore (1.1.8 item 13)
+  backupCreate: (payload) => ipcRenderer.invoke('backup:create', payload),
+  backupPickFile: () => ipcRenderer.invoke('backup:pick-file'),
+  backupValidate: (filePath) => ipcRenderer.invoke('backup:validate', filePath),
+  backupRestore: (payload) => ipcRenderer.invoke('backup:restore', payload),
+  backupSections: (filePath) => ipcRenderer.invoke('backup:sections', filePath),
+  backupLast: () => ipcRenderer.invoke('backup:last'),
+
+  // Backfill snapshot (1.1.8 item 9a)
+  backfillWriteSnapshot: (runId, snapshot) => ipcRenderer.invoke('backfill:write-snapshot', runId, snapshot),
+  backfillReadSnapshot: (runId) => ipcRenderer.invoke('backfill:read-snapshot', runId),
+  backfillDeleteSnapshot: (runId) => ipcRenderer.invoke('backfill:delete-snapshot', runId),
+
+  // Price history (1.1.8 item 17)
+  appendPriceHistory: (entry) => ipcRenderer.invoke('price-history:append', entry),
+  getPriceHistoryPage: (opts) => ipcRenderer.invoke('get-price-history-page', opts),
 
   // App version (package.json via electron app.getVersion()) — the
   // min-version gate reads it from here, never from a hardcoded

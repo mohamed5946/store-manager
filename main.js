@@ -1,9 +1,10 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 
 const dataDir = path.join(app.getPath('userData'), 'data');
-// 1.1.6 Task 3: the offline snapshot cache lives OUTSIDE the local
+// The offline snapshot cache lives OUTSIDE the local
 // ERP data dir — userData/cache/snapshot.json (schema v1, see
 // js/sync.js emptySnapshot). localStorage is NOT used for the cache.
 const cacheDir = path.join(app.getPath('userData'), 'cache');
@@ -44,7 +45,7 @@ function writeConfig(cfg) {
   atomicWrite(path.join(dataDir, 'config.json'), JSON.stringify(cfg, null, 2));
 }
 
-// ---- Offline snapshot cache (1.1.6 Task 3) ----
+// ---- Offline snapshot cache ----
 // Shape source of truth: js/sync.js emptySnapshot(). A corrupt or
 // unreadable file reads as null — the renderer validates the schema
 // version and discards mismatches, so a bad file never crashes boot.
@@ -75,6 +76,398 @@ function writeCacheSnapshot(snap) {
   }
   return true;
 }
+
+// ════════════════════════════════════════
+// Manual backup / restore (1.1.8 items 13 + 17)
+// One JSON file, schema v1: metadata + counts + SHA-256 checksum
+// over the canonical JSON of `sections` only, computed here in the
+// main process. Scope v1: local ERP files + snapshot + activity log
+// + price history + the two localStorage stores. The live-only
+// Firestore collections (templates, feedback, checkoutDrafts,
+// attempts, shipping, categories) are NOT included — the server
+// stays their source of truth. Restore never writes to Firestore;
+// it replaces local state only, after an automatic safety backup.
+// ════════════════════════════════════════
+const BACKUP_SCHEMA_VERSION = 1;
+const BACKUP_MAX_BYTES = 25 * 1024 * 1024;
+const BACKUP_FRESH_MS = 24 * 60 * 60 * 1000;
+const PRICE_HISTORY_MAX_ROWS = 5000;
+const LOCAL_COLLECTIONS = ['products', 'sales', 'purchases', 'customers', 'suppliers', 'returns', 'expenses', 'orders'];
+
+// Canonical JSON: object keys sorted alphabetically, recursively,
+// compact stringify, UTF-8 bytes. The checksum is integrity only —
+// version consistency comes from schemaVersion on every section.
+function canonicalStringify(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(canonicalStringify).join(',') + ']';
+  const keys = Object.keys(value).sort();
+  return '{' + keys.map(k => JSON.stringify(k) + ':' + canonicalStringify(value[k])).join(',') + '}';
+}
+function canonicalChecksum(sections) {
+  return crypto.createHash('sha256').update(canonicalStringify(sections), 'utf8').digest('hex');
+}
+function backupFileName(now) {
+  const d = now || new Date();
+  const p = n => String(n).padStart(2, '0');
+  return 'StoreManager-backup-' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + '.json';
+}
+function backupCounts(local, activityLog, priceHistory) {
+  const counts = {};
+  LOCAL_COLLECTIONS.forEach(name => { counts[name] = Array.isArray(local && local[name]) ? local[name].length : 0; });
+  counts.activityLog = Array.isArray(activityLog) ? activityLog.length : 0;
+  counts.priceHistory = Array.isArray(priceHistory) ? priceHistory.length : 0;
+  return counts;
+}
+function buildBackupObject(input) {
+  const local = input.local || {};
+  const snapshot = input.snapshot || null;
+  const activityLog = input.activityLog || [];
+  const priceHistory = input.priceHistory || [];
+  const localStorageData = input.localStorageData || {};
+  const sections = {
+    local: Object.assign({ schemaVersion: BACKUP_SCHEMA_VERSION }, local),
+    snapshot: { schemaVersion: BACKUP_SCHEMA_VERSION, data: snapshot },
+    activityLog: activityLog,
+    priceHistory: priceHistory,
+    localStorage: localStorageData,
+  };
+  const counts = backupCounts(local, activityLog, priceHistory);
+  const obj = {
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+    appVersion: input.appVersion || app.getVersion(),
+    createdAt: new Date().toISOString(),
+    createdBy: input.createdBy || null,
+    counts: counts,
+    checksum: canonicalChecksum(sections),
+    sections: sections,
+  };
+  return obj;
+}
+function hasDuplicateIds(list) {
+  const seen = {};
+  for (const row of (list || [])) {
+    if (!row || row.id == null) continue;
+    const id = String(row.id);
+    if (seen[id]) return id;
+    seen[id] = true;
+  }
+  return null;
+}
+// Pure validation of a parsed backup object. Returns
+// {ok, errors[]} — never throws on a malformed object.
+function validateBackupObject(obj, currentVersion) {
+  const errors = [];
+  if (!obj || typeof obj !== 'object') return { ok: false, errors: ['ملف النسخة مش JSON صالح'] };
+  if (obj.schemaVersion !== BACKUP_SCHEMA_VERSION) errors.push('إصدار النسخة ' + obj.schemaVersion + ' غير مدعوم — هذه النسخة من البرنامج تدعم ' + BACKUP_SCHEMA_VERSION);
+  if (typeof obj.appVersion === 'string' && typeof currentVersion === 'string' && compareVersions(obj.appVersion, currentVersion) > 0) {
+    errors.push('النسخة من إصدار برنامج أحدث (' + obj.appVersion + ') — حدّث البرنامج أولًا');
+  }
+  if (!obj.sections || typeof obj.sections !== 'object') {
+    errors.push('ملف النسخة ناقص — مفيش أقسام');
+    return { ok: false, errors: errors };
+  }
+  const s = obj.sections;
+  if (!s.local || s.local.schemaVersion !== BACKUP_SCHEMA_VERSION) errors.push('قسم البيانات المحلية بإصدار غير مدعوم');
+  if (!s.snapshot || s.snapshot.schemaVersion !== BACKUP_SCHEMA_VERSION) errors.push('قسم السنابشوت بإصدار غير مدعوم');
+  if (!Array.isArray(s.activityLog)) errors.push('قسم سجل النشاط مش قايمة');
+  if (!Array.isArray(s.priceHistory)) errors.push('قسم سجل الأسعار مش قايمة');
+  if (s.localStorage && typeof s.localStorage !== 'object') errors.push('قسم التخزين المحلي مش صالح');
+  if (errors.length) return { ok: false, errors: errors };
+  if (typeof obj.checksum !== 'string' || obj.checksum !== canonicalChecksum(s)) errors.push('بصمة التحقق غير مطابقة — الملف تالف أو متعدّل');
+  const expected = backupCounts(s.local, s.activityLog, s.priceHistory);
+  const counts = obj.counts || {};
+  Object.keys(expected).forEach(k => {
+    if (counts[k] !== expected[k]) errors.push('عدد السجلات في قسم ' + k + ' (' + expected[k] + ') مش مطابق للمسجل في الملف (' + counts[k] + ')');
+  });
+  LOCAL_COLLECTIONS.forEach(name => {
+    const dup = hasDuplicateIds(s.local[name]);
+    if (dup) errors.push('معرّف مكرر في قسم ' + name + ': ' + dup);
+  });
+  return { ok: errors.length === 0, errors: errors };
+}
+function isBackupFresh(record, nowMs) {
+  if (!record || record.schemaVersion !== BACKUP_SCHEMA_VERSION || !record.at) return false;
+  const at = new Date(record.at).getTime();
+  if (isNaN(at)) return false;
+  return (nowMs || Date.now()) - at <= BACKUP_FRESH_MS;
+}
+function readBackupFile(filePath) {
+  const stat = fs.statSync(filePath);
+  if (stat.size > BACKUP_MAX_BYTES) throw new Error('حجم ملف النسخة أكبر من 25MB');
+  const raw = fs.readFileSync(filePath, 'utf8');
+  return JSON.parse(raw);
+}
+function lastBackupFile() { return path.join(dataDir, 'last-backup.json'); }
+function writeLastBackup(record) {
+  ensureDataDir();
+  atomicWrite(lastBackupFile(), JSON.stringify(record, null, 2));
+}
+function readLastBackup() {
+  const file = lastBackupFile();
+  if (!fs.existsSync(file)) return null;
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+// Snapshot validation for restore — mirrors the renderer's
+// isValidSnapshot (js/sync.js): schema v1, collections object,
+// outbox array. lastSyncAt=null and outbox=[] pass as-is.
+function isRestorableSnapshot(snap) {
+  if (!snap || typeof snap !== 'object') return false;
+  if (snap.schemaVersion !== 1) return false;
+  if (!snap.collections || typeof snap.collections !== 'object') return false;
+  if (!Array.isArray(snap.outbox)) return false;
+  return true;
+}
+function pruneRestoreSafety() {
+  try {
+    const dir = path.join(dataDir, 'restore-safety');
+    if (!fs.existsSync(dir)) return;
+    const files = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort();
+    while (files.length > 3) {
+      const old = files.shift();
+      fs.rmSync(path.join(dir, old), { force: true });
+    }
+  } catch (e) { console.error('prune restore-safety failed:', (e && e.message) || e); }
+}
+
+// N2: owner/admin role re-check for the backup IPC handlers.
+// createdBy is {email, role} from js/backup.js backupCreatedBy()
+// (the admins-doc role). Unknown / missing role fails closed.
+function isBackupCallerAllowed(createdBy) {
+  const role = createdBy && createdBy.role;
+  return role === 'owner' || role === 'admin';
+}
+
+async function handleBackupCreate(payload) {
+  try {
+    // N2: the main process has no session of its own — it re-checks
+    // the role the renderer asserts in createdBy (the renderer gate
+    // in js/backup.js is authoritative). A direct IPC call carrying
+    // no owner/admin role is refused here instead of writing a file.
+    if (!isBackupCallerAllowed(payload && payload.createdBy)) return { ok: false, error: 'النسخة الاحتياطية للمالك والأدمن بس' };
+    const snap = readCacheSnapshot();
+    const obj = buildBackupObject({
+      local: payload.local, snapshot: snap,
+      activityLog: payload.activityLog, priceHistory: payload.priceHistory,
+      localStorageData: payload.localStorageData, createdBy: payload.createdBy,
+    });
+    const backupsDir = path.join(app.getPath('userData'), 'backups');
+    if (!fs.existsSync(backupsDir)) fs.mkdirSync(backupsDir, { recursive: true });
+    const fileName = backupFileName();
+    const res = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: path.join(backupsDir, fileName),
+      filters: [{ name: 'نسخة احتياطية', extensions: ['json'] }],
+    });
+    if (!res || res.canceled || !res.filePath) return { ok: false, canceled: true };
+    atomicWrite(res.filePath, JSON.stringify(obj, null, 2));
+    // Re-read the written file and verify before declaring success.
+    const check = validateBackupObject(readBackupFile(res.filePath), app.getVersion());
+    if (!check.ok) return { ok: false, error: check.errors.join('؛ ') };
+    const record = { at: obj.createdAt, path: res.filePath, fileName: path.basename(res.filePath), schemaVersion: obj.schemaVersion, appVersion: obj.appVersion, counts: obj.counts, checksum: obj.checksum };
+    writeLastBackup(record);
+    return { ok: true, path: res.filePath, fileName: record.fileName, counts: obj.counts };
+  } catch (e) {
+    console.error('backup:create failed:', (e && e.message) || e);
+    return { ok: false, error: (e && e.message) || 'تعذر إنشاء النسخة الاحتياطية' };
+  }
+}
+
+async function handleBackupRestore(payload) {
+  try {
+    // N2: same role re-check as handleBackupCreate — the restore
+    // payload carries the role under current.createdBy.
+    if (!isBackupCallerAllowed(payload && payload.current && payload.current.createdBy)) return { ok: false, error: 'الاستعادة للمالك والأدمن بس' };
+    const filePath = payload.filePath;
+    const obj = readBackupFile(filePath);
+    const check = validateBackupObject(obj, app.getVersion());
+    if (!check.ok) return { ok: false, error: check.errors.join('؛ ') };
+    const currentSnap = readCacheSnapshot();
+    const pendingOutbox = (currentSnap && Array.isArray(currentSnap.outbox)) ? currentSnap.outbox.length : 0;
+    if (pendingOutbox > 0 && !payload.discardOutbox) {
+      return { ok: false, error: 'outbox-pending', count: pendingOutbox };
+    }
+    // (0) Safety backup first, same v1 file format, outside the
+    // launch-backup rotation (last 3 only). It covers disk +
+    // snapshot + localStorage, so it restores with the same button.
+    const safety = buildBackupObject({
+      local: payload.current.local, snapshot: currentSnap,
+      activityLog: payload.current.activityLog, priceHistory: payload.current.priceHistory,
+      localStorageData: payload.current.localStorageData, createdBy: payload.current.createdBy,
+    });
+    const safetyDir = path.join(dataDir, 'restore-safety');
+    if (!fs.existsSync(safetyDir)) fs.mkdirSync(safetyDir, { recursive: true });
+    const safetyName = 'safety-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+    const safetyPath = path.join(safetyDir, safetyName);
+    atomicWrite(safetyPath, JSON.stringify(safety, null, 2));
+    pruneRestoreSafety();
+    writeLastBackup({ at: safety.createdAt, path: safetyPath, fileName: safetyName, schemaVersion: safety.schemaVersion, appVersion: safety.appVersion, counts: safety.counts, checksum: safety.checksum });
+    // (1) Snapshot first, through the same validity gate the
+    // renderer cacheWrite uses. A failure here stops the restore
+    // before any disk file is touched. A backup taken before any
+    // sync (snapshot null) restores onto an empty v1 snapshot.
+    const restoredSnap = Object.assign({}, emptyCacheSnapshot(), obj.sections.snapshot.data || {}, { lastSyncAt: null, outbox: [] });
+    if (!isRestorableSnapshot(restoredSnap)) return { ok: false, error: 'السنابشوت في ملف النسخة مش صالح — الاستعادة اتوقفت قبل أي كتابة' };
+    if (!writeCacheSnapshot(restoredSnap)) return { ok: false, error: 'تعذر كتابة السنابشوت المستعاد' };
+    // (2) Disk files, one atomic write each. price-history.json is
+    // never replaced — it is recreated from the backup only when it
+    // is missing locally, so the audit trail survives a restore.
+    const local = obj.sections.local;
+    if (local.config) writeConfig(local.config);
+    LOCAL_COLLECTIONS.forEach(name => { if (Array.isArray(local[name])) writeDB(name, local[name]); });
+    const priceFile = path.join(dataDir, 'price-history.json');
+    if (!fs.existsSync(priceFile) && Array.isArray(obj.sections.priceHistory)) {
+      atomicWrite(priceFile, JSON.stringify(obj.sections.priceHistory, null, 2));
+    }
+    return { ok: true, counts: obj.counts, safetyPath: safetyPath };
+  } catch (e) {
+    console.error('backup:restore failed:', (e && e.message) || e);
+    return { ok: false, error: (e && e.message) || 'تعذرت الاستعادة' };
+  }
+}
+
+// ---- Price history (1.1.8 item 17) ----
+// Append-only file in dataDir. A corrupt file is refused loudly —
+// it is never reset to [] silently, or the audit trail would vanish.
+function priceHistoryFile() { return path.join(dataDir, 'price-history.json'); }
+function priceHistoryArchiveFile() { return path.join(dataDir, 'price-history-archive.json'); }
+function readPriceHistoryStrict() {
+  const file = priceHistoryFile();
+  if (!fs.existsSync(file)) return [];
+  const raw = fs.readFileSync(file, 'utf8');
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch (e) { throw new Error('سجل الأسعار تالف — الملف مش JSON صالح، ومش هيتمسح تلقائيًا'); }
+  if (!Array.isArray(parsed)) throw new Error('سجل الأسعار تالف — المحتوى مش قايمة');
+  return parsed;
+}
+function writePriceHistory(rows) {
+  ensureDataDir();
+  atomicWrite(priceHistoryFile(), JSON.stringify(rows, null, 2));
+}
+function appendPriceHistory(entry) {
+  // Synchronous read-modify-write with no await in between: the
+  // main process is single-threaded, so two appends cannot interleave.
+  const rows = readPriceHistoryStrict();
+  rows.push(entry);
+  if (rows.length > PRICE_HISTORY_MAX_ROWS) {
+    const overflow = rows.splice(0, rows.length - PRICE_HISTORY_MAX_ROWS);
+    let archived = [];
+    try {
+      const af = priceHistoryArchiveFile();
+      if (fs.existsSync(af)) { const a = JSON.parse(fs.readFileSync(af, 'utf8')); if (Array.isArray(a)) archived = a; }
+    } catch (e) { /* a corrupt archive never blocks the live log */ }
+    atomicWrite(priceHistoryArchiveFile(), JSON.stringify(archived.concat(overflow), null, 2));
+  }
+  writePriceHistory(rows);
+  return { ok: true, total: rows.length };
+}
+// Pure filter used by the paged read and by the unit tests.
+function filterPriceRows(rows, opts) {
+  const o = opts || {};
+  const q = String(o.query || '').toLowerCase().trim();
+  const fromMs = o.from ? new Date(o.from).getTime() : null;
+  const toMs = o.to ? new Date(o.to).getTime() : null;
+  return (rows || []).filter(function (r) {
+    if (o.field && r.field !== o.field) return false;
+    if (o.actor && (r.actor && (r.actor.username || r.actor.user)) !== o.actor) return false;
+    // N1: a viewer without cost.view never counts cost rows — the
+    // total (and pager) the renderer shows is the filtered one.
+    if (o.canSeeCost === false && r.field === 'costPrice') return false;
+    if (fromMs != null && !isNaN(fromMs)) { const t = new Date(r.at || 0).getTime(); if (isNaN(t) || t < fromMs) return false; }
+    if (toMs != null && !isNaN(toMs)) { const t = new Date(r.at || 0).getTime(); if (isNaN(t) || t > toMs) return false; }
+    if (q) {
+      const hay = [r.productName, r.field, r.source, r.actor && (r.actor.username || r.actor.user), r.productId].join(' ').toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  }).sort(function (a, b) { return new Date(b.at || 0) - new Date(a.at || 0); });
+}
+function getPriceHistoryPage(opts) {
+  const o = opts || {};
+  const rows = filterPriceRows(readPriceHistoryStrict(), o);
+  const pageSize = Math.min(Math.max(parseInt(o.pageSize, 10) || 50, 1), 200);
+  const page = Math.max(parseInt(o.page, 10) || 0, 0);
+  return { total: rows.length, page: page, pageSize: pageSize, rows: rows.slice(page * pageSize, page * pageSize + pageSize) };
+}
+
+ipcMain.handle('backup:create', (_, payload) => handleBackupCreate(payload || {}));
+ipcMain.handle('backup:pick-file', async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile'],
+    filters: [{ name: 'نسخة احتياطية', extensions: ['json'] }],
+  });
+  if (!res || res.canceled || !res.filePaths || !res.filePaths.length) return { ok: false, canceled: true };
+  return { ok: true, filePath: res.filePaths[0] };
+});
+ipcMain.handle('backup:validate', (_, filePath) => {
+  try {
+    const obj = readBackupFile(filePath);
+    const check = validateBackupObject(obj, app.getVersion());
+    if (!check.ok) return { ok: false, errors: check.errors };
+    return { ok: true, counts: obj.counts, createdAt: obj.createdAt, createdBy: obj.createdBy, appVersion: obj.appVersion, fileName: path.basename(filePath) };
+  } catch (e) {
+    return { ok: false, errors: [(e && e.message) || 'تعذر قراءة ملف النسخة'] };
+  }
+});
+ipcMain.handle('backup:restore', (_, payload) => handleBackupRestore(payload || {}));
+ipcMain.handle('backup:sections', (_, filePath) => {
+  try {
+    const obj = readBackupFile(filePath);
+    const check = validateBackupObject(obj, app.getVersion());
+    if (!check.ok) return { ok: false, errors: check.errors };
+    return { ok: true, sections: obj.sections, counts: obj.counts };
+  } catch (e) {
+    return { ok: false, errors: [(e && e.message) || 'تعذر قراءة ملف النسخة'] };
+  }
+});
+ipcMain.handle('backup:last', () => {
+  const record = readLastBackup();
+  if (!record) return { record: null, fresh: false };
+  return { record: record, fresh: isBackupFresh(record, Date.now()) };
+});
+
+// Backfill snapshot (1.1.8 item 9a): the backfill's own backup —
+// the pre-write values of every order the run would touch, written
+// to userData/backups/backfill-<runId>.json so a revert can restore
+// them. runId is validated against path traversal (no slashes,
+// no ".."). Atomic write via the existing helper; the rotation
+// (BACKUPS_TO_KEEP=7) only deletes directories, so snapshot files
+// are never rotated away — the revert deletes its own file.
+const BACKFILL_RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+function backfillSnapshotPath(runId) {
+  if (!BACKFILL_RUN_ID_RE.test(runId || '')) return null;
+  return path.join(backupDataDir(), 'backfill-' + runId + '.json');
+}
+ipcMain.handle('backfill:write-snapshot', (_, runId, snapshot) => {
+  const file = backfillSnapshotPath(runId);
+  if (!file) return { ok: false, error: 'bad-run-id' };
+  try {
+    atomicWrite(file, JSON.stringify(snapshot || {}));
+    return { ok: true, path: file };
+  } catch (e) { return { ok: false, error: (e && e.message) || 'write-failed' }; }
+});
+ipcMain.handle('backfill:read-snapshot', (_, runId) => {
+  const file = backfillSnapshotPath(runId);
+  if (!file) return { ok: false, error: 'bad-run-id' };
+  try {
+    if (!fs.existsSync(file)) return { ok: false, error: 'not-found' };
+    return { ok: true, snapshot: JSON.parse(fs.readFileSync(file, 'utf8')) };
+  } catch (e) { return { ok: false, error: (e && e.message) || 'read-failed' }; }
+});
+ipcMain.handle('backfill:delete-snapshot', (_, runId) => {
+  const file = backfillSnapshotPath(runId);
+  if (!file) return { ok: false, error: 'bad-run-id' };
+  try {
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+    return { ok: true };
+  } catch (e) { return { ok: false, error: (e && e.message) || 'delete-failed' }; }
+});
+ipcMain.handle('price-history:append', (_, entry) => {
+  try { return appendPriceHistory(entry); }
+  catch (e) { return { ok: false, error: (e && e.message) || 'تعذر تسجيل سطر السعر' }; }
+});
+ipcMain.handle('get-price-history-page', (_, opts) => {
+  try { return getPriceHistoryPage(opts || {}); }
+  catch (e) { return { ok: false, error: (e && e.message) || 'تعذرت قراءة سجل الأسعار', total: 0, rows: [] }; }
+});
 
 // نسخة احتياطية عند كل تشغيل: صورة كاملة من ملفات الداتا في مجلد مؤرخ،
 // مع الاحتفاظ بآخر 7 نسخ فقط. الاسترجاع يدوي: انسخ ملفات النسخة فوق مجلد data.
@@ -148,7 +541,7 @@ ipcMain.on('win-close', () => mainWindow.close());
 ipcMain.handle('get-config', () => readConfig());
 ipcMain.handle('save-config', (_, cfg) => { writeConfig(cfg); return true; });
 
-// Offline snapshot cache (1.1.6 Task 3). outbox:push appends ONE
+// Offline snapshot cache. outbox:push appends ONE
 // entry to the persisted outbox (dedupe by id) so an enqueue survives
 // a crash even before the next full snapshot write.
 ipcMain.handle('cache:read', () => readCacheSnapshot());
@@ -298,22 +691,11 @@ ipcMain.handle('write-local-snapshot', (_, data) => {
 
 // ════════════════════════════════════════
 // In-app update (Hosting manifest, /updates/)
-// The manifest is the same file the Flutter app reads:
-// https://store-3384c.web.app/updates/version.json
-// It carries an `exe` entry {url, sha256, size, version}. The check
-// compares versions; the download verifies SHA-256 + size before the
-// installer is launched. A failed or interrupted download leaves the
-// installed version untouched; a corrupted file is deleted, never
-// installed. The manifest fetch works without GitHub auth (Hosting is
-// public); the artifact URL is the GitHub release link — for a private
-// repo the in-app download may fail without auth, in which case the
-// renderer opens the link in the browser (where the user is logged
-// into GitHub).
-// The EXE download itself lives in update-download.js: it streams the
-// body with a 15s time-to-first-byte timeout, then aborts ONLY if no
-// bytes arrive for ~60s (stall-based, no hard total cap — a 130 MB file
-// on a slow connection may finish as long as bytes keep flowing), and
-// reports live progress to the renderer via 'update-download-progress'.
+// The manifest carries an `exe` entry {url, sha256, size, version}.
+// The check compares versions; the download verifies SHA-256 + size,
+// streams with a 60s stall timeout, and reports live progress. A
+// failed download leaves the installed version untouched; a bad file
+// is deleted, never installed.
 // ════════════════════════════════════════
 const MANIFEST_URL = 'https://store-3384c.web.app/updates/version.json';
 const os = require('os');
@@ -342,6 +724,18 @@ async function fetchWithTimeout(url, ms) {
 
 ipcMain.handle('get-app-version', () => app.getVersion());
 
+// The update page's "what's new" list comes from the manifest's
+// optional exeNotes (an array of short lines). A wrong shape falls
+// back to [] so the page shows the old changelog paragraph instead;
+// the list is capped at 30 lines of 200 chars (cut, never broken).
+function sanitizeExeNotes(value) {
+  if (!Array.isArray(value)) return [];
+  for (var i = 0; i < value.length; i++) {
+    if (typeof value[i] !== 'string') return [];
+  }
+  return value.slice(0, 30).map(function (s) { return s.slice(0, 200); });
+}
+
 ipcMain.handle('check-update', async () => {
   try {
     const res = await fetchWithTimeout(MANIFEST_URL, 15000);
@@ -356,7 +750,9 @@ ipcMain.handle('check-update', async () => {
       latestVersion: exe.version,
       url: exe.url,
       size: exe.size || 0,
-      sha256: exe.sha256 || ''
+      sha256: exe.sha256 || '',
+      notes: sanitizeExeNotes(manifest && manifest.exeNotes),
+      changelog: typeof (manifest && manifest.changelog) === 'string' ? manifest.changelog : ''
     };
   } catch (e) {
     return { updateAvailable: false, error: e.name === 'AbortError' ? 'انتهت المهلة — مفيش اتصال؟' : (e.message || 'تعذر الفحص') };
@@ -395,7 +791,7 @@ ipcMain.handle('download-update', async () => {
   }
 });
 
-// Downgrade guard (1.1.6 Task 4b / Task 6): a downgrade is refused
+// Downgrade guard: a downgrade is refused
 // while a migration marker exists, until a restore has run from the
 // pre-migration backup. Same rule as settings.js
 // checkDowngradeAllowed, enforced here at install time so no
@@ -452,5 +848,11 @@ ipcMain.handle('open-external', async (_, url) => {
 // Test seam (node --test): the pure downgrade decision + version
 // parsing are exported for unit tests; Electron ignores this.
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { compareVersions, checkInstallDowngrade, installerTargetVersion };
+  module.exports = {
+    compareVersions, checkInstallDowngrade, installerTargetVersion, sanitizeExeNotes,
+    canonicalStringify, canonicalChecksum, buildBackupObject, validateBackupObject,
+    isBackupFresh, backupFileName, backupCounts, isRestorableSnapshot,
+    filterPriceRows, appendPriceHistory, readPriceHistoryStrict, getPriceHistoryPage,
+    isBackupCallerAllowed,
+  };
 }

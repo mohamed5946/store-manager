@@ -2,7 +2,7 @@
 // ONBOARDING TOUR — step inventory + first-run storage helpers for
 // Store Manager (PC). Pure data + storage logic only; the overlay
 // engine lives in index.html and reads window.Tour. Steps were
-// inventoried from the real app (20 pages in the sidebar + top bar
+// inventoried from the real app (21 pages in the sidebar + top bar
 // + quick-add button) — one step per section/feature, short plain
 // Arabic copy. Unit-tested in test/tour.test.js via module.exports.
 // ════════════════════════════════════════════════════════════════
@@ -59,6 +59,8 @@
       text: 'سجّل المرتجعات من العملاء أو للموردين من زر «إضافة مرتجع».' },
     { page: 'profits', sel: '#pg-profits .pg-hd', title: 'الأرباح والتقارير',
       text: 'صافي الربح والتقارير المالية بالفترات — المبيعات والمشتريات والمصروفات في مكان واحد.' },
+    { page: 'debts', sel: '#pg-debts .pg-hd', title: 'الديون',
+      text: 'الفواتير الآجلة والمدفوعة جزئيًا لكل عميل، بأيام التأخير. من هنا تسجّل «تم الدفع» وتتصل بالعميل أو تبعتله واتساب.' },
     { page: 'expenses', sel: '#pg-expenses .pg-hd', title: 'المصروفات',
       text: 'سجّل مصروفات المحل من زر «إضافة مصروف»، وتابعها بالتواريخ.' },
     { page: 'settings', sel: '#pg-settings .pg-hd', title: 'الإعدادات',
@@ -93,7 +95,7 @@
   // get the tour. Manual restart from Settings is unaffected.
   // Returns true only when it seeded the flag.
   var EXISTING_INSTALL_KEYS = ['sb_store_role', 'sb_logo', 'smartbulse_v1', 'sb_store_email', 'sb_actlog_v1', 'sb_actlog_index'];
-  // 1.1.6 Task 4b: the activity log moved to per-day keys
+  // The activity log moved to per-day keys
   // (sb_actlog_YYYY-MM-DD) — any such key means the install has
   // history, even when the legacy single key was never written.
   var ACTLOG_DAY_PREFIX = 'sb_actlog_';

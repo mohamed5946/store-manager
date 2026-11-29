@@ -43,6 +43,15 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
+  // Return window (1.1.8 item 7): 14 x 24h from deliveredAt — mirrors
+  // js/returns.js RETURN_WINDOW_MS exactly; the parity tests catch drift.
+  var RETURN_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
+  // Duplicate-order window (1.1.8 item 16): a manual order / draft
+  // conversion that matches an existing order inside this window
+  // warns before saving. A default, not a measured number (draft Q4).
+  var DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
+
   // ---- The unified order state machine (v1.4 Decision 23) ----
   // Mirrors functions/lib/orders.js ORDER_TRANSITIONS and the Flutter
   // Backend.orderTransitions exactly. Same-state is a no-op (allowed).
@@ -52,9 +61,10 @@
     preparing: ['ready', 'cancelled'],
     ready: ['in_transit', 'cancelled'],
     in_transit: ['delivered'],
-    delivered: [],
+    delivered: ['returned'],
     cancelled: ['new'], // reopen only — cancelled -> in_transit stays denied (must go via new)
-    expired: []
+    expired: [],
+    returned: [] // terminal — a returned order never reopens (1.1.8 item 5, D1)
   };
 
   // Feedback is one-way cards (no-functions contract §6): a card has
@@ -535,6 +545,54 @@
     return isNaN(d.getTime()) ? null : d;
   }
 
+  // Duplicate-order match (1.1.8 item 16, pure): the candidate and a
+  // stored order match when the phone normalizes the same on BOTH
+  // sides, the lines are the same multiset (productId + qty — the
+  // order does not matter), and amountDue agrees to the piastre.
+  // Only orders inside windowMs count; an order with no readable
+  // createdAt counts as age 0, so a double-tap's own order never
+  // slips through. Returns the newest match, or null.
+  function lineQtyMap(lines) {
+    var map = {};
+    (lines || []).forEach(function (l) {
+      if (!l || !l.productId) return;
+      map[l.productId] = (map[l.productId] || 0) + (Number(l.qty) || 0);
+    });
+    return map;
+  }
+  function sameLineQty(a, b) {
+    var ka = Object.keys(a);
+    var kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    for (var i = 0; i < ka.length; i++) { if (a[ka[i]] !== b[ka[i]]) return false; }
+    return true;
+  }
+  function findDuplicateOrder(candidate, orders, windowMs) {
+    var c = candidate || {};
+    var phone = normalizeEgyptPhone(c.phone);
+    if (!phone) return null;
+    var win = (windowMs == null) ? DUPLICATE_WINDOW_MS : windowMs;
+    var cLines = lineQtyMap(c.lines || []);
+    var cTotal = Math.round(Number(c.amountDue || 0) * 100);
+    var best = null;
+    var bestAt = -1;
+    (orders || []).forEach(function (o) {
+      if (!o) return;
+      var oPhone = normalizeEgyptPhone(o.customerPhone || (o.customer && o.customer.phone) || '');
+      if (oPhone !== phone) return;
+      if (!sameLineQty(cLines, lineQtyMap(o.items || o.lines || []))) return;
+      var oAmount = (o.amountDue != null) ? o.amountDue : o.total;
+      if (Math.round(Number(oAmount || 0) * 100) !== cTotal) return;
+      var at = orderDateValue(o.createdAt);
+      var age = at ? (Date.now() - at.getTime()) : 0;
+      if (age < 0) age = 0;
+      if (age > win) return;
+      var t = at ? at.getTime() : 0;
+      if (!best || t >= bestAt) { best = o; bestAt = t; }
+    });
+    return best;
+  }
+
   // Low-stock flags (contract §8): available (stock - reserved) at or
   // below the product's own minStock (default 5). products carry
   // {id, name, minStock}; inventoryMap is {productId: {stock, reserved}}.
@@ -607,7 +665,7 @@
     var spanDays = p === 'month' ? 365 : (p === 'week' ? 56 : 14);
     var start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - spanDays + 1);
     (orders || []).forEach(function (o) {
-      if (!o || o.status === 'cancelled') return;
+      if (!o || o.status === 'cancelled' || o.status === 'returned') return;
       var d = orderDateValue(o.createdAt);
       if (!d || d < start) return;
       var k = bucketKey(d);
@@ -1400,16 +1458,49 @@
     };
   }
 
+  // Snapshot of a deleted store order for its delete-audit entry
+  // (1.1.8 item 6, Q10 applied): everything needed to review or
+  // re-enter the order — except customer PII. No phone, no address,
+  // no email, no free-text notes (they can carry a phone number).
+  // The name stays: a snapshot without a name cannot be reviewed.
+  function buildOrderDeleteSnapshot(o) {
+    var src = o || {};
+    var items = (src.items || []).map(function (it) {
+      return {
+        productId: it.productId || '', name: it.name || '',
+        price: it.price || 0, basePrice: (it.basePrice != null ? it.basePrice : null),
+        qty: it.qty || 0
+      };
+    });
+    return {
+      customerName: src.customerName || (src.customer && src.customer.name) || '',
+      items: items,
+      subtotal: (src.subtotal != null ? src.subtotal : null),
+      total: (src.total != null ? src.total : null),
+      saleSavings: src.saleSavings || 0,
+      deliveryFee: (src.deliveryFee != null ? src.deliveryFee : null),
+      amountDue: (src.amountDue != null ? src.amountDue : null),
+      status: src.status || 'new',
+      paymentStatus: src.paymentStatus || 'cod_pending',
+      governorate: src.governorate || null,
+      saleId: src.saleId || null,
+      source: src.source || null,
+      shippingCompanyId: src.shippingCompanyId || null,
+      createdAt: src.createdAt || null,
+      updatedAt: src.updatedAt || null
+    };
+  }
+
   // ---- The instance ----
   function create(firebaseNs, config) {
-    var state = { sdk: false, connected: false, user: null, role: null, error: null };
+    var state = { sdk: false, connected: false, user: null, role: null, roleLive: false, error: null };
     var stateCbs = [];
     var authWaiters = [];
     var app = null;
     var authReady = false;
 
     function emit() {
-      var snap = { sdk: state.sdk, connected: state.connected, user: state.user, role: state.role, error: state.error };
+      var snap = { sdk: state.sdk, connected: state.connected, user: state.user, role: state.role, roleLive: state.roleLive, error: state.error };
       stateCbs.slice().forEach(function (cb) { try { cb(snap); } catch (e) { /* a listener must never break the state */ } });
     }
 
@@ -1467,7 +1558,7 @@
 
     function db() {
       if (!app) throw new Error('Firebase مش مهيأ — سجّل دخول المتجر الأول');
-      // Every Firestore call passes through the counting proxy (Task 4):
+      // Every Firestore call passes through the counting proxy:
       // terminal reads/writes are counted per collection. The proxy is
       // transparent to callers — refs, queries, batches and
       // transactions keep working, and instanceof checks still pass
@@ -1475,7 +1566,7 @@
       return wrapFirestore(firebaseNs.firestore());
     }
 
-    // ---- Central Firestore-call counting (1.1.6 Task 4) ----
+    // ---- Central Firestore-call counting ----
     // Client-observed counts: a get() counts; a listener's snapshot
     // counts its added/modified docs (the initial snapshot counts them
     // all); a write counts when it lands. Rules get() calls are billed
@@ -1675,6 +1766,16 @@
       }
     }
 
+    // Owner-only gate (1.1.8 item 6): only state.role === 'owner',
+    // exactly — an admin gets every action in js/team.js, so an
+    // action check can never enforce this. The rules are the real
+    // boundary; this is the second line of defence.
+    function requireOwner() {
+      if (!state.user || state.role !== 'owner') {
+        throw new Error('حذف الطلب للمالك بس');
+      }
+    }
+
     function init() {
       if (!firebaseNs) {
         setState({ error: 'مكتبة Firebase مش متوفرة' });
@@ -1695,7 +1796,7 @@
         firebaseNs.auth().onAuthStateChanged(function (user) {
           authReady = true;
           if (!user) {
-            setState({ connected: false, user: null, role: null, error: null });
+            setState({ connected: false, user: null, role: null, roleLive: false, error: null });
             settleAuthWaiters(null);
             resolve(true);
             return;
@@ -1706,13 +1807,15 @@
             var role = normalizeRole(snap.exists ? (snap.data() || {}).role : null);
             if (!role) {
               firebaseNs.auth().signOut().catch(function () {});
-              setState({ connected: false, user: null, role: null, error: 'الحساب ده مش أدمن في المتجر' });
+              setState({ connected: false, user: null, role: null, roleLive: false, error: 'الحساب ده مش أدمن في المتجر' });
               settleAuthWaiters(new Error('الحساب ده مش أدمن في المتجر'));
               resolve(true);
               return;
             }
             cacheRole(user.uid, role);
-            setState({ connected: true, user: { uid: user.uid, email: user.email || '' }, role: role, error: null });
+            // Live role read: this is the only role the owner-only
+            // delete trusts (a cached role never authorizes a delete).
+            setState({ connected: true, user: { uid: user.uid, email: user.email || '' }, role: role, roleLive: true, error: null });
             settleAuthWaiters(null);
             resolve(true);
           }).catch(function (e) {
@@ -1722,12 +1825,12 @@
             // to fall back to — the sign-in stays refused.
             var cached = readCachedRole(user.uid);
             if (cached) {
-              setState({ connected: true, user: { uid: user.uid, email: user.email || '' }, role: cached, error: null });
+              setState({ connected: true, user: { uid: user.uid, email: user.email || '' }, role: cached, roleLive: false, error: null });
               settleAuthWaiters(null);
               resolve(true);
               return;
             }
-            setState({ connected: false, user: null, role: null, error: 'تعذر قراءة صلاحيات الحساب: ' + (e.message || e) });
+            setState({ connected: false, user: null, role: null, roleLive: false, error: 'تعذر قراءة صلاحيات الحساب: ' + (e.message || e) });
             settleAuthWaiters(new Error('تعذر قراءة صلاحيات الحساب'));
             resolve(true);
           });
@@ -1794,7 +1897,7 @@
     }
 
     // One page of orders, newest first — the cache sync's paged pull
-    // (1.1.6 Task 3). Page size 500, startAfter cursors, never offset.
+    // Page size 500, startAfter cursors, never offset.
     // The 100-order live cap is gone: reports read the cache, which
     // holds the 90-day window. Modes: window (createdAt >= windowStart),
     // delta (updatedAt > updatedAfter — every write stamps updatedAt
@@ -1892,13 +1995,13 @@
       });
     }
 
-    // The outbox pusher for role-edit entries (Task 3) and the Team
+    // The outbox pusher for role-edit entries and the Team
     // form's save path: writes role + permissions to admins/{uid}
     // (merge — name, email and orders_create_manual survive) as an
     // audited write, so the permission change is in the audit log
     // with actor + before → after. Stamps updatedAt for the sync
     // delta. Legacy 'manager' is stored as 'sales-manager'.
-    // Task 4b: the whole member submit rides in this ONE write —
+    // The whole member submit rides in this ONE write —
     // the optional profile ({name, email}) lands in the same
     // auditedWrite as the role + picks, never as a separate direct
     // write (so an offline submit is atomic in the outbox).
@@ -2046,6 +2149,36 @@
         })(unique.slice(start, start + 10));
       }
       return chain.then(function () { return out; });
+    }
+
+    // Recent orders for one raw phone (1.1.8 item 16): the duplicate
+    // check's fallback when the in-memory cache is not a full
+    // picture. The query runs on the RAW digits as stored
+    // (customerPhone is stored un-normalized) — never on the
+    // normalized form, which would miss exactly the manual orders
+    // this must catch. No orderBy: equality + order would need a
+    // composite index, so the newest-first sort is client-side
+    // (same precedent as the convertDraft moot check). Returns a
+    // LIST, newest first — fetchOrdersByPhones returns a map with
+    // only the newest per phone, which cannot feed this comparison.
+    function fetchRecentOrdersByPhone(rawPhone) {
+      requireAdmin();
+      var digits = String(rawPhone || '').replace(/\D/g, '');
+      if (!digits) return Promise.resolve([]);
+      return db().collection('orders').where('customerPhone', '==', digits).limit(10).get().then(function (snap) {
+        var docs = [];
+        snap.forEach(function (d) {
+          var data = d.data() || {};
+          data.id = d.id;
+          docs.push(data);
+        });
+        docs.sort(function (a, b) {
+          var ta = orderDateValue(a.createdAt);
+          var tb = orderDateValue(b.createdAt);
+          return (tb ? tb.getTime() : 0) - (ta ? ta.getTime() : 0);
+        });
+        return docs;
+      });
     }
 
     // Rough daily write estimate (drafts + journey summaries created
@@ -2286,6 +2419,8 @@
               source: 'createManualOrder', operation: 'manual_order_create',
               actorUid: actorUid, actorName: actorName,
               writes: writes, sensitive: sensitive,
+              duplicateOverride: !!inp.duplicateOverride,
+              duplicateOf: inp.duplicateOf || null,
               topNewValues: { status: 'new', total: totals.total, saleSavings: totals.saleSavings, deliveryFee: totals.deliveryFee, amountDue: totals.amountDue }
             };
             return { created: true };
@@ -2535,6 +2670,8 @@
                 source: 'convertDraft', operation: 'manual_order_create',
                 actorUid: actorUid, actorName: actorName,
                 writes: writes, sensitive: sensitive,
+                duplicateOverride: !!inp.duplicateOverride,
+                duplicateOf: inp.duplicateOf || null,
                 topNewValues: { status: 'new', total: totals.total, saleSavings: totals.saleSavings, deliveryFee: totals.deliveryFee, amountDue: totals.amountDue }
               };
               convertResult = { result: 'ok', order: orderData, created: true };
@@ -2807,6 +2944,13 @@
           oldValues: {}, topNewValues: post.topNewValues || {}
         });
         entry.source = post.source;
+        // 1.1.8 item 16 (Q12): a duplicate-warning override rides the
+        // create audit best-effort — the guaranteed record is the
+        // local activity log (js/order-duplicate.js).
+        if (post.duplicateOverride) {
+          entry.duplicateOverride = true;
+          entry.duplicateOf = post.duplicateOf || null;
+        }
         batch.set(db().collection('audit').doc(post.auditId), entry);
         return batch.commit().then(function () { return true; }).catch(function (e) {
           logDiag('order post-commit write failed (attempt ' + attempt + '/3): ' + (e.message || e));
@@ -3078,6 +3222,111 @@
       return chain;
     }
 
+    // Delete a store order (1.1.8 item 6): hard delete, online only,
+    // owner only, in ONE transaction — re-read the order from the
+    // server, refuse delivered / paid orders outright, release a
+    // still-held reservation (reserved -= qty, min 0) with an
+    // 'order_delete_release' movement per line (qty +qty, the same
+    // sign as cancel), delete the order doc, and write the
+    // deterministic delete-audit entry (del_orders_<id>, operation
+    // 'delete') with the no-PII snapshot in the SAME transaction.
+    // No batch, no outbox: a delete decided on stale state could
+    // erase an order that was delivered and paid in between. The
+    // factory checks are the second line of defence — the rules
+    // (isOwner + hasDeleteAudit, repo mohamed5946/store) are the
+    // real boundary; until they ship, a live delete is refused by
+    // the rules. See docs/firestore-rules-order-delete-proposal.md.
+    function deleteStoreOrder(orderId) {
+      try { requireOwner(); } catch (e) { return Promise.reject(e); }
+      if (!state.connected) {
+        return Promise.reject(new Error('مفيش اتصال — حذف الطلب لازم أونلاين عشان يتأكد من حالة الطلب والمخزون'));
+      }
+      if (!state.roleLive) {
+        return Promise.reject(new Error('الصلاحية لازم تتأكد أونلاين — سجّل دخول المتجر تاني قبل الحذف'));
+      }
+      var id = String(orderId || '');
+      if (!id) return Promise.reject(new Error('الطلب مش موجود'));
+      var orderRef = db().collection('orders').doc(id);
+      var actorUid = state.user.uid;
+      var actorName = state.user.email || '';
+      return db().runTransaction(function (tx) {
+        return tx.get(orderRef).then(function (snap) {
+          if (!snap.exists) throw new Error('الطلب مش موجود');
+          var o = snap.data() || {};
+          var status = o.status || 'new';
+          var pay = o.paymentStatus || 'cod_pending';
+          if (status === 'delivered' || pay === 'cod_paid') {
+            logDiag('order delete refused: order ' + id + ' is ' + status + '/' + pay);
+            throw new Error('ممنوع حذف طلب اتسلّم أو اتدفع — استخدم الإلغاء أو المرتجع');
+          }
+          // A reservation is still held in new..in_transit (stock is
+          // deducted at delivered, and only from in_transit).
+          // cancelled / expired already released it; returned already
+          // put the goods back.
+          var release = ['new', 'accepted', 'preparing', 'ready', 'in_transit'].indexOf(status) !== -1;
+          var items = o.items || [];
+          var invReads = release ? items.map(function (it) { return tx.get(db().collection('inventory').doc(it.productId)); }) : [];
+          return Promise.all(invReads).then(function (invSnaps) {
+            var auditId = 'del_orders_' + id;
+            var opId = auditId;
+            var now = serverTimestamp();
+            var writes = {};
+            var sensitive = {};
+            var releasedStock = false;
+            items.forEach(function (it, i) {
+              if (!release) return;
+              var inv = invSnaps[i].exists ? (invSnaps[i].data() || {}) : {};
+              var stock = inv.stock || 0;
+              var reserved = inv.reserved || 0;
+              var qty = it.qty || 0;
+              var newReserved = Math.max(0, reserved - qty);
+              if (qty > 0) releasedStock = true;
+              tx.set(db().collection('inventory').doc(it.productId), { reserved: newReserved, operationId: opId, updatedAt: now }, { merge: true });
+              writes['inventory/' + it.productId] = { reserved: newReserved };
+              sensitive['inventory/' + it.productId] = { reserved: newReserved };
+              var inStock = computeInStock(stock, newReserved);
+              tx.set(db().collection('products').doc(it.productId), { inStock: inStock, operationId: opId, updatedAt: now }, { merge: true });
+              writes['products/' + it.productId] = { inStock: inStock };
+              sensitive['products/' + it.productId] = { inStock: inStock };
+              var mvRef = db().collection('movements').doc();
+              tx.set(mvRef, {
+                productId: it.productId, type: 'order_delete_release', qty: qty,
+                orderId: id, source: 'store_manager',
+                actorUid: actorUid, createdAt: now, operationId: opId, updatedAt: now
+              });
+              writes['movements/' + mvRef.id] = { type: 'order_delete_release', qty: qty };
+              sensitive['movements/' + mvRef.id] = {};
+            });
+            var snapshot = buildOrderDeleteSnapshot(o);
+            var key = 'orders/' + id;
+            writes[key] = {};
+            writes = primaryFirst(writes, key);
+            var entry = buildAuditEntry({
+              opId: opId, actor: actorUid, actorName: actorName, timestamp: now,
+              operation: 'delete', writes: writes, sensitive: sensitive,
+              oldValues: { [key]: snapshot },
+              topNewValues: {}
+            });
+            // The delete-audit covers the deleted doc's known fields
+            // (same patch as auditedDelete): docIds + documents list
+            // the snapshot fields, not the empty write.
+            entry.docIds[key] = Object.keys(snapshot);
+            entry.documents = [{
+              collection: 'orders', docId: id,
+              changedFields: Object.keys(snapshot),
+              oldValues: snapshot, newValues: {}
+            }];
+            entry.deletedFromStatus = status;
+            entry.releasedStock = releasedStock;
+            entry.source = 'store_manager';
+            tx.delete(orderRef);
+            tx.set(db().collection('audit').doc(auditId), entry);
+            return { deleted: true, releasedStock: releasedStock, fromStatus: status };
+          });
+        });
+      });
+    }
+
     // Order-status transitions (contract §2, mirrors Flutter
     // setOrderStatus). Pure steps (accepted / preparing / ready /
     // in_transit) stay one audited write. Stock-moving transitions
@@ -3093,7 +3342,7 @@
     //   FieldValue.delete() — both listed in the audit docIds).
     // Every stock-moving transition also refreshes products.inStock
     // for its lines inside the same transaction.
-    var STOCK_MOVING_TO = { cancelled: 'cancel', delivered: 'deliver', new: 'reopen' };
+    var STOCK_MOVING_TO = { cancelled: 'cancel', delivered: 'deliver', new: 'reopen', returned: 'return' };
     function updateOrderStatus(order, to, opts) {
       var from = (order && order.status) || 'new';
       if (from === to) return Promise.resolve(false);
@@ -3104,7 +3353,8 @@
       var isStockMove = !!kind && (
         (kind === 'cancel' && from !== 'cancelled' && from !== 'expired') ||
         (kind === 'deliver' && from === 'in_transit') ||
-        (kind === 'reopen' && from === 'cancelled')
+        (kind === 'reopen' && from === 'cancelled') ||
+        (kind === 'return' && from === 'delivered')
       );
       if (!isStockMove) {
         var fields = { status: to };
@@ -3123,6 +3373,8 @@
       var actorUid = state.user.uid;
       var actorName = state.user.email || '';
       var cancelReason = (opts && opts.cancelReason) || null;
+      var returnReason = (opts && opts.returnReason) || null;
+      var returnOverride = !!(opts && opts.returnOverride);
       return db().runTransaction(function (tx) {
         return tx.get(orderRef).then(function (snap) {
           if (!snap.exists) throw new Error('الطلب مش موجود');
@@ -3131,6 +3383,21 @@
           if (curFrom === to) return false;
           if (!isAllowedOrderTransition(curFrom, to)) {
             throw new Error('ماينفعش تنقل الطلب من ' + curFrom + ' لـ ' + to);
+          }
+          if (kind === 'return') {
+            // Deadline re-check at push time, from the fresh deliveredAt
+            // in this snapshot against the client clock (the transaction's
+            // serverTimestamp sentinel cannot be compared in here; the
+            // server-clock guarantee lives in the rules — draft §10).
+            // Unknown deliveredAt counts as late (Q1 applied).
+            var deliveredAt = orderDateValue(o.deliveredAt);
+            var late = !deliveredAt || (Date.now() - deliveredAt.getTime() > RETURN_WINDOW_MS);
+            if (late && !returnOverride) {
+              var msg = 'المنتج عدّى 14 يوم على استلامه والعميل مش من حقه يرجعه — الاسترجاع بعد المهلة للمالك/الأدمن بس';
+              logDiag('return rejected: order ' + order.id + ' past 14-day window, no override');
+              throw new Error(msg);
+            }
+            if (late) logDiag('return override: order ' + order.id + ' past 14-day window, approved by ' + actorName);
           }
           var items = o.items || [];
           var invReads = items.map(function (it) { return tx.get(db().collection('inventory').doc(it.productId)); });
@@ -3151,6 +3418,13 @@
               oldOrderValues.cancelledAt = o.cancelledAt || null;
             } else if (kind === 'deliver') {
               orderFields.deliveredAt = now;
+            } else if (kind === 'return') {
+              orderFields.returnedAt = now;
+              if (returnReason) orderFields.returnReason = returnReason;
+              if (returnOverride) orderFields.returnOverride = true;
+              // deliveredAt stays: it is the receipt date the badge and
+              // the reports still need after the return.
+              oldOrderValues.deliveredAt = o.deliveredAt || null;
             } else if (kind === 'reopen') {
               // Deletes must be real FieldValue.delete() sentinels so
               // the fields leave the document (and the audit docIds
@@ -3177,6 +3451,11 @@
                 newReserved = Math.max(0, reserved - qty);
                 newStock = Math.max(0, stock - qty);
                 mvType = 'order_deliver'; mvQty = -qty;
+              } else if (kind === 'return') {
+                // The goods came back: stock goes up, reserved is
+                // untouched (delivery already released it).
+                newStock = stock + qty;
+                mvType = 'order_return'; mvQty = qty;
               } else { // reopen: re-reserve, throw with the available count when short
                 var available = stock - reserved;
                 if (qty > available) {
@@ -3191,7 +3470,7 @@
               tx.set(db().collection('inventory').doc(it.productId), { reserved: newReserved, operationId: opId, updatedAt: now }, { merge: true });
               writes['inventory/' + it.productId] = { reserved: newReserved };
               sensitive['inventory/' + it.productId] = { reserved: newReserved };
-              if (kind === 'deliver') {
+              if (kind === 'deliver' || kind === 'return') {
                 tx.set(db().collection('inventory').doc(it.productId), { stock: newStock }, { merge: true });
                 writes['inventory/' + it.productId].stock = newStock;
                 sensitive['inventory/' + it.productId].stock = newStock;
@@ -3218,6 +3497,10 @@
             }
             writes['orders/' + order.id] = auditOrderFields;
             sensitive['orders/' + order.id] = { status: to };
+            if (kind === 'return') {
+              if (returnReason) sensitive['orders/' + order.id].returnReason = returnReason;
+              if (returnOverride) sensitive['orders/' + order.id].returnOverride = true;
+            }
             writes = primaryFirst(writes, 'orders/' + order.id);
             var entry = buildAuditEntry({
               opId: opId, actor: actorUid, actorName: actorName, timestamp: now,
@@ -3924,6 +4207,11 @@
       subscribeQuota: subscribeQuota,
       setQuotaCutoff: setQuotaCutoff,
       fetchOrdersByPhones: fetchOrdersByPhones,
+      fetchRecentOrdersByPhone: fetchRecentOrdersByPhone,
+      findDuplicateOrder: findDuplicateOrder,
+      deleteStoreOrder: deleteStoreOrder,
+      DUPLICATE_WINDOW_MS: DUPLICATE_WINDOW_MS,
+      logDiag: logDiag,
       dailyWriteEstimate: dailyWriteEstimate,
       runLazySweep: runLazySweep,
       findOrphanOrders: findOrphanOrders,
@@ -3932,6 +4220,7 @@
       auditedWrite: auditedWrite,
       auditedDelete: auditedDelete,
       updateOrderStatus: updateOrderStatus,
+      RETURN_WINDOW_MS: RETURN_WINDOW_MS,
       updateOrderPaymentStatus: updateOrderPaymentStatus,
       attachOrderMeta: attachOrderMeta,
       activateTemplate: activateTemplate,
@@ -3963,6 +4252,7 @@
   return {
     create: create,
     ORDER_TRANSITIONS: ORDER_TRANSITIONS,
+    RETURN_WINDOW_MS: RETURN_WINDOW_MS,
     SENSITIVE_FIELDS: SENSITIVE_FIELDS,
     CLASSIC_TEMPLATE: CLASSIC_TEMPLATE,
     CLASSIC_BUNDLE_HASH: CLASSIC_BUNDLE_HASH,
@@ -3996,6 +4286,9 @@
     gridCap: gridCap,
     computeStoreProfit: computeStoreProfit,
     buildAuditEntry: buildAuditEntry,
+    buildOrderDeleteSnapshot: buildOrderDeleteSnapshot,
+    findDuplicateOrder: findDuplicateOrder,
+    DUPLICATE_WINDOW_MS: DUPLICATE_WINDOW_MS,
     dedupeOrderLines: dedupeOrderLines,
     computeOrderTotals: computeOrderTotals,
     computePricingCounters: computePricingCounters,

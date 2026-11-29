@@ -637,12 +637,19 @@ label{font-size:12px;font-weight:600;color:var(--t2);display:flex;align-items:ce
 .ds-late{background:var(--redg);color:var(--red)}
 .ds-ship{background:var(--accg);color:var(--acctx)}
 .ds-delay{background:var(--purg);color:var(--purtx)}
+.ds-ret{background:var(--goldg);color:var(--goldtx)}
 .ds-dot{width:5px;height:5px;border-radius:50%;background:currentColor;animation:pulse 2s infinite}
 @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.65)}}
 
 /* ══ PROGRESS ══ */
 .progress-wrap{background:var(--hov);border-radius:20px;height:6px;overflow:hidden;margin-top:6px}
 .progress-bar{height:100%;border-radius:20px;transition:width .65s var(--spring);background:var(--grn)}
+/* ══ UPDATES PAGE PROGRESS (1.1.8 item 22) ══ */
+.upd-bar-wrap{background:var(--hov);border-radius:20px;height:28px;overflow:hidden;margin-top:12px;position:relative}
+.upd-bar-fill{position:absolute;inset-inline-start:0;top:0;height:100%;border-radius:20px;transition:width .65s var(--spring);background:var(--grn)}
+.upd-bar-fill.indeterminate{width:40%;animation:upd-shimmer 1.2s ease-in-out infinite alternate}
+.upd-bar-text{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:var(--t);pointer-events:none}
+@keyframes upd-shimmer{from{inset-inline-start:0}to{inset-inline-start:60%}}
 
 /* ══ LOW STOCK ══ */
 .ls-i{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--bdr);transition:background .1s}
@@ -1132,12 +1139,15 @@ const SFX = (function(){
   </div>
   <div class="ng"><div class="ng-t" data-i18n="nav_finance_grp">المالية</div>
     <div class="ni" data-p="profits"><div class="ni-ic"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg></div><span class="ni-lbl" data-i18n="nav_profits">الأرباح والتقارير</span></div>
+    <div class="ni" data-p="debts"><div class="ni-ic"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg></div><span class="ni-lbl" data-i18n="nav_debts">الديون</span></div>
     <div class="ni" data-p="expenses"><div class="ni-ic"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/></svg></div><span class="ni-lbl" data-i18n="nav_expenses">المصروفات</span></div>
   </div>
   <div class="ng"><div class="ng-t" data-i18n="nav_admin_grp">الإدارة</div>
     <div class="ni" data-p="settings"><div class="ni-ic"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></div><span class="ni-lbl" data-i18n="nav_settings">الإعدادات</span></div>
+    <div class="ni" data-p="updates"><div class="ni-ic"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></div><span class="ni-lbl">التحديثات</span></div>
     <div class="ni" data-p="team"><div class="ni-ic"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></div><span class="ni-lbl">الفريق</span></div>
     <div class="ni" data-p="activitylog"><div class="ni-ic"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></div><span class="ni-lbl">سجل النشاط</span></div>
+    <div class="ni" data-p="shortcuts"><div class="ni-ic"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="7" y1="14" x2="17" y2="14"/></svg></div><span class="ni-lbl">الاختصارات</span></div>
   </div>
   </div><!-- end scrollable nav -->
 
@@ -1304,6 +1314,7 @@ const SFX = (function(){
         <option value="ready">جاهز</option>
         <option value="in_transit">في الطريق</option>
         <option value="delivered">تم التوصيل</option>
+        <option value="returned">مرتجع</option>
         <option value="cancelled">ملغي</option>
         <option value="expired">منتهي</option>
       </select>
@@ -1551,6 +1562,33 @@ const SFX = (function(){
     <div class="cd-hd"><div class="cd-t"><div class="cd-ti" style="background:var(--redg)"><span class="dot dot-r"></span></div><span>تقرير الديون — العملاء الآجلون</span></div></div>
     <table><thead><tr><th>العميل</th><th>عدد الفواتير</th><th>الإجمالي</th><th>المدفوع</th><th>المتبقي</th><th></th></tr></thead><tbody id="debtList"></tbody></table>
   </div>
+
+  <!-- إغلاق اليوم (1.1.8 item 21): أرقام اليوم للطباعة — المحصّل،
+       الآجل، المرتجعات، صافي اليوم، والربح للي معاه عرض التكلفة -->
+  <div class="cd" style="margin-top:16px">
+    <div class="cd-hd"><div class="cd-t"><div class="cd-ti" style="background:var(--grng)"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></div><span>إغلاق اليوم</span></div>
+      <div style="display:flex;gap:6px;align-items:center"><input type="date" id="dcDate" onchange="renderDailyCloseCard()" style="padding:6px 10px;border-radius:8px;border:1px solid var(--br);background:var(--bg2);color:var(--t1);font-size:13px"></div>
+    </div>
+    <div id="dailyCloseBody" style="padding:16px"></div>
+    <div style="padding:0 16px 16px"><div style="font-size:12px;font-weight:700;margin-bottom:8px">أيام مقفولة قبل كده (الأرشيف محلي — إعادة طباعة)</div><div id="dailyCloseArchive"></div></div>
+  </div>
+</div>
+
+<!-- DEBTS (1.1.8 item 11) -->
+<div id="pg-debts" class="pg hidden">
+  <div class="pg-hd"><div><div class="pg-t" data-i18n="pg_debts"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg> الديون</div></div>
+    <div class="fr" style="margin:0;padding:9px 13px">
+      <input type="text" id="debtSearch" placeholder="ابحث بالاسم أو التليفون" oninput="rDebts()" style="width:200px">
+      <select id="debtFilter" onchange="rDebts()" style="padding:6px 10px;border-radius:8px;border:1px solid var(--br);background:var(--bg2);color:var(--t1);font-size:13px">
+        <option value="all">كل الديون</option>
+        <option value="overdue">المتأخرة بس</option>
+        <option value="partial">المدفوعة جزئيًا</option>
+      </select>
+    </div>
+  </div>
+  <div id="debtSummary" style="display:flex;gap:24px;font-size:13px;color:var(--t2);margin-bottom:16px"></div>
+  <div id="debtPending"></div>
+  <div id="debtGroups"></div>
 </div>
 
 <!-- EXPENSES -->
@@ -1581,6 +1619,7 @@ const SFX = (function(){
         </div>
         <div class="fgr"><label data-i18n="lbl_currency"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg> العملة</label><select id="cfgCur"><option value="ج.م" data-i18n="cur_egp">جنيه مصري (ج.م)</option><option value="ر.س" data-i18n="cur_sar">ريال سعودي (ر.س)</option><option value="د.إ" data-i18n="cur_aed">درهم إماراتي (د.إ)</option><option value="$">دولار ($)</option></select></div>
         <div class="fgr"><label data-i18n="lbl_low_stock"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> حد تنبيه المخزون</label><input id="cfgLs" type="number" placeholder="5"></div>
+        <div class="fgr"><label>مهلة السماح للديون (أيام) — المالك بس</label><input id="cfgDebtGrace" type="number" min="0" placeholder="0"></div>
         <div class="fgr full"><label data-i18n="lbl_address"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg> العنوان</label><input id="cfgAd" data-i18n-ph="ph_address" placeholder="عنوان الشركة"></div>
         <div class="fgr"><label data-i18n="lbl_phone"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg> الهاتف</label><input id="cfgPh"></div>
         <div class="fgr"><label data-i18n="lbl_email"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg> البريد</label><input id="cfgEm"></div>
@@ -1589,8 +1628,17 @@ const SFX = (function(){
         <div class="fgr full"><label><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg> شروط الدفع (تظهر في الفاتورة)</label><input id="cfgPayTerms" placeholder="مثال: يُرجى السداد خلال 30 يوم من تاريخ الفاتورة"></div>
         <div class="fgr full"><label><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg> ملاحظة ثابتة في الفاتورة</label><input id="cfgInvNote" placeholder="مثال: شكراً لتعاملكم معنا — البضاعة المباعة لا تُرد"></div>
       </div>
-      <div style="margin-top:20px"><button class="btn btn-p btn-3d" onclick="saveCfg()" data-i18n="btn_save_settings"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg> حفظ الإعدادات</button></div>
+      <div style="margin-top:20px;display:flex;flex-direction:column;gap:12px">
+        <label class="cbx" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="cfgAutoSync" checked><span class="cbx-box">✓</span> مزامنة تلقائية عند الفتح — الأرقام تتحدث لوحدها أول ما البرنامج يفتح</label>
+        <div><button class="btn btn-p btn-3d" onclick="saveCfg()" data-i18n="btn_save_settings"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg> حفظ الإعدادات</button></div>
+      </div>
     </div>
+  </div>
+  <!-- Backfill تكلفة المنتجات (1.1.8 item 9a) — المالك بس؛ التشغيل
+       مقفول لحد موافقة صريحة بعد الـ dry-run + نسخة احتياطية -->
+  <div class="cd" id="backfillCard" style="margin-top:16px">
+    <div class="cd-hd"><div class="cd-t"><div class="cd-ti" style="background:var(--goldg)"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></div><span>Backfill تكلفة المنتجات</span></div></div>
+    <div id="backfillCardBody" style="padding:22px"></div>
   </div>
     <div class="cd" style="margin-top:16px">
     <div class="cd-hd"><div class="cd-t"><div class="cd-ti" style="background:var(--grng)"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></div><span>الطلب عبر واتساب</span></div><span id="waStatus" class="bx">غير متصل</span></div>
@@ -1644,14 +1692,10 @@ const SFX = (function(){
     </div>
   </div>
 <div class="cd" style="margin-top:16px">
-    <div class="cd-hd"><div class="cd-t"><div class="cd-ti" style="background:var(--accg)"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></div><span>التحديثات</span></div><span id="updVerBadge" class="bx">الإصدار الحالي</span></div>
+    <div class="cd-hd"><div class="cd-t"><div class="cd-ti" style="background:var(--accg)"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></div><span>التحديثات</span></div></div>
     <div style="padding:22px">
-      <div id="updStatus" style="font-size:12px;color:var(--t3);margin-bottom:12px">افحص لو فيه إصدار جديد من Store Manager.</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn btn-p btn-3d" id="updCheckBtn" onclick="checkForUpdate()"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> افحص التحديثات</button>
-        <button class="btn btn-g" id="updDlBtn" onclick="downloadAndInstallUpdate()" style="display:none"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg> تنزيل وتثبيت</button>
-      </div>
-      <div id="updProgress" style="font-size:12px;color:var(--t3);margin-top:10px;min-height:16px"></div>
+      <div style="font-size:12px;color:var(--t3);margin-bottom:12px">صفحة التحديثات فيها رقم النسخة الجديدة وقايمة «الجديد في التحديث ده» وزرار التحديث.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p btn-3d" onclick="nav('updates')">روح لصفحة التحديثات</button></div>
     </div>
   </div>
 <div class="cd" style="margin-top:16px">
@@ -1663,12 +1707,39 @@ const SFX = (function(){
   </div>
 </div>
 
+<!-- UPDATES PAGE (1.1.8 item 22) — content rendered by js/updates.js -->
+<div id="pg-updates" class="pg hidden">
+  <div class="pg-hd">
+    <div><div class="pg-t"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg> التحديثات</div><div class="pg-s">إصدار البرنامج والتحديثات المتاحة</div></div>
+  </div>
+  <div class="cd">
+    <div style="padding:22px">
+      <div id="updBigVer" style="font-size:26px;font-weight:800;margin-bottom:4px">إدارة المتجر …</div>
+      <div id="updSize" style="font-size:13px;color:var(--t3);margin-bottom:12px"></div>
+      <div id="updStatus" style="font-size:13px;color:var(--t3);margin-bottom:12px">جارٍ الفحص…</div>
+      <div id="updNotesTitle" style="font-size:15px;font-weight:700;margin:14px 0 8px">الجديد في التحديث ده</div>
+      <div id="updNotes"></div>
+      <div style="margin-top:18px">
+        <button class="btn btn-p btn-3d" id="updDlBtn" onclick="downloadAndInstallUpdate()" style="width:100%;justify-content:center" disabled><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg> <span id="updDlLbl">حدّث الآن</span></button>
+      </div>
+      <div id="updBarWrap" class="upd-bar-wrap" style="display:none"><div id="updBarFill" class="upd-bar-fill" style="width:0%"></div><div id="updBarText" class="upd-bar-text"></div></div>
+      <div id="updProgress" style="font-size:12px;color:var(--t3);margin-top:10px;min-height:16px"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button class="btn btn-g btn-3d" id="updCheckBtn" onclick="checkForUpdate()">افحص تاني</button>
+        <button class="btn btn-g" id="updBrowserBtn" onclick="downloadFromBrowser()" style="display:none">حمّل من المتصفح</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- ADMIN PANEL -->
 <!-- ACTIVITY LOG PAGE -->
 <div id="pg-activitylog" class="pg hidden">
   <div class="pg-hd">
     <div><div class="pg-t"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg> سجل النشاط الكامل</div><div class="pg-s">كل العمليات المنفذة في النظام</div></div>
     <div class="hda">
+      <button class="btn btn-p btn-sm" id="actTabActivity" onclick="switchActLogTab('activity')">سجل النشاط</button>
+      <button class="btn btn-g btn-sm" id="actTabPrice" onclick="switchActLogTab('price')">سجل الأسعار</button>
       <input id="actSearch" placeholder="ابحث في السجل..." oninput="filterActLog()" style="width:200px">
       <select id="actUserFilter" onchange="filterActLog()" style="padding:7px 10px;border-radius:8px;border:1px solid var(--br);background:var(--bg2);color:var(--t1);font-size:13px">
         <option value="">كل المستخدمين</option>
@@ -1684,7 +1755,29 @@ const SFX = (function(){
     </table>
   </div>
   <div id="actLogPager" style="display:flex;justify-content:center;gap:8px;padding:16px"></div>
+  <div id="priceHistSection" class="hidden">
+    <div class="cd" style="padding:16px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <input id="phSearch" placeholder="ابحث باسم المنتج أو الفاعل..." oninput="priceHistPage=0;renderPriceHistoryPage()" style="width:220px">
+        <select id="phFieldFilter" onchange="priceHistPage=0;renderPriceHistoryPage()" style="padding:7px 10px;border-radius:8px;border:1px solid var(--br);background:var(--bg2);color:var(--t1);font-size:13px">
+          <option value="">كل الحقول</option>
+          <option value="price">سعر البيع</option>
+          <option value="basePrice">السعر قبل الخصم</option>
+          <option value="costPrice">التكلفة</option>
+        </select>
+        <input id="phFromFilter" type="date" onchange="priceHistPage=0;renderPriceHistoryPage()" style="padding:7px 10px;border-radius:8px;border:1px solid var(--br);background:var(--bg2);color:var(--t1);font-size:13px">
+        <input id="phToFilter" type="date" onchange="priceHistPage=0;renderPriceHistoryPage()" style="padding:7px 10px;border-radius:8px;border:1px solid var(--br);background:var(--bg2);color:var(--t1);font-size:13px">
+      </div>
+      <div style="font-size:12px;color:var(--t3);margin-bottom:8px">كل تغيير سعر أو تكلفة اتعمل من البرنامج — مين، إمتى، من كام لكام. أسطر التكلفة مخفية عن اللي معندوش صلاحية عرض التكلفة.</div>
+      <table><thead><tr><th>الوقت</th><th>المنتج</th><th>الحقل</th><th>من ← إلى</th><th>الفاعل</th><th>المصدر</th></tr></thead>
+      <tbody id="priceHistTable"></tbody></table>
+    </div>
+    <div id="priceHistPager" style="display:flex;justify-content:center;gap:8px;padding:16px"></div>
+  </div>
 </div>
+
+<!-- SHORTCUTS PAGE (1.1.8 item 14) — content rendered by js/shortcuts.js -->
+<div id="pg-shortcuts" class="pg hidden"></div>
 
 <!-- TEAM -->
 <div id="pg-team" class="pg hidden">
@@ -1701,7 +1794,7 @@ const SFX = (function(){
     <div class="md-t"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg> ملخص اليوم</div>
     <div id="dailySummaryContent" style="display:flex;flex-direction:column;gap:12px;margin-bottom:20px"></div>
     <div class="md-ft">
-      <button class="btn btn-p" style="width:100%;justify-content:center" onclick="closeM('mDailySummary')">ابدأ العمل <svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></button>
+      <button id="dailyStartBtn" class="btn btn-p" style="width:100%;justify-content:center" onclick="closeDailySummary()">ابدأ العمل <svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></button>
     </div>
   </div>
 </div>
@@ -1712,18 +1805,37 @@ const SFX = (function(){
     <div style="font-size:36px;margin-bottom:12px" id="confirmIco"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
     <div class="md-t" style="justify-content:center;margin-bottom:8px" id="confirmTitle">تأكيد</div>
     <div style="font-size:13px;color:var(--t3);margin-bottom:24px" id="confirmMsg"></div>
+    <input id="confirmReasonInput" type="text" maxlength="200" style="display:none;width:100%;padding:10px 12px;margin-bottom:16px;border:1px solid var(--br);border-radius:10px;background:var(--bg);color:var(--t1);font-size:13px" placeholder="">
     <div style="display:flex;gap:10px;justify-content:center">
-      <button class="btn btn-g" style="min-width:90px" onclick="$('mConfirm').classList.add('hidden');_confirmReject?.()">إلغاء</button>
+      <button class="btn btn-g" style="min-width:90px" onclick="$('mConfirm').classList.add('hidden');rejectConfirm()">إلغاء</button>
       <button class="btn" id="confirmOkBtn" style="min-width:90px" onclick="$('mConfirm').classList.add('hidden');_confirmResolve?.()">تأكيد</button>
+    </div>
+  </div>
+</div>
+
+<!-- DELETE STORE ORDER CONFIRM (1.1.8 item 6) -->
+<div id="mDeleteConfirm" class="mo hidden">
+  <div class="md" style="max-width:460px">
+    <div class="md-t" style="margin-bottom:8px">حذف طلب نهائي</div>
+    <div id="delConfirmBody" style="font-size:13px;line-height:1.9;margin-bottom:12px"></div>
+    <div style="font-size:13px;color:var(--red);font-weight:700;margin-bottom:12px">الحذف نهائي ومش هينفع يرجع — المخزون المحجوز هيرجع لو كان محجوز.</div>
+    <div class="fgr">
+      <label>اكتب آخر 6 حروف من رقم الطلب للتأكيد</label>
+      <input id="delConfirmInput" dir="ltr" style="text-align:left" autocomplete="off" oninput="updateDeleteConfirmButton()">
+    </div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
+      <button class="btn btn-g" style="min-width:90px" onclick="closeDeleteConfirm(false)">إلغاء</button>
+      <button class="btn" id="delConfirmBtn" disabled style="min-width:90px;background:var(--redbtn);color:#fff" onclick="closeDeleteConfirm(true)">حذف نهائي</button>
     </div>
   </div>
 </div>
 
 <!-- CHANGE PASSWORD MODAL -->
 <!-- KEYBOARD SHORTCUTS OVERLAY -->
-<div id="kbOverlay" class="hidden" onclick="if(event.target===this)$('kbOverlay').classList.add('hidden')">
+<div id="kbOverlay" class="hidden" onclick="if(event.target===this)closeKbOverlay()">
   <div class="kb-box">
     <div class="kb-title"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="7" y1="14" x2="17" y2="14"/></svg> اختصارات لوحة المفاتيح</div>
+    <div id="kbOverlayBody">
     <div class="kb-section">التنقل</div>
     <div class="kb-row"><span class="kb-desc">لوحة التحكم</span><span class="kb-keys"><span class="kb-key">G</span><span class="kb-key">D</span></span></div>
     <div class="kb-row"><span class="kb-desc">المبيعات</span><span class="kb-keys"><span class="kb-key">G</span><span class="kb-key">S</span></span></div>
@@ -1738,6 +1850,7 @@ const SFX = (function(){
     <div class="kb-row"><span class="kb-desc">عميل جديد</span><span class="kb-keys"><span class="kb-key">Shift</span><span class="kb-key">C</span></span></div>
     <div class="kb-row"><span class="kb-desc">هذه القائمة</span><span class="kb-keys"><span class="kb-key">?</span></span></div>
     <div class="kb-row"><span class="kb-desc">إغلاق / رجوع</span><span class="kb-keys"><span class="kb-key">ESC</span></span></div>
+    </div>
     <div style="margin-top:16px;padding:10px 14px;background:var(--hov);border-radius:10px;font-size:11px;color:var(--t3)">
       <svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg> للتنقل: اضغط <strong style="color:var(--t2)">G</strong> ثم الحرف خلال ثانية
     </div>
@@ -1876,6 +1989,7 @@ const SFX = (function(){
   </div>
   <div class="iv-hd"><span>المنتج</span><span style="text-align:center">الكمية</span><span style="text-align:center">سعر الشراء</span><span style="text-align:center">الإجمالي</span><span></span></div>
   <div id="puItems"></div>
+  <div id="purchDraftNote" style="font-size:12px;color:var(--t2);margin-top:8px"></div>
   <button class="btn btn-g btn-sm" style="margin-top:7px" onclick="addPI()"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> إضافة صنف</button>
   <div class="iv-sum"><div class="iv-lbl">الإجمالي الكلي</div><div class="iv-val"><span id="puTtl">0.00</span> <span id="puCr" style="font-size:13px;opacity:.7"></span></div></div>
   <div class="md-ft"><button class="btn btn-g" onclick="closeM('mPurch')">إلغاء</button><button class="btn btn-p" onclick="savePurch()"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg> تأكيد الشراء</button></div>
@@ -2055,16 +2169,32 @@ window.StoreFB=(window.StoreFBFactory&&window.firebase)
   ? window.StoreFBFactory.create(window.firebase,window.STORE_FIREBASE_CONFIG)
   : null;
 </script>
+<script src="js/money.js"></script>
 <script src="js/projection.js"></script>
 <script src="js/sync.js"></script>
 <script src="js/orders.js"></script>
+<script src="js/order-delete.js"></script>
+<script src="js/order-duplicate.js"></script>
+<script src="js/order-whatsapp.js"></script>
 <script src="js/products.js"></script>
 <script src="js/sales.js"></script>
+<script src="scripts/backfill-product-costs.js"></script>
+<script src="js/debts.js"></script>
+<script src="js/daily-close.js"></script>
+<script src="js/backfill.js"></script>
 <script src="js/customers.js"></script>
+<script src="js/returns.js"></script>
 <script src="js/team.js"></script>
 <script src="js/settings.js"></script>
+<script src="js/updates.js"></script>
 <script src="js/diagnostics.js"></script>
+<script src="js/price-history.js"></script>
+<script src="js/backup.js"></script>
+<script src="js/purchase-draft.js"></script>
+<script src="js/customer-profile.js"></script>
+<script src="js/today-tasks.js"></script>
 <script src="js/auth.js"></script>
+<script src="js/shortcuts.js"></script>
 <script src="js/core.js"></script>
 <script src="js/menus.js"></script>
 <script src="js/waybill-data.js"></script>
@@ -2082,6 +2212,29 @@ window.StoreFB=(window.StoreFBFactory&&window.firebase)
 </div></div>
 
 <!-- Customer History Modal -->
+<!-- Customer profile modal (1.1.8 item 19) -->
+<div id="mCustProfile" class="mo hidden"><div class="md md-w" style="max-width:760px">
+  <div class="md-t" id="mCustProfileT">ملف العميل</div>
+  <div id="custProfStats"></div>
+  <div id="custProfContact" style="margin-bottom:16px"></div>
+  <div style="font-size:13px;font-weight:700;margin-bottom:6px">الطلبات</div>
+  <table><thead><tr><th>الطلب</th><th>التاريخ</th><th>الإجمالي</th><th>الحالة</th><th></th></tr></thead><tbody id="custProfOrders"></tbody></table>
+  <div style="font-size:13px;font-weight:700;margin:14px 0 6px">الديون</div>
+  <div id="custProfDebts"></div>
+  <div id="custProfCancelled"></div>
+  <div class="md-ft"><button class="btn btn-g" onclick="closeM('mCustProfile')">إغلاق</button></div>
+</div></div>
+
+<!-- Restore confirm modal (1.1.8 item 13) -->
+<div id="mRestore" class="mo hidden"><div class="md md-w" style="max-width:640px">
+  <div class="md-t">استعادة نسخة احتياطية</div>
+  <div style="font-size:13px;color:var(--red);margin-bottom:10px">الاستعادة هتستبدل كل البيانات الحالية بالنسخة دي. نسخة أمان من الحالة الحالية هتتعمل تلقائيًا قبل الاستبدال.</div>
+  <div id="restoreSummary"></div>
+  <div id="restoreOutboxList"></div>
+  <label id="restoreDiscardWrap" class="cbx hidden" style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:12px"><input type="checkbox" id="restoreDiscardChk"><span class="cbx-box">✓</span> تجاهل الإدخالات المعلّقة</label>
+  <div class="md-ft"><button class="btn btn-g" onclick="closeM('mRestore')">إلغاء</button><button class="btn btn-p" onclick="confirmRestore()">استعادة</button></div>
+</div></div>
+
 <div id="mCustHis" class="mo hidden"><div class="md md-w" style="max-width:680px">
   <div class="md-t" id="mCustHisT"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg> تاريخ العميل</div>
   <div id="mCustHisStats"></div>
