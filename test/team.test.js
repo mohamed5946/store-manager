@@ -83,7 +83,7 @@ test('App.team exists with its named functions after load', () => {
   const ctx = loadModules();
   const team = vm.runInContext('App.team', ctx);
   assert.equal(typeof team, 'object', 'App.team must exist');
-  for (const fn of ['render', 'resolvePermissions', 'canSee', 'can', 'isOwner', 'setMyPermissions', 'getMyPermissions', 'applyPageVisibility', 'refreshMyPermissions', 'installPermissionRefresh', 'renderTeamForm', 'submitTeamForm', 'loadTeamMemberIntoForm', 'roleLabel', 'allPages', 'allActions']) {
+  for (const fn of ['render', 'resolvePermissions', 'canSee', 'can', 'isOwner', 'isAdmin', 'canEditMember', 'setMyPermissions', 'getMyPermissions', 'applyPageVisibility', 'refreshMyPermissions', 'installPermissionRefresh', 'renderTeamForm', 'submitTeamForm', 'loadTeamMemberIntoForm', 'roleLabel', 'allPages', 'allActions']) {
     assert.equal(typeof team[fn], 'function', 'App.team.' + fn + ' must be a function');
   }
 });
@@ -383,4 +383,222 @@ test('rTeam: the page-permissions limitation notice shows in plain language (N1)
   assert.ok(note.textContent.includes('بتخفي الصفحات جوه البرنامج'), 'the notice says permissions only hide pages, got: ' + note.textContent);
   assert.ok(note.textContent.includes('نسخة قديمة'), 'the notice says old versions are not blocked, got: ' + note.textContent);
   assert.ok(note.textContent.includes('حدّث'), 'the notice says to update the app, got: ' + note.textContent);
+});
+
+// ---- 1.1.7 (d): canEditMember matrix, picks ceiling, .cbx markup,
+// read-only load, and the admin submit gates ----
+function adminWorld(ctx) {
+  ctx.window.StoreFB = {
+    state: { connected: true, user: { uid: 'uid-admin', email: 'admin@store.test' }, role: 'admin' },
+    setAdminProfile: async () => ({ saved: true }),
+    getAdminDoc: async () => null,
+  };
+  vm.runInContext(`teamMembers = [
+    { id: 'uid-owner', name: 'المالك', email: 'owner@store.test', role: 'owner' },
+    { id: 'uid-admin', name: 'أدمن', email: 'admin@store.test', role: 'admin' },
+    { id: 'uid-sm', name: 'مدير', email: 'sm@store.test', role: 'sales-manager' },
+  ];`, ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "admin", email: "admin@store.test" })', ctx);
+}
+
+function seedTeamFormHost(ctx) {
+  const registry = {};
+  ctx.document.createElement = () => {
+    const el = ctx._makeEl();
+    Object.defineProperty(el, 'id', {
+      get() { return el._id; },
+      set(v) { el._id = v; if (v) registry[v] = el; },
+    });
+    return el;
+  };
+  const page = ctx._makeEl();
+  page.querySelector = () => null; // no table card: the host appends to the page
+  page.appendChild = () => {};
+  page.insertBefore = () => {};
+  ctx._els['pg-team'] = page;
+  return registry;
+}
+
+test('canEditMember matrix: editor x current role x new role x isSelf', () => {
+  const ctx = loadModules();
+  const team = vm.runInContext('App.team', ctx);
+  // [editorRole, targetCurrentRole, targetNewRole, isSelf, expected]
+  const cases = [
+    ['owner', 'admin', 'admin', false, true],
+    ['owner', 'admin', 'sales-manager', false, true],
+    ['owner', 'sales-manager', 'customer-replies', false, true],
+    ['owner', 'customer-replies', 'customer-replies', false, true],
+    ['owner', 'owner', 'owner', false, false], // never another owner
+    ['owner', 'owner', 'admin', false, false],
+    ['owner', 'owner', 'owner', true, true], // own record, stays owner
+    ['owner', 'owner', 'admin', true, false], // self-demotion
+    ['owner', 'owner', 'sales-manager', true, false], // self-demotion
+    ['admin', 'sales-manager', 'sales-manager', false, true],
+    ['admin', 'sales-manager', 'customer-replies', false, true],
+    ['admin', 'customer-replies', 'customer-replies', false, true],
+    ['admin', 'admin', 'admin', false, false],
+    ['admin', 'owner', 'owner', false, false],
+    ['admin', 'sales-manager', 'admin', false, false], // promotion hole
+    ['admin', 'sales-manager', 'owner', false, false], // promotion hole
+    ['admin', 'admin', 'sales-manager', true, false], // admin editing self
+    ['admin', 'customer-replies', 'admin', false, false],
+    ['sales-manager', 'sales-manager', 'sales-manager', false, false],
+    ['sales-manager', 'customer-replies', 'customer-replies', false, false],
+    ['customer-replies', 'sales-manager', 'sales-manager', false, false],
+    [undefined, 'sales-manager', 'sales-manager', false, false], // deny-by-default
+    [null, 'sales-manager', 'sales-manager', false, false],
+    ['', 'sales-manager', 'sales-manager', false, false],
+    ['superuser', 'sales-manager', 'sales-manager', false, false],
+    ['owner', 'admin', 'owner', false, false], // owner may not promote to owner
+  ];
+  for (const [editor, cur, next, self, expected] of cases) {
+    assert.equal(
+      team.canEditMember(editor, cur, next, self), expected,
+      `canEditMember(${editor}, ${cur}, ${next}, self=${self}) should be ${expected}`);
+  }
+});
+
+test('teamFormCheckbox renders the .cbx component: all 27 form checkboxes carry class="cbx" and a .cbx-box span', () => {
+  const ctx = loadModules();
+  const registry = seedTeamFormHost(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext('App.team.renderTeamForm()', ctx);
+  const host = registry.teamFormHost;
+  assert.ok(host, 'the form host renders');
+  const html = host.innerHTML;
+  assert.equal((html.match(/class="cbx"/g) || []).length, 27, '20 pages + 7 actions, got: ' + html.slice(0, 300));
+  assert.equal((html.match(/<span class="cbx-box">✓<\/span>/g) || []).length, 27, 'one .cbx-box per checkbox');
+  assert.ok(html.includes('id="tfPage_orders"'), 'checkbox ids survive the markup change');
+  assert.ok(html.includes('id="tfAction_cost.view"'), 'action checkbox ids survive');
+});
+
+test('renderTeamForm: an admin sees the form (not empty), with role options limited to sales-manager + customer-replies', () => {
+  const ctx = loadModules();
+  const registry = seedTeamFormHost(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "admin", email: "admin@store.test" })', ctx);
+  vm.runInContext('App.team.renderTeamForm()', ctx);
+  const host = registry.teamFormHost;
+  assert.ok(host, 'the form host renders');
+  const html = host.innerHTML;
+  assert.ok(html.includes('حفظ العضو'), 'the admin sees the form, got: ' + html.slice(0, 200));
+  assert.ok(html.includes('value="sales-manager"'), 'sales-manager is offered');
+  assert.ok(html.includes('value="customer-replies"'), 'customer-replies is offered');
+  assert.ok(!html.includes('value="owner"'), 'owner is not offered to an admin');
+  assert.ok(!html.includes('value="admin"'), 'admin is not offered to an admin');
+  assert.ok(html.includes('id="tfSaveBtn"'), 'the save button carries its id');
+  // The owner still sees all four roles.
+  const ctx2 = loadModules();
+  const registry2 = seedTeamFormHost(ctx2);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx2);
+  vm.runInContext('App.team.renderTeamForm()', ctx2);
+  const html2 = registry2.teamFormHost.innerHTML;
+  assert.ok(html2.includes('value="owner"') && html2.includes('value="admin"'), 'the owner sees all four roles');
+});
+
+test('submitTeamForm: an admin cannot edit an owner or promote a sales-manager; the owner cannot demote himself', async () => {
+  const ctx = loadModules();
+  adminWorld(ctx);
+  const team = vm.runInContext('App.team', ctx);
+  // Admin -> owner.
+  seedTeamForm(ctx, {
+    tfUid: Object.assign(ctx._makeEl(), { value: 'uid-owner' }),
+    tfRole: Object.assign(ctx._makeEl(), { value: 'owner' }),
+  });
+  const r1 = await team.submitTeamForm();
+  assert.equal(r1.ok, false, 'admin editing an owner must be refused, got: ' + JSON.stringify(r1));
+  assert.equal(vm.runInContext('storeCache ? storeCache.outbox.length : 0', ctx), 0, 'nothing enqueued');
+  // Admin promotes a sales-manager to admin.
+  seedTeamForm(ctx, {
+    tfUid: Object.assign(ctx._makeEl(), { value: 'uid-sm' }),
+    tfRole: Object.assign(ctx._makeEl(), { value: 'admin' }),
+  });
+  const r2 = await team.submitTeamForm();
+  assert.equal(r2.ok, false, 'admin promoting to admin must be refused, got: ' + JSON.stringify(r2));
+  assert.equal(vm.runInContext('storeCache ? storeCache.outbox.length : 0', ctx), 0, 'nothing enqueued');
+  // Owner self-demotion.
+  const ctx2 = loadModules();
+  signedInWorld(ctx2);
+  const team2 = vm.runInContext('App.team', ctx2);
+  seedTeamForm(ctx2, {
+    tfUid: Object.assign(ctx._makeEl(), { value: 'uid-owner' }),
+    tfRole: Object.assign(ctx._makeEl(), { value: 'admin' }),
+  });
+  const r3 = await team2.submitTeamForm();
+  assert.equal(r3.ok, false, 'the owner cannot demote himself, got: ' + JSON.stringify(r3));
+  assert.equal(vm.runInContext('storeCache ? storeCache.outbox.length : 0', ctx2), 0, 'nothing enqueued');
+  // Owner edits the sales-manager: fine.
+  vm.runInContext(`teamMembers.push({ id: 'uid-sm', name: 'مدير', email: 'sm@store.test', role: 'sales-manager' });`, ctx2);
+  seedTeamForm(ctx2, {
+    tfUid: Object.assign(ctx._makeEl(), { value: 'uid-sm' }),
+    tfRole: Object.assign(ctx._makeEl(), { value: 'sales-manager' }),
+  });
+  const r4 = await team2.submitTeamForm();
+  assert.equal(r4.ok, true, 'owner editing a sales-manager must succeed, got: ' + JSON.stringify(r4));
+  assert.equal(vm.runInContext('storeCache.outbox.length', ctx2), 1, 'the edit enqueues');
+});
+
+test('submitTeamForm: an admin granting picks outside the new role ceiling gets trimmed, not refused; the owner is exempt', async () => {
+  const ctx = loadModules();
+  adminWorld(ctx);
+  seedTeamForm(ctx);
+  // Over-check pages/actions beyond the sales-manager defaults.
+  for (const p of ['team', 'settings', 'activitylog', 'templates']) ctx._els['tfPage_' + p].checked = true;
+  for (const a of ['cost.edit']) ctx._els['tfAction_' + a].checked = true;
+  ctx._els.tfRole.value = 'sales-manager';
+  const team = vm.runInContext('App.team', ctx);
+  const res = await team.submitTeamForm();
+  assert.equal(res.ok, true, 'the admin submit still succeeds, got: ' + JSON.stringify(res));
+  const outbox = vm.runInContext('storeCache.outbox', ctx);
+  assert.equal(outbox.length, 1);
+  const sent = outbox[0];
+  for (const p of ['team', 'settings', 'activitylog', 'templates']) {
+    assert.ok(!sent.pages.includes(p), 'page ' + p + ' is trimmed to the ceiling, got: ' + sent.pages.join(','));
+  }
+  assert.ok(!sent.actions.includes('cost.edit'), 'cost.edit is trimmed to the ceiling');
+  assert.ok(sent.pages.includes('orders') && sent.pages.includes('customers'), 'in-ceiling picks survive the trim');
+  // The owner is exempt: the same over-checked form keeps everything.
+  const ctx2 = loadModules();
+  signedInWorld(ctx2);
+  seedTeamForm(ctx2);
+  for (const p of ['team', 'settings', 'activitylog', 'templates']) ctx2._els['tfPage_' + p].checked = true;
+  for (const a of ['cost.edit']) ctx2._els['tfAction_' + a].checked = true;
+  ctx2._els.tfRole.value = 'sales-manager';
+  const team2 = vm.runInContext('App.team', ctx2);
+  const res2 = await team2.submitTeamForm();
+  assert.equal(res2.ok, true, 'the owner submit succeeds, got: ' + JSON.stringify(res2));
+  const outbox2 = vm.runInContext('storeCache.outbox', ctx2);
+  assert.equal(outbox2.length, 1);
+  assert.ok(outbox2[0].pages.includes('team') && outbox2[0].pages.includes('settings'), 'the owner is exempt from the ceiling');
+  assert.ok(outbox2[0].actions.includes('cost.edit'), 'the owner keeps cost.edit');
+});
+
+test('loadTeamMemberIntoForm: loading an owner as admin is read-only — every field disabled, values shown', async () => {
+  const ctx = loadModules();
+  adminWorld(ctx);
+  ctx._els.tfMember = ctx._makeEl();
+  ctx._els.tfSaveBtn = ctx._makeEl();
+  ctx._els.tfMsg = ctx._makeEl();
+  seedTeamForm(ctx, { tfUid: Object.assign(ctx._makeEl(), { value: 'uid-owner' }) });
+  const team = vm.runInContext('App.team', ctx);
+  const res = await team.loadTeamMemberIntoForm();
+  assert.equal(res.ok, true);
+  assert.equal(res.mode, 'edit');
+  assert.equal(res.readOnly, true);
+  assert.equal(ctx._els.tfName.value, 'المالك', 'values still load for viewing');
+  assert.equal(ctx._els.tfRole.value, 'owner');
+  for (const id of ['tfMember', 'tfName', 'tfEmail', 'tfUid', 'tfRole', 'tfSaveBtn']) {
+    assert.equal(ctx._els[id].disabled, true, id + ' must be disabled in read-only mode');
+  }
+  for (const p of ALL_PAGES) assert.equal(ctx._els['tfPage_' + p].disabled, true, 'tfPage_' + p + ' disabled');
+  for (const a of ALL_ACTIONS) assert.equal(ctx._els['tfAction_' + a].disabled, true, 'tfAction_' + a + ' disabled');
+  // The same admin loading a sales-manager gets an editable form.
+  seedTeamForm(ctx, { tfUid: Object.assign(ctx._makeEl(), { value: 'uid-sm' }) });
+  ctx._els.tfMember = ctx._makeEl();
+  ctx._els.tfSaveBtn = ctx._makeEl();
+  const res2 = await team.loadTeamMemberIntoForm();
+  assert.equal(res2.ok, true);
+  assert.equal(res2.readOnly, false);
+  assert.equal(ctx._els.tfSaveBtn.disabled, false, 'the save button re-enables for an editable member');
+  assert.equal(ctx._els.tfName.disabled, false);
+  assert.equal(ctx._els.tfPage_team.disabled, false);
 });

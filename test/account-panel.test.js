@@ -40,14 +40,19 @@ test('modal: mAccount with editable name + phone, read-only email + role, live b
 });
 
 // ---- The chip renders from the per-account profile, avatar follows the name ----
+// 1.1.7: the chip uses the shared getDisplayName() accessor (same as
+// the account modal and the greeting) — fallback is the 'محمد'
+// default, never the email (B1/M1).
 test('renderStoreUserCard: reads the per-account profile, avatar follows the name', () => {
   assert.ok(html.includes('const prof=getAccProfile(email);'),
     'the chip must render from the per-account profile, not the raw email');
-  assert.ok(html.includes("$('sbUserName').textContent=prof.name||email;"),
-    'chip line 1 must show the display name (falling back to the email)');
+  assert.ok(html.includes('const name=getDisplayName(email);'),
+    'the chip must use the shared display-name accessor');
+  assert.ok(html.includes("$('sbUserName').textContent=name;"),
+    'chip line 1 must show the display name (falling back to محمد, never the email)');
   assert.ok(html.includes("$('sbUserPhone').textContent=prof.phone||'أضف رقم الموبايل';"),
     'chip line 2 must show the mobile, with a hint when none is saved yet');
-  assert.ok(html.includes("$('sbUserAv').textContent=(prof.name||email||'S').charAt(0).toUpperCase();"),
+  assert.ok(html.includes("$('sbUserAv').textContent=(name||'S').charAt(0).toUpperCase();"),
     'the avatar initial must follow the display name');
 });
 

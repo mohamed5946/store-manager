@@ -207,3 +207,31 @@ test('engine: last step finishes the tour', async () => {
   assert.equal(els.tourOverlay.classList.contains('hidden'), true);
   assert.equal(store[Tour.TOUR_KEY], '1');
 });
+
+// ---- 1.1.7 (b): the sidebar step must not loop on a full-height
+// target. #sb is exactly viewport-height, so a sub-pixel / zoom /
+// DPR rounding (bottom = innerHeight + 0.5) used to satisfy the old
+// scroll condition forever: scrollIntoView is a no-op on a target
+// that tall, and the 200ms reschedule ran forever. The fix skips the
+// scroll + reschedule when the target is fully visible within 1px,
+// and caps reschedules at 3 per step.
+test('engine: sidebar step with a fractional full-height rect never scrolls and never loops', async () => {
+  const { ctx, els } = makeWorld();
+  // The real trigger: #sb spans the viewport, bottom 0.5px past it.
+  els.sb.getBoundingClientRect = () => ({ top: 56, left: 0, width: 220, height: 744.5, bottom: 800.5, right: 220 });
+  vm.runInContext('startTour(true)', ctx);
+  await sleep(300);
+  vm.runInContext('tourNext()', ctx); // step 2: sidebar
+  await sleep(300);
+  assert.equal(els.tourTitle.textContent, 'القايمة الجانبية');
+  assert.equal(els.sb.scrollIntoViewCalled, 0, 'a fully-visible full-height target must not be scrolled');
+  // 600ms+ later (three old 200ms cycles): still no scroll and no
+  // repeated repositioning — the loop is closed, not just delayed.
+  await sleep(700);
+  assert.equal(els.sb.scrollIntoViewCalled, 0, 'no rescheduled scroll after 600ms+ on the same rect');
+  assert.equal(els.tourTitle.textContent, 'القايمة الجانبية', 'the step stays put');
+  // And the tour still walks on from step 2 to step 3.
+  vm.runInContext('tourNext()', ctx);
+  await sleep(300);
+  assert.equal(els.tourTitle.textContent, 'الشريط العلوي');
+});

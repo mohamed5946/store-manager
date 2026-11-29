@@ -900,3 +900,168 @@ test('per-collection sync times: renderSyncBadge shows the times line in the das
   assert.ok(det.textContent.includes('الطلبات'), 'the times line names the collections, got: ' + det.textContent);
   assert.ok(/\d{2}:\d{2}/.test(det.textContent), 'the times line shows HH:MM times, got: ' + det.textContent);
 });
+
+// ---- 1.1.7 (c): sync failures in the activity log + the badge ----
+// A failed pull / push / early return is a 'sync-failed' entry with
+// the step and the full message (not a bare "تعذرت المزامنة"), deduped
+// once per run; the badge shows the last error; a failure while
+// signed out is queued and flushed on sign-in.
+
+test('sync-failed: a failed pull logs the full error in the activity log, once per run', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)], failPull: true });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, false);
+  assert.ok(sync.getSyncStatus().lastError, 'the failure is recorded as the last error');
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
+  const entries = log.filter((e) => e.action === 'sync-failed' && e.detail.includes('pull'));
+  assert.equal(entries.length, 1, 'exactly one pull-failure entry per run, got: ' + JSON.stringify(log.map((e) => e.action + ':' + e.detail)));
+  assert.ok(entries[0].detail.includes('pull failed'), 'the entry carries the full error message');
+  // A second failing run logs once more — the dedup is per-run, not forever.
+  await sync.runSync({ sleep: NO_SLEEP });
+  const log2 = vm.runInContext('App.diagnostics.getLog()', ctx);
+  assert.equal(log2.filter((e) => e.action === 'sync-failed' && e.detail.includes('pull')).length, 2);
+});
+
+test('sync-failed: a failed push logs the reason at run level; the entry stays failed with its reason', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)], failPush: true });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.enqueueOutbox({ kind: 'order-status', orderId: 'o1', to: 'ready', from: 'new' });
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, false);
+  const kept = api._get().outbox;
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].state, 'failed');
+  assert.ok(kept[0].reason.includes('push failed'));
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
+  const pushEntries = log.filter((e) => e.action === 'sync-failed' && e.detail.includes('push'));
+  assert.equal(pushEntries.length, 1, 'one run-level push entry, got: ' + JSON.stringify(log.map((e) => e.action + ':' + e.detail)));
+  assert.ok(pushEntries[0].detail.includes('push failed'), 'the entry carries the failed reason');
+  assert.ok(log.some((e) => e.action === 'outbox-failed'), 'the per-entry outbox-failed record is still written');
+});
+
+test('no-connection: the return value is unchanged and the entry is queued while signed out', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  setFakes(ctx, api, undefined); // no StoreFB at all: signed out
+  const sync = vm.runInContext('App.sync', ctx);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, false);
+  assert.equal(res.step, 'no-connection');
+  assert.equal(vm.runInContext('App.diagnostics.getLog().length', ctx), 0, 'nothing lands in the log while signed out');
+  const pending = sync.getPendingSyncLogs();
+  assert.equal(pending.length, 1, 'the failure is queued, not lost');
+  assert.equal(pending[0].action, 'sync-failed');
+  assert.ok(pending[0].detail.includes('no-connection'));
+});
+
+test('no-fetch: a connected store without fetch methods logs the reason and keeps its return value', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = { state: { connected: true, user: { email: 'owner@test', uid: 'uid-owner' } } };
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, false);
+  assert.equal(res.step, 'no-fetch');
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
+  const entries = log.filter((e) => e.action === 'sync-failed' && e.detail.includes('no-fetch'));
+  assert.equal(entries.length, 1, 'the no-fetch reason is logged once, got: ' + JSON.stringify(log.map((e) => e.action + ':' + e.detail)));
+});
+
+test('guardrail-hit is still logged (regression lock)', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)], readsToday: 40001 });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.guardrailHit, true);
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
+  assert.ok(log.some((e) => e.action === 'guardrail-hit'), 'the guardrail trip is in the log, got: ' + JSON.stringify(log.map((e) => e.action)));
+});
+
+test('in-progress is not logged as a sync failure', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  const p1 = sync.manualSync({ sleep: NO_SLEEP });
+  const p2 = await sync.manualSync({ sleep: NO_SLEEP });
+  assert.equal(p2.step, 'in-progress');
+  await p1;
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
+  assert.equal(log.filter((e) => e.action === 'sync-failed').length, 0, 'in-progress must never read as a failure');
+});
+
+test('syncBadgeHtml: the last error shows escaped, truncated to 120 chars, on its own line under the stale line', () => {
+  const ctx = loadModules();
+  const sync = vm.runInContext('App.sync', ctx);
+  const html = sync.syncBadgeHtml({ stale: true, partial: false, backlog: 0, lastError: 'pull failed' });
+  assert.ok(html.includes('آخر خطأ'), 'the error line renders');
+  assert.ok(html.includes('pull failed'), 'the error text renders');
+  assert.ok(html.indexOf('قديمة') < html.indexOf('آخر خطأ'), 'the stale line sits above the error line');
+  // HTML in the message is escaped, never executed; a long message is cut at 120 chars.
+  const nasty = '<script>alert(1)</script>' + 'x'.repeat(200);
+  const html2 = sync.syncBadgeHtml({ stale: false, partial: false, backlog: 0, lastError: nasty });
+  assert.ok(!html2.includes('<script>'), 'no live markup from the error text');
+  assert.ok(html2.includes('&lt;script&gt;'), 'the message is escaped');
+  assert.ok(html2.includes('…'), 'the long message is truncated with an ellipsis');
+  assert.ok(!html2.includes('x'.repeat(150)), 'the tail of the long message is cut');
+  assert.ok(html2.includes('x'.repeat(90)), 'the head of the message survives the cut');
+  // Fresh + no error still shows no badge.
+  assert.equal(sync.syncBadgeHtml({ stale: false, partial: false, backlog: 0, lastError: null }), '');
+});
+
+test('signed-out fallback: a queued sync failure lands in the log after sign-in', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  setFakes(ctx, api, undefined); // signed out
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(sync.getPendingSyncLogs().length, 1, 'the failure is queued, not lost');
+  assert.equal(vm.runInContext('App.diagnostics.getLog().length', ctx), 0, 'nothing in the log yet');
+  // Sign in: the connected state change flushes the queue.
+  const fb = makeFakeFb({ orders: [] });
+  const sub = () => () => {};
+  Object.assign(fb, {
+    subscribeTemplates: sub, subscribeFeedback: sub, subscribeTeam: sub,
+    subscribeDrafts: sub, subscribeGovernorates: sub, subscribeDeletionConfig: sub,
+    subscribeQuota: sub, subscribeAttempts: sub, subscribeShippingCompanies: sub,
+    subscribeCategories: sub, subscribeWebsiteSettings: sub,
+    subscribeActiveTemplate: sub, subscribeActiveTemplatePointer: sub,
+  });
+  setFakes(ctx, api, fb);
+  ctx.$ = () => null;
+  vm.runInContext(`enterProgram = function(){}; startLiveListeners = function(){}; rStoreOrders = function(){}; rStoreTemplates = function(){}; rStoreFeedback = function(){}; rIncompleteOrders = function(){}; renderDraftFunnel = function(){}; runDraftDeletion = function(){};`, ctx);
+  vm.runInContext('App.sync.onStoreStateChange({ connected: true })', ctx);
+  assert.equal(sync.getPendingSyncLogs().length, 0, 'the queue drains on sign-in');
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
+  assert.ok(log.some((e) => e.action === 'sync-failed' && e.detail.includes('no-connection')), 'the queued failure is in the activity log after sign-in, got: ' + JSON.stringify(log.map((e) => e.action + ':' + e.detail)));
+});
+
+test('role-edit rejected by the server (permission-denied) fails the entry and logs outbox-failed', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [] });
+  fb.updateAdminRole = async () => { throw new Error('permission-denied'); };
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  await sync.enqueueOutbox({ kind: 'role-edit', uid: 'u1', role: 'sales-manager', pages: ['orders'], actions: ['orders.view'], name: 'أحمد', email: 'ahmed@store.test' });
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, false);
+  const kept = api._get().outbox;
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].state, 'failed');
+  assert.ok(kept[0].reason.includes('permission-denied'), 'the reason names the denial, got: ' + kept[0].reason);
+  const log = vm.runInContext('App.diagnostics.getLog()', ctx);
+  assert.ok(log.some((e) => e.action === 'outbox-failed'), 'the rejection is in the activity log');
+});

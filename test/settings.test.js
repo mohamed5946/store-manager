@@ -183,6 +183,11 @@ test('governorates render: 27 checkboxes with the active count; no saved doc fal
   assert.equal(ctx._els.govStatus.textContent, '27 مفعّلة من 27');
   assert.equal((ctx._els.govList.innerHTML.match(/type="checkbox"/g) || []).length, 27, 'one checkbox per governorate');
   assert.equal((ctx._els.govList.innerHTML.match(/ checked/g) || []).length, 27, 'all active by default');
+  // 1.1.7 (a): every checkbox renders through the .cbx component —
+  // the label carries class="cbx" and the input is directly followed
+  // by the .cbx-box span the CSS keys on (:checked + .cbx-box).
+  assert.equal((ctx._els.govList.innerHTML.match(/class="cbx"/g) || []).length, 27, 'one .cbx label per governorate');
+  assert.equal((ctx._els.govList.innerHTML.match(/<span class="cbx-box">✓<\/span>/g) || []).length, 27, 'one .cbx-box per checkbox');
 });
 
 test('governorates render: a saved doc drives the checkboxes and the count', () => {
@@ -197,6 +202,9 @@ test('governorates render: a saved doc drives the checkboxes and the count', () 
   assert.equal((ctx._els.govList.innerHTML.match(/type="checkbox"/g) || []).length, 3);
   assert.equal((ctx._els.govList.innerHTML.match(/ checked/g) || []).length, 2);
   assert.ok(ctx._els.govList.innerHTML.includes('data-gov="cairo"'), 'checkboxes carry the governorate id');
+  // 1.1.7 (a): .cbx markup on a saved doc too.
+  assert.equal((ctx._els.govList.innerHTML.match(/class="cbx"/g) || []).length, 3, 'one .cbx label per row');
+  assert.equal((ctx._els.govList.innerHTML.match(/<span class="cbx-box">✓<\/span>/g) || []).length, 3, 'one .cbx-box per checkbox');
 });
 
 test('governorates save: persists the checkbox state and logs only the changed governorate (write-through)', async () => {
