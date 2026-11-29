@@ -18,12 +18,12 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
 // All real pages in the app, from the page containers.
 const pageIds = [...new Set([...html.matchAll(/id="pg-([a-z-]+)"/g)].map((m) => m[1]))];
 
-test('tour inventory: the app really has 20 pages', () => {
-  assert.equal(pageIds.length, 20);
+test('tour inventory: the app really has 23 pages', () => {
+  assert.equal(pageIds.length, 23);
   for (const p of ['dashboard', 'sales', 'customers', 'orders', 'incomplete', 'templates',
     'feedback', 'website-products', 'website-categories', 'website-homepage',
     'website-preview', 'purchases', 'suppliers', 'inventory',
-    'returns', 'profits', 'expenses', 'settings', 'activitylog', 'team']) {
+    'returns', 'profits', 'debts', 'expenses', 'settings', 'updates', 'activitylog', 'team', 'shortcuts']) {
     assert.ok(pageIds.includes(p), 'missing page ' + p);
   }
 });
@@ -32,12 +32,20 @@ test('tour steps cover EVERY page exactly once, plus chrome steps', () => {
   const covered = Tour.TOUR_STEPS.map((s) => s.page);
   for (const p of pageIds) {
     if (p === 'dashboard') continue; // chrome steps reuse it — checked below
+    // 1.1.8 item 14: the shortcuts page has no tour step in v1 (a
+    // reference page, not part of the daily flow) — deliberate, not
+    // an oversight, so the coverage check skips it.
+    if (p === 'shortcuts') continue;
+    // 1.1.8 item 22: the updates page has no tour step in v1 (one
+    // card + one button — self-explanatory) — deliberate, same as
+    // shortcuts above.
+    if (p === 'updates') continue;
     const n = covered.filter((x) => x === p).length;
     assert.equal(n, 1, 'page ' + p + ' covered ' + n + ' times, expected 1');
   }
   // Chrome steps (welcome / sidebar / top bar / stats / FAB / done) reuse dashboard.
   assert.equal(covered.filter((x) => x === 'dashboard').length, 6);
-  assert.equal(Tour.TOUR_STEPS.length, 25);
+  assert.equal(Tour.TOUR_STEPS.length, 26);
 });
 
 test('every step has a real target: page exists, selector id exists in index.html', () => {

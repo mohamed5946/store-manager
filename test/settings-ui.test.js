@@ -12,9 +12,17 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 
 function settingsSection() {
   const start = html.indexOf('<div id="pg-settings"');
-  const end = html.indexOf('<div id="pg-activitylog"');
+  const end = html.indexOf('<div id="pg-updates"');
   assert.ok(start !== -1, '#pg-settings must exist');
-  assert.ok(end > start, '#pg-activitylog must follow #pg-settings');
+  assert.ok(end > start, '#pg-updates must follow #pg-settings');
+  return html.slice(start, end);
+}
+
+function updatesSection() {
+  const start = html.indexOf('<div id="pg-updates"');
+  const end = html.indexOf('<div id="pg-activitylog"');
+  assert.ok(start !== -1, '#pg-updates must exist');
+  assert.ok(end > start, '#pg-activitylog must follow #pg-updates');
   return html.slice(start, end);
 }
 
@@ -32,15 +40,15 @@ const EXPECTED_SELECTS = [
   'quotaCutoff', 'actUserFilter', 'pUn', 'qCust', 'qValidity',
   'qDiscType', 'sCust', 'sPaySt', 'sDiscType', 'puSup', 'ordCust',
   'ordSaleLink', 'ordShipCo', 'ordStat', 'wpCat', 'retTp', 'retPty',
-  'expCat',
+  'expCat', 'phFieldFilter', 'debtFilter',
 ];
 
 test('settings cards are full-width: no max-width:500px left in #pg-settings', () => {
   const section = settingsSection();
   assert.ok(!section.includes('max-width:500px'),
     'a max-width:500px cap is still in #pg-settings');
-  assert.equal((section.match(/<div class="cd"/g) || []).length, 8,
-    'the 8 settings cards are still there, uncapped');
+  assert.equal((section.match(/<div class="cd"/g) || []).length, 9,
+    'the 9 settings cards are still there, uncapped');
 });
 
 test('out-of-scope caps are untouched: the .md modal keeps max-width:500px', () => {
@@ -71,7 +79,7 @@ test('the 10 settings buttons carry .btn-3d (8x btn-p + 2x btn-g)', () => {
     ['saveDeletionSettings()', 'btn-p'],
     ['renderDeletionSettings()', 'btn-g'],
     ['saveQuotaSettings()', 'btn-p'],
-    ['checkForUpdate()', 'btn-p'],
+    ["nav('updates')", 'btn-p'],
     ['startTour(true)', 'btn-p'],
   ];
   for (const [onclick, base] of targets) {
@@ -89,9 +97,19 @@ test('excluded buttons do NOT carry .btn-3d', () => {
     const tag = buttonTag(section, onclick);
     assert.ok(!tag.includes('btn-3d'), 'logo button ' + onclick + ' must stay btn-sm, got: ' + tag);
   }
-  const dl = section.match(/<button[^>]*id="updDlBtn"[^>]*>/);
-  assert.ok(dl, 'updDlBtn must exist');
-  assert.ok(!dl[0].includes('btn-3d'), 'hidden updDlBtn must not carry btn-3d, got: ' + dl[0]);
+  // The update controls moved to the updates page (item 22): the
+  // settings card is a shortcut only, and updDlBtn is the full-width
+  // primary button on the updates page.
+  assert.ok(!section.includes('id="updDlBtn"'), 'updDlBtn must not stay in #pg-settings');
+  assert.ok(!section.includes('id="updCheckBtn"'), 'updCheckBtn must not stay in #pg-settings');
+  const upd = updatesSection();
+  const dl = upd.match(/<button[^>]*id="updDlBtn"[^>]*>/);
+  assert.ok(dl, 'updDlBtn must exist on the updates page');
+  assert.ok(dl[0].includes('btn-3d'), 'updDlBtn is the full-width primary update button, got: ' + dl[0]);
+  assert.ok(dl[0].includes('width:100%'), 'updDlBtn spans the card, got: ' + dl[0]);
+  assert.ok(upd.includes('id="updCheckBtn"'), 'updCheckBtn (re-check) lives on the updates page');
+  assert.ok(upd.includes('id="updBrowserBtn"'), 'updBrowserBtn (browser download) lives on the updates page');
+  assert.ok(upd.includes('id="updBarWrap"'), 'the progress bar lives on the updates page');
   const csv = html.match(/<button[^>]*onclick="exportActLogCSV\(\)"[^>]*>/);
   assert.ok(csv, 'activity-log export button must exist');
   assert.ok(!csv[0].includes('btn-3d'), 'exportActLogCSV is in #pg-activitylog, out of scope, got: ' + csv[0]);
@@ -105,11 +123,11 @@ test('menus.js loads after core.js and before waybill-data.js', () => {
   assert.ok(core < menus && menus < waybill, 'order must be core.js → menus.js → waybill-data.js');
 });
 
-test('all 29 static selects exist (the auto-scan inventory)', () => {
+test('all 31 static selects exist (the auto-scan inventory)', () => {
   const found = [...html.matchAll(/<select[^>]*\bid="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(found.slice().sort(), EXPECTED_SELECTS.slice().sort(),
     'static select ids must match the draft checklist, got: ' + found.join(','));
-  assert.equal(found.length, 29, '29 static selects (line 1210 holds two)');
+  assert.equal(found.length, 31, '31 static selects (line 1210 holds two)');
 });
 
 test('menus CSS contract: classes, tokens, z-index 9500, long-list scrolling', () => {

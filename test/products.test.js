@@ -11,7 +11,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'price-history'];
 
 function makeWorld() {
   const store = {};
@@ -72,12 +72,12 @@ test('App.products exists with its named functions after load', () => {
   const ctx = loadModules();
   const products = vm.runInContext('App.products', ctx);
   assert.equal(typeof products, 'object', 'App.products must exist');
-  for (const fn of ['render', 'openProduct', 'editProduct', 'saveProduct', 'deleteProduct', 'renderStoreLowStock', 'renderWebsiteProducts', 'openWebProduct', 'editWebProduct', 'saveWebProduct', 'toggleFeatured', 'deleteWebProduct', 'renderWebsiteCategories', 'openWebCategory', 'editWebCategory', 'saveWebCategory', 'deleteWebCategory', 'renderWebsiteSettings', 'saveWebsiteHomepage', 'renderPromoEndDates', 'setPromoEndDate', 'renderStoreTemplates', 'activateStoreTemplate', 'rollbackStoreTemplate', 'validateStoreTemplate', 'moveTemplateToPreview', 'approveStoreTemplate', 'draftStoreTemplate', 'retireStoreTemplate', 'openTemplatePreview', 'openSelectedTemplatePreview', 'reloadWebsitePreview', 'uploadToCloudinary', 'updateStockBadge', 'checkStock']) {
+  for (const fn of ['render', 'openProduct', 'editProduct', 'saveProduct', 'deleteProduct', 'renderStoreLowStock', 'renderWebsiteProducts', 'openWebProduct', 'editWebProduct', 'saveWebProduct', 'toggleFeatured', 'deleteWebProduct', 'renderWebsiteCategories', 'openWebCategory', 'editWebCategory', 'saveWebCategory', 'deleteWebCategory', 'renderWebsiteSettings', 'saveWebsiteHomepage', 'renderPromoEndDates', 'setPromoEndDate', 'renderStoreTemplates', 'activateStoreTemplate', 'rollbackStoreTemplate', 'validateStoreTemplate', 'moveTemplateToPreview', 'approveStoreTemplate', 'draftStoreTemplate', 'retireStoreTemplate', 'openTemplatePreview', 'openSelectedTemplatePreview', 'reloadWebsitePreview', 'uploadToCloudinary', 'updateStockBadge', 'checkStock', 'productImageUrl', 'isValidProductImageUrl']) {
     assert.equal(typeof products[fn], 'function', 'App.products.' + fn + ' must be a function');
   }
 });
 
-// ---- 1.1.6 Task 4b: cost-column gating on the products page ----
+// ---- Cost-column gating on the products page ----
 // No cost.view → no cost column (cells + header) and no cost value
 // anywhere in the rendered rows; with cost.view everything shows.
 function seedRProdsWorld(ctx) {
@@ -134,7 +134,7 @@ test('rProds: empty-state colspan follows the cost column (9 with, 8 without)', 
   assert.ok(w.pList.innerHTML.includes('colspan="8"'), 'without cost: 8 columns, got: ' + w.pList.innerHTML);
 });
 
-// ---- 1.1.6 Task 4c: website-product edit modal cost gating ----
+// ---- Website-product edit modal cost gating ----
 // Without cost.view the modal shows no cost field (the row is
 // hidden, the input is blank) and saving an edit keeps the recorded
 // cost — it must never be wiped to 0 by the blanked field. The
@@ -323,4 +323,279 @@ test('saveWebProduct: owner new product without stock still stamps productCosts,
   assert.ok(write, 'the save went through');
   assert.equal(write.writes['productCosts/wp-new'].costPrice, 40, 'productCosts is stamped even with no stock given');
   assert.equal(write.writes['inventory/wp-new'], undefined, 'no inventory doc is created — the create rule requires stock + reserved ints');
+});
+
+// ---- 1.1.8 item 17: saveWebProduct passes oldValues, and
+// costPrice never enters sensitive['products/'+id] ----
+test('saveWebProduct: oldValues carries the old price/base/cost and sensitive products has no costPrice', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  vm.runInContext(`$('wpName').value = 'لمبة'; $('wpPrice').value = '120'; $('wpCost').value = '80';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  const write = w.getLastWrite();
+  assert.ok(write, 'the save went through');
+  assert.ok(write.oldValues, 'oldValues is passed at all');
+  assert.equal(write.oldValues['products/wp1'].price, 100, 'the old price is the pre-edit one');
+  assert.equal(write.oldValues['products/wp1'].basePrice, null, 'the old base price is the pre-edit one');
+  assert.equal(Object.keys(write.oldValues['products/wp1']).length, 2, 'oldValues for the product carries exactly price + basePrice');
+  assert.equal(write.oldValues['inventory/wp1'].costPrice, 60, 'the old cost comes from the inventory record');
+  assert.equal(write.oldValues['productCosts/wp1'].costPrice, 60);
+  assert.equal(write.sensitive['products/wp1'].costPrice, undefined, 'costPrice must never be recorded against the products doc');
+  assert.equal(write.sensitive['productCosts/wp1'].costPrice, 80, 'the new cost is still recorded where it is actually written');
+  assert.equal(write.sensitive['inventory/wp1'].costPrice, 80);
+});
+
+test('saveWebProduct: a price change also records a price-history row', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  const appended = [];
+  ctx.window.api = { appendPriceHistory: async (e) => { appended.push(e); return { ok: true, total: appended.length }; } };
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  vm.runInContext(`$('wpName').value = 'لمبة'; $('wpPrice').value = '120'; $('wpCost').value = '80';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  assert.ok(w.getLastWrite(), 'the save went through');
+  assert.equal(appended.length, 2, 'price + cost rows, basePrice null→null records nothing, got: ' + JSON.stringify(appended));
+  const priceRow = appended.find((r) => r.field === 'price');
+  assert.equal(priceRow.from, 100);
+  assert.equal(priceRow.to, 120);
+  assert.equal(priceRow.source, 'website-product');
+  const costRow = appended.find((r) => r.field === 'costPrice');
+  assert.equal(costRow.from, 60);
+  assert.equal(costRow.to, 80);
+});
+
+// ---- 1.1.8 item 18: the order button shows on low rows only ----
+test('rProds: the order-from-supplier button shows only on low-stock rows', () => {
+  const ctx = loadModules();
+  const w = seedRProdsWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext('App.products.render()', ctx);
+  assert.ok(w.pList.innerHTML.includes(`orderFromSupplier('p2','local')`), 'the low row (stock 2 ≤ 5) has the button, got: ' + w.pList.innerHTML);
+  assert.ok(!w.pList.innerHTML.includes(`orderFromSupplier('p1','local')`), 'the healthy row (stock 10) has no button');
+});
+
+test('rStoreLowStock: every low store row has an order-from-supplier button', () => {
+  const ctx = loadModules();
+  const body = { innerHTML: '' };
+  const countEl = { textContent: '' };
+  ctx.$ = (id) => (id === 'storeLowStockBody' ? body : id === 'storeLowStockCount' ? countEl : null);
+  ctx.escHtml = (s) => String(s == null ? '' : s);
+  ctx.window.StoreFB = { state: { connected: true } };
+  ctx.window.StoreFBFactory = { lowStockProducts: () => [{ id: 'wp1', name: 'لمبة', stock: 2, reserved: 0, available: 2, minStock: 10 }] };
+  vm.runInContext(`storeProducts = [{ id: 'wp1', name: 'لمبة', minStock: 10 }]; storeInventoryMap = { wp1: { stock: 2, reserved: 0 } };`, ctx);
+  vm.runInContext('App.products.renderStoreLowStock()', ctx);
+  assert.ok(body.innerHTML.includes(`orderFromSupplier('wp1','store')`), 'the store low row has the button, got: ' + body.innerHTML);
+  assert.ok(body.innerHTML.includes('اطلب من المورد'), 'the button is labelled in Arabic');
+});
+
+// ---- 1.1.8 item 9d: the product image field never shows
+// "[object Object]" — one extractor + a save guard (D9). The real
+// images[0] shape in Firestore is UNVERIFIED (Q9), so every
+// plausible object key is covered defensively.
+test('productImageUrl: string imageUrl, images[0] string, and every object key', () => {
+  const ctx = loadModules();
+  const p = vm.runInContext('App.products', ctx);
+  assert.equal(p.productImageUrl({ imageUrl: 'https://x/y.jpg' }), 'https://x/y.jpg');
+  assert.equal(p.productImageUrl({ images: ['https://x/a.jpg'] }), 'https://x/a.jpg');
+  assert.equal(p.productImageUrl({ images: [{ url: 'https://x/u.jpg' }] }), 'https://x/u.jpg');
+  assert.equal(p.productImageUrl({ images: [{ src: 'https://x/s.jpg' }] }), 'https://x/s.jpg');
+  assert.equal(p.productImageUrl({ images: [{ downloadURL: 'https://x/d.jpg' }] }), 'https://x/d.jpg');
+  assert.equal(p.productImageUrl({ images: [{ imageUrl: 'https://x/i.jpg' }] }), 'https://x/i.jpg');
+  assert.equal(p.productImageUrl({ imageUrl: { url: 'https://x/o.jpg' } }), 'https://x/o.jpg');
+  assert.equal(p.productImageUrl({ images: [{}] }), '');
+  assert.equal(p.productImageUrl({ images: [42] }), '');
+  assert.equal(p.productImageUrl({}), '');
+  assert.equal(p.productImageUrl(null), '');
+  assert.equal(p.isValidProductImageUrl(''), true, 'empty is allowed (no image)');
+  assert.equal(p.isValidProductImageUrl('https://x/y.jpg'), true);
+  assert.equal(p.isValidProductImageUrl('data:image/png;base64,AAA'), true);
+  assert.equal(p.isValidProductImageUrl('[object Object]'), false);
+  assert.equal(p.isValidProductImageUrl('ftp://x/y.jpg'), false);
+  assert.equal(p.isValidProductImageUrl('not a url'), false);
+});
+
+test('editWebProduct: an images[0] object fills the image field with its URL, never "[object Object]"', () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext(`storeProducts = [
+    { id: 'wp2', name: 'سلك', price: 50, basePrice: null, costPrice: 30, description: '', categoryId: 'c1', imageUrl: '', images: [{ downloadURL: 'https://cdn/x/s.jpg' }], featured: false, minStock: 5 },
+  ]; storeInventoryMap = { wp2: { stock: 3, reserved: 0, costPrice: 30 } };`, ctx);
+  vm.runInContext(`App.products.editWebProduct('wp2')`, ctx);
+  assert.equal(w.els.wpImg.value, 'https://cdn/x/s.jpg');
+  assert.ok(w.els.wpImgPreview.innerHTML.includes('https://cdn/x/s.jpg'), 'the preview shows the extracted URL');
+});
+
+test('saveWebProduct: a corrupt image value refuses the save and writes nothing', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  vm.runInContext(`$('wpName').value = 'لمبة'; $('wpPrice').value = '100'; $('wpImg').value = '[object Object]';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  assert.equal(w.getLastWrite(), null, 'no auditedWrite for a corrupt image value');
+});
+
+test('saveWebProduct: a valid https image URL saves with imageUrl', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+  vm.runInContext(`App.products.editWebProduct('wp1')`, ctx);
+  vm.runInContext(`$('wpName').value = 'لمبة'; $('wpPrice').value = '100'; $('wpImg').value = 'https://cdn/x/l.jpg';`, ctx);
+  await vm.runInContext('App.products.saveWebProduct()', ctx);
+  const write = w.getLastWrite();
+  assert.ok(write, 'the save went through');
+  assert.equal(write.writes['products/wp1'].imageUrl, 'https://cdn/x/l.jpg');
+});
+
+// ---- B1 (critic fix round): oldValues must never carry undefined ----
+// The real Firestore SDK rejects a whole batch.set when ANY value
+// is `undefined` — so a new product (no old stock / cost) and an
+// edit of a product without basePrice used to fail every time as
+// owner. The fix strips undefined keys from oldValues in
+// saveWebProduct (js/products.js, C10). These two tests run the
+// write through the REAL StoreFB.auditedWrite against a fake
+// Firestore whose batch.set rejects undefined exactly like the
+// SDK — not through the record-only stub the other modal tests
+// use. If the strip regresses, the save toasts the SDK error
+// instead of 'تم حفظ المنتج' and no audit doc lands.
+const RealStoreFB = require(path.join(ROOT, 'firebase-store.js'));
+const B1_CONFIG = { apiKey: 'test', authDomain: 'test', projectId: 'store-3384c' };
+
+function sdkStrictFakeFirebase() {
+  const store = { 'admins/uid-owner': { role: 'owner' } };
+  let autoId = 0;
+  function assertNoUndefined(v, at) {
+    if (v === undefined) throw new Error('Unsupported field value: undefined (found at ' + at + ')');
+    if (v && typeof v === 'object') {
+      Object.keys(v).forEach((k) => assertNoUndefined(v[k], at + '.' + k));
+    }
+  }
+  function docRef(coll, id) {
+    // Like the SDK, doc() with no id auto-generates one (auditedWrite
+    // relies on it: the audit doc id IS the operationId).
+    if (id === undefined || id === null) id = 'auto_' + (++autoId);
+    return {
+      id, path: coll + '/' + id,
+      get: async () => {
+        const data = store[coll + '/' + id];
+        return { exists: data !== undefined, id, data: () => (data ? { ...data } : undefined) };
+      },
+      set: async (data, opts) => {
+        const key = coll + '/' + id;
+        const next = (opts && opts.merge) ? { ...(store[key] || {}) } : {};
+        Object.keys(data || {}).forEach((k) => { next[k] = data[k]; });
+        store[key] = next;
+      },
+    };
+  }
+  const db = {
+    collection: (name) => ({ doc: (id) => docRef(name, id) }),
+    batch: () => {
+      const ops = [];
+      return {
+        set: (ref, data, opts) => { assertNoUndefined(data, ref.path); ops.push({ ref, data, opts }); },
+        commit: async () => {
+          ops.forEach((o) => {
+            const key = o.ref.path;
+            const next = (o.opts && o.opts.merge) ? { ...(store[key] || {}) } : {};
+            Object.keys(o.data).forEach((k) => { next[k] = o.data[k]; });
+            store[key] = next;
+          });
+        },
+      };
+    },
+  };
+  const fake = {
+    apps: [],
+    initializeApp: () => ({}),
+    auth: () => ({
+      currentUser: { uid: 'uid-owner', email: 'owner@store.test' },
+      onAuthStateChanged: (cb) => { cb({ uid: 'uid-owner', email: 'owner@store.test' }); return () => {}; },
+      setPersistence: async () => {},
+    }),
+    firestore: Object.assign(() => db, {
+      FieldValue: { serverTimestamp: () => ({ __serverTimestamp: true }), delete: () => ({ __delete: true }) },
+    }),
+    functions: () => ({ httpsCallable: () => async () => ({ data: { ok: true } }) }),
+  };
+  return { fake, store };
+}
+
+async function seedRealFbWorld(ctx) {
+  const { fake, store } = sdkStrictFakeFirebase();
+  const fb = RealStoreFB.create(fake, B1_CONFIG);
+  const prevLs = global.localStorage;
+  global.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  const ok = await fb.init();
+  assert.ok(ok, 'the real StoreFB must init against the fake');
+  assert.ok(fb.state.connected, 'the owner session must be connected');
+  assert.equal(fb.state.role, 'owner');
+  ctx.window.StoreFB = fb;
+  return { fb, store, prevLs };
+}
+
+function assertNoUndefinedDeep(v, at) {
+  if (v === undefined) assert.fail('undefined value at ' + at);
+  if (v && typeof v === 'object') {
+    Object.keys(v).forEach((k) => assertNoUndefinedDeep(v[k], at + '.' + k));
+  }
+}
+
+test('saveWebProduct (B1): creating a new product as owner succeeds — no undefined oldValues', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  const toasts = [];
+  ctx.toast = (msg, kind) => { toasts.push({ msg, kind }); };
+  const { store, prevLs } = await seedRealFbWorld(ctx);
+  try {
+    vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+    vm.runInContext(`storeProducts = []; storeInventoryMap = {}; storeCategories = [];`, ctx);
+    vm.runInContext(`App.products.openWebProduct()`, ctx);
+    vm.runInContext(`$('wpName').value = 'لمبة جديدة'; $('wpPrice').value = '100';`, ctx);
+    await vm.runInContext('App.products.saveWebProduct()', ctx);
+    assert.ok(toasts.some((t) => t.msg === 'تم حفظ المنتج'), 'the save must succeed, got toasts: ' + JSON.stringify(toasts));
+    const auditKeys = Object.keys(store).filter((k) => k.startsWith('audit/'));
+    assert.equal(auditKeys.length, 1, 'exactly one audit doc was written');
+    assertNoUndefinedDeep(store[auditKeys[0]], 'audit doc');
+    const prodKeys = Object.keys(store).filter((k) => k.startsWith('products/'));
+    assert.equal(prodKeys.length, 1, 'the product doc was written');
+    assert.equal(store[prodKeys[0]].name, 'لمبة جديدة');
+  } finally {
+    global.localStorage = prevLs;
+  }
+});
+
+test('saveWebProduct (B1): editing a product without basePrice or recorded cost succeeds', async () => {
+  const ctx = loadModules();
+  const w = seedWpModalWorld(ctx);
+  const toasts = [];
+  ctx.toast = (msg, kind) => { toasts.push({ msg, kind }); };
+  const { store, prevLs } = await seedRealFbWorld(ctx);
+  try {
+    vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
+    // wp2 has NO basePrice field at all and NO costPrice anywhere
+    // (neither on the product nor in inventory) — the exact shape
+    // the critic reproduced.
+    vm.runInContext(`storeProducts = [
+      { id: 'wp2', name: 'سلك', price: 50, description: '', categoryId: 'c1', imageUrl: '', images: [], featured: false, minStock: 5 },
+    ];
+    storeInventoryMap = { wp2: { stock: 10, reserved: 0 } };
+    storeCategories = [];`, ctx);
+    vm.runInContext(`App.products.editWebProduct('wp2')`, ctx);
+    vm.runInContext(`$('wpName').value = 'سلك'; $('wpPrice').value = '60';`, ctx);
+    await vm.runInContext('App.products.saveWebProduct()', ctx);
+    assert.ok(toasts.some((t) => t.msg === 'تم حفظ المنتج'), 'the save must succeed, got toasts: ' + JSON.stringify(toasts));
+    const auditKeys = Object.keys(store).filter((k) => k.startsWith('audit/'));
+    assert.equal(auditKeys.length, 1, 'exactly one audit doc was written');
+    assertNoUndefinedDeep(store[auditKeys[0]], 'audit doc');
+    const audit = store[auditKeys[0]];
+    assert.equal(audit.newValuesByDoc['products/wp2'].price, 60, 'the new price is audited');
+    assert.equal(store['products/wp2'].price, 60, 'the product doc was updated');
+  } finally {
+    global.localStorage = prevLs;
+  }
 });

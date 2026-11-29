@@ -11,7 +11,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
 
 function makeWorld() {
   const store = {};
@@ -77,7 +77,7 @@ test('App.sales exists with its named functions after load', () => {
   }
 });
 
-// ---- Task 2: COD debt lifecycle ----
+// ---- COD debt lifecycle ----
 // A delivered-but-unpaid COD sale is a debt row: created -> paid |
 // partially-paid | written-off (owner action, reason, logged);
 // cancellation after delivery voids it with a reversing entry.
@@ -172,7 +172,7 @@ test('COD debts persist across load/save', () => {
   assert.equal(back[0].state, 'created');
 });
 
-// ---- 1.1.6 Task 4c: cost gating in calcPr reports ----
+// ---- Cost gating in calcPr reports ----
 // Without cost.view no cost/profit figure appears in any calcPr
 // report — the cards, the donut, the per-product table, the store
 // box, and the monthly table. Revenue and expenses still show, and
@@ -297,7 +297,7 @@ test('renderStoreProfit: cost.view → store cost + gross show', () => {
   assert.ok(els.storeProfitBody.innerHTML.includes('C200'), 'store gross shows');
 });
 
-// ---- 1.1.6 Task 4d: cost gating on the dashboard ----
+// ---- Cost gating on the dashboard ----
 // The dashboard net-profit card is cost-derived (net = revenue -
 // COGS - expenses): a shown net would let the cost be derived
 // (cost = revenue - expenses - net). Without cost.view the card
@@ -443,4 +443,173 @@ test('calcPr: coverage line warns when the range starts before the 90-day cache 
   els.prFrom.value = old.getFullYear() + '-' + p(old.getMonth() + 1) + '-' + p(old.getDate());
   vm.runInContext('App.sales.calculateProfit()', ctx);
   assert.ok(els.prCoverage.textContent.includes('مش في النسخة المحفوظة'), 'a range older than the cache window warns, got: ' + els.prCoverage.textContent);
+});
+
+// ---- 1.1.8 items 5, 7: returned orders void COD debts like cancelled ones ----
+test('buildCodDebts transitions: returned-after-delivery -> voided with its own note', () => {
+  const ctx = loadModules();
+  const s = vm.runInContext('App.sales', ctx);
+  const stored = s.buildCodDebts(codFeed(), []);
+  const retFeed = { projected: [], excluded: [{ orderId: 'ORD-A', reason: 'returned' }] };
+  const afterReturn = s.buildCodDebts(retFeed, stored);
+  assert.equal(afterReturn.length, 1, 'the voided row is kept, with its history');
+  assert.equal(afterReturn[0].state, 'voided');
+  const rev = afterReturn[0].history[afterReturn[0].history.length - 1];
+  assert.equal(rev.type, 'void');
+  assert.equal(rev.amount, -230, 'reversing entry, linked to the original order');
+  assert.equal(rev.note, 'returned after delivery', 'the note names the return, not a cancel');
+  // The cancelled note is unchanged for cancelled orders.
+  const stored2 = s.buildCodDebts(codFeed(), []);
+  const cancFeed = { projected: [], excluded: [{ orderId: 'ORD-A', reason: 'cancelled' }] };
+  const afterCancel = s.buildCodDebts(cancFeed, stored2);
+  const rev2 = afterCancel[0].history[afterCancel[0].history.length - 1];
+  assert.equal(rev2.note, 'cancelled after delivery');
+});
+
+// ---- 1.1.8 items 5, 7: the returns page and today's revenue, rendered ----
+// The plain loadModules() world has no $ and no core.js, so these tests
+// use a DOM-backed world (cached stub elements, stubbed timers) that
+// loads the modules in browser order, core.js last.
+const DOM_MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'returns', 'team', 'settings', 'diagnostics', 'auth', 'core'];
+function loadDomWorld() {
+  const store = {};
+  const localStorage = {
+    getItem: (k) => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+  };
+  const makeEl = () => ({
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    style: {}, textContent: '', innerHTML: '', value: '', checked: false,
+    setAttribute() {}, getAttribute() { return null; },
+    appendChild() {}, querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener() {}, removeEventListener() {},
+    getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 }; },
+    offsetWidth: 0, clientWidth: 0, clientHeight: 0,
+    remove() {}, click() {}, focus() {}, closest() { return null; },
+  });
+  const els = {};
+  const document = {
+    getElementById: (id) => (els[id] || (els[id] = makeEl())),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {}, removeEventListener() {},
+    createElement: () => makeEl(),
+    documentElement: { setAttribute() {}, getAttribute() { return null; } },
+    head: { appendChild() {} },
+    body: makeEl(),
+  };
+  const ctx = {
+    console, setTimeout: () => 0, clearTimeout: () => {}, localStorage, document,
+    window: null, navigator: {}, location: { href: '' },
+    uid: () => 'test-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+  };
+  ctx.window = ctx;
+  ctx.window.addEventListener = () => {};
+  ctx.window.StoreFB = { state: { connected: true } };
+  ctx.window.Tour = undefined;
+  ctx.window.api = undefined;
+  vm.createContext(ctx);
+  for (const m of DOM_MODULES) {
+    const code = fs.readFileSync(path.join(ROOT, 'js', m + '.js'), 'utf8');
+    vm.runInContext(code, ctx, { filename: 'js/' + m + '.js' });
+  }
+  ctx._els = els;
+  return ctx;
+}
+function storeOrder(over) {
+  return Object.assign({
+    id: 'fs-001', status: 'new', paymentStatus: 'cod_pending',
+    createdAt: new Date().toISOString(),
+    customer: { name: 'أحمد', phone: '01557887719', email: '', address: 'القاهرة' },
+    items: [{ productId: 'p1', name: 'لمبة', price: 100, qty: 2 }],
+    total: 200, amountDue: 230,
+  }, over || {});
+}
+
+test('rRets shows a returned store order as "طلب مرتجع" with its return date — and no status select', () => {
+  const ctx = loadDomWorld();
+  const s = vm.runInContext('App.sales', ctx);
+  const StoreFB = require(path.join(ROOT, 'firebase-store.js'));
+  ctx.window.StoreFBFactory = StoreFB;
+  const returnedAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+  const ret = storeOrder({ id: 'fs-ret', status: 'returned', returnedAt, deliveredAt: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString() });
+  const canc = storeOrder({ id: 'fs-canc', status: 'cancelled' });
+  vm.runInContext('returns = []; customers = []; suppliers = []; storeOrders = [' + JSON.stringify(ret) + ',' + JSON.stringify(canc) + '];', ctx);
+  s.renderReturns();
+  const html = ctx._els.retList.innerHTML;
+  assert.ok(html.includes('طلب مرتجع'), 'the returned row is badged as a return, got: ' + html.slice(0, 400));
+  assert.ok(html.includes('طلب متجر مرتجع — يُحسب مرتجع'), html.slice(0, 600));
+  const expectedDate = vm.runInContext(`fbDateStr('${returnedAt}')`, ctx);
+  assert.ok(html.includes(expectedDate), 'the row shows returnedAt (the event date), not createdAt');
+  assert.ok(html.includes('طلب ملغي'), 'the cancelled row keeps its own badge');
+  assert.ok(html.includes('طلب متجر ملغي — يُحسب مرتجع'), html.slice(0, 600));
+  const selects = (html.match(/<select/g) || []).length;
+  assert.equal(selects, 1, 'only the cancelled row has a status select (reopen); the returned row is terminal');
+  assert.ok(html.includes("setStoreOrderStatus('fs-canc','cancelled'"), 'the cancelled select reopens to new');
+  assert.ok(!html.includes("setStoreOrderStatus('fs-ret'"), 'no transfer select on the returned row');
+});
+
+test('renderStoreDashboard todayRev is delivered AND cod_paid only (C1/D1: cancelled and returned excluded)', () => {
+  const ctx = loadDomWorld();
+  const s = vm.runInContext('App.sales', ctx);
+  const noon = new Date(); noon.setHours(12, 0, 0, 0);
+  const todayIso = noon.toISOString();
+  const live = storeOrder({ id: 'fs-live', status: 'delivered', paymentStatus: 'cod_paid', total: 500, amountDue: 500, createdAt: todayIso });
+  const ret = storeOrder({ id: 'fs-ret', status: 'returned', paymentStatus: 'cod_paid', total: 700, amountDue: 700, createdAt: todayIso });
+  const canc = storeOrder({ id: 'fs-canc', status: 'cancelled', paymentStatus: 'cod_paid', total: 900, amountDue: 900, createdAt: todayIso });
+  const prepaid = storeOrder({ id: 'fs-pre', status: 'preparing', paymentStatus: 'cod_paid', total: 300, amountDue: 300, createdAt: todayIso });
+  vm.runInContext('returns = []; customers = []; suppliers = []; products = []; orders = []; sales = []; storeProducts = []; storeInventoryMap = {}; storeAttempts = []; storeDrafts = []; storeOrders = [' + JSON.stringify(live) + ',' + JSON.stringify(ret) + ',' + JSON.stringify(canc) + ',' + JSON.stringify(prepaid) + '];', ctx);
+  s.renderStoreDashboard();
+  const stats = ctx._els.dStoreStats.innerHTML;
+  assert.ok(stats.includes('500.00'), 'today revenue is the delivered+cod_paid 500 only, got: ' + stats);
+  assert.ok(!stats.includes('1,400.00'), 'the cancelled 900 must not leak (C1 overrules the old Q14 pin)');
+  assert.ok(!stats.includes('2,100.00'), 'the returned 700 must not leak into today revenue');
+  assert.ok(!stats.includes('800.00'), 'the prepaid 300 must not leak either');
+});
+
+// N4: a 'paid' COD history entry is stamped from the sale's own
+// updatedAt when known — a payment flipped days ago must not be
+// re-dated to the day it was first detected.
+test('buildCodDebts (N4): the paid stamp comes from the sale updatedAt, not the detection day', () => {
+  const ctx = loadModules();
+  const M = vm.runInContext('App.sales', ctx);
+  vm.runInContext(`sales = [{
+    id: 's-paid', orderId: 'o-paid', source: 'store', status: 'delivered',
+    paymentStatus: 'cod_paid', codDebt: true, amountDue: 400, total: 400,
+    date: '2026-11-20', deliveredAt: '2026-11-25T10:00:00Z',
+    updatedAt: '2026-11-25T11:30:00Z'
+  }];`, ctx);
+  const debts = M.buildCodDebts({ projected: vm.runInContext('sales', ctx), excluded: [] }, [{
+    orderId: 'o-paid', amountDue: 400, paid: 0, state: 'created',
+    history: [{ type: 'created', amount: 400, at: '2026-11-20T12:00:00Z' }],
+  }]);
+  assert.equal(debts.length, 1);
+  assert.equal(debts[0].state, 'paid');
+  const paid = debts[0].history.find((h) => h.type === 'paid');
+  assert.ok(paid, 'a paid entry exists');
+  assert.equal(new Date(paid.at).getTime(), new Date('2026-11-25T11:30:00Z').getTime(), 'stamped at the flip time, got: ' + paid.at);
+});
+
+// N9: viewing an invoice whose order was deleted must not break —
+// printInvoice reads sales/customers/products only; there is no
+// invoice→order lookup in either direction.
+test('printInvoice (N9): an invoice linked by saleId to a deleted order still renders', () => {
+  const ctx = loadModules();
+  ctx.fdt = (v) => String(v || '').slice(0, 10);
+  ctx.fmt = (n) => String(n || 0);
+  ctx.icOrDot = () => '';
+  ctx.SFX = { print() {} };
+  let printed = '';
+  ctx.open = () => ({ document: { write(h) { printed = h; }, close() {} } });
+  vm.runInContext(`sales = [{ id: 's1', customerId: 'c1', customerName: 'أحمد', total: 500, payStatus: 'paid', date: '2026-11-20', invNum: 'INV-0001', items: [{ productId: 'p1', qty: 2, unitPrice: 100, subtotal: 200 }] }];
+  customers = [{ id: 'c1', name: 'أحمد', phone: '01551234567' }];
+  products = [{ id: 'p1', name: 'لمبة' }];
+  cfg = { companyName: 'سوقنا', currency: 'ج.م' };
+  orders = []; // the local order that carried saleId 's1' was deleted`, ctx);
+  vm.runInContext(`App.sales.printInvoice('s1')`, ctx);
+  assert.ok(printed.includes('INV-0001'), 'the invoice number renders');
+  assert.ok(printed.includes('500'), 'the total renders');
+  assert.ok(printed.includes('لمبة'), 'the line item renders');
 });

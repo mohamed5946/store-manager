@@ -1,4 +1,4 @@
-// Tests for the in-app updater downgrade guard (1.1.6 Task 4b).
+// Tests for the in-app updater downgrade guard.
 // Loads main.js in node with a stubbed 'electron' (Module._load
 // intercept) — no Electron, no window, no installer is ever run.
 'use strict';

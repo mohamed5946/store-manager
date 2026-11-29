@@ -112,11 +112,11 @@ test('engine: first run shows step 1 on the dashboard, ring positioned', async (
   vm.runInContext('maybeShowTour()', ctx);
   await sleep(400);
   assert.equal(els.tourOverlay.classList.contains('hidden'), false);
-  assert.equal(els.tourStepNo.textContent, 'خطوة 1 من 25');
+  assert.equal(els.tourStepNo.textContent, 'خطوة 1 من 26');
   assert.equal(els.tourTitle.textContent, 'أهلاً بيك في Store Manager');
   assert.ok(els.tourRing.style.top !== '' && els.tourRing.style.width !== '');
   assert.ok(els.tourDots.innerHTML.includes('tourGoTo(0)'));
-  assert.ok(els.tourDots.innerHTML.includes('tourGoTo(24)'));
+  assert.ok(els.tourDots.innerHTML.includes('tourGoTo(25)'));
 });
 
 test('engine: Next walks steps and navigates pages; Skip ends + marks done', async () => {
@@ -198,7 +198,7 @@ test('engine: last step finishes the tour', async () => {
   const { ctx, els, store } = makeWorld();
   vm.runInContext('startTour(true)', ctx);
   await sleep(300);
-  vm.runInContext('tourGoTo(24)', ctx); // last step (25 steps, 0-based)
+  vm.runInContext('tourGoTo(25)', ctx); // last step (26 steps, 0-based)
   await sleep(300);
   assert.equal(els.tourTitle.textContent, 'خلصت الجولة');
   assert.equal(els.tourNextBtn.textContent, 'إنهاء');

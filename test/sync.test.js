@@ -1,4 +1,4 @@
-// 1.1.6 Task 3: cache + manual sync + outbox.
+// Cache + manual sync + outbox.
 // The sync module owns the offline snapshot (schema v1, file-backed
 // through window.api), the manual sync press (push outbox -> paged
 // pull -> rebuild projection -> lastSyncAt), and the outbox (order
@@ -15,7 +15,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
 
 function makeWorld() {
   const store = {};
@@ -139,8 +139,8 @@ function makeFakeFb(opts) {
       calls.push({ fn: 'fetchSettingsDoc', docId });
       return JSON.parse(JSON.stringify(((o.settings || {})[docId]) || {}));
     },
-    updateOrderStatus: async (order, to) => {
-      calls.push({ fn: 'updateOrderStatus', id: order.id, to });
+    updateOrderStatus: async (order, to, opts) => {
+      calls.push({ fn: 'updateOrderStatus', id: order.id, to, opts });
       if (o.failPush) throw new Error('push failed');
       return true;
     },
@@ -581,7 +581,7 @@ test('role-edit entries enqueue and fail cleanly without a pusher yet', async ()
   assert.ok(kept[0].reason.includes('role-edit'), 'the reason names the kind with no pusher');
 });
 
-// ---- Snapshot serialization (coordinator steer, Task 3 follow-up) ----
+// ---- Snapshot serialization (coordinator steer follow-up) ----
 // A Firestore Timestamp does not survive JSON: the file must hold a
 // tagged form, and the load must revive Timestamp-like values.
 test('snapshot serialization: Firestore-shaped docs round-trip save -> load identically', () => {
@@ -1064,4 +1064,54 @@ test('role-edit rejected by the server (permission-denied) fails the entry and l
   assert.ok(kept[0].reason.includes('permission-denied'), 'the reason names the denial, got: ' + kept[0].reason);
   const log = vm.runInContext('App.diagnostics.getLog()', ctx);
   assert.ok(log.some((e) => e.action === 'outbox-failed'), 'the rejection is in the activity log');
+});
+
+// ---- 1.1.8 items 5, 7: the outbox carries the return fields to the factory ----
+test('outbox: a return entry pushes returnOverride + returnReason to updateOrderStatus', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  const r = await sync.enqueueOutbox({ kind: 'order-status', orderId: 'o1', to: 'returned', from: 'delivered', returnOverride: true, returnReason: 'عيب مصنع' });
+  assert.equal(r.ok, true);
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, true);
+  const calls = fb.calls.filter((c) => c.fn === 'updateOrderStatus');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].to, 'returned');
+  assert.equal(calls[0].opts.returnOverride, true, 'the override must reach the factory at push time');
+  assert.equal(calls[0].opts.returnReason, 'عيب مصنع');
+});
+
+test('outbox: an old order-status entry without return fields still pushes (backwards compatible)', async () => {
+  const ctx = loadModules();
+  const api = makeFakeApi(ctx);
+  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)] });
+  setFakes(ctx, api, fb);
+  const sync = vm.runInContext('App.sync', ctx);
+  await sync.loadCacheIntoState();
+  await sync.enqueueOutbox({ kind: 'order-status', orderId: 'o1', to: 'ready', from: 'new' });
+  const res = await sync.runSync({ sleep: NO_SLEEP });
+  assert.equal(res.ok, true);
+  const calls = fb.calls.filter((c) => c.fn === 'updateOrderStatus');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].opts.returnOverride, undefined);
+  assert.equal(calls[0].opts.returnReason, undefined);
+});
+
+// N4: a sign-out ends the drafts knowledge with the session —
+// after sign-out + sign-in the first listener delivery must flip
+// draftsKnown again instead of trusting the previous account's
+// list (and its stale count) before any delivery arrives.
+test('resetDraftsKnown (N4): zeroes the flag and empties the stale drafts list', () => {
+  const ctx = loadModules();
+  const sync = vm.runInContext('App.sync', ctx);
+  assert.equal(sync.isDraftsKnown(), false, 'starts unknown');
+  vm.runInContext('draftsKnown = true; storeDrafts = [{ id: "d1" }];', ctx);
+  assert.equal(sync.isDraftsKnown(), true);
+  sync.resetDraftsKnown();
+  assert.equal(sync.isDraftsKnown(), false, 'the flag is zeroed');
+  assert.equal(vm.runInContext('storeDrafts.length', ctx), 0, 'the stale list is emptied');
 });

@@ -1,6 +1,6 @@
-// 1.1.7 Phase 4: the version bump — package.json says 1.1.7 and the
-// in-app updater (main.js) treats a 1.1.7 manifest entry as newer
-// than an installed 1.1.6. Loads main.js the same way
+// 1.1.8 Phase 4: the version bump — package.json says 1.1.8 and the
+// in-app updater (main.js) treats a 1.1.8 manifest entry as newer
+// than an installed 1.1.7. Loads main.js the same way
 // test/main-updater.test.js does (stubbed 'electron', no window).
 'use strict';
 const test = require('node:test');
@@ -40,9 +40,9 @@ function loadMain(version) {
   }
 }
 
-test('package.json version is 1.1.7', () => {
+test('package.json version is 1.1.8', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.1.7');
+  assert.equal(pkg.version, '1.1.8');
 });
 
 test('compareVersions in main.js treats 1.1.7 as newer than 1.1.6', () => {
@@ -68,4 +68,66 @@ test('check-update: a 1.1.7 manifest entry is an update for 1.1.6, not for 1.1.7
   } finally {
     global.fetch = origFetch;
   }
+});
+
+test('check-update: returns exeNotes as notes and the changelog (item 22)', async () => {
+  const manifest = {
+    exe: { version: '1.1.8', url: 'https://example.invalid/Setup.1.1.8.exe', size: 123, sha256: 'abc' },
+    exeNotes: ['حالة مرتجع جديدة', 'حذف الطلب من جوه البرنامج'],
+    changelog: '1.1.8 — إصلاحات عامة',
+  };
+  const origFetch = global.fetch;
+  global.fetch = async () => ({ ok: true, json: async () => manifest });
+  try {
+    const { handlers } = loadMain('1.1.7');
+    const res = await handlers['check-update']();
+    assert.equal(res.updateAvailable, true);
+    assert.deepEqual(res.notes, ['حالة مرتجع جديدة', 'حذف الطلب من جوه البرنامج']);
+    assert.equal(res.changelog, '1.1.8 — إصلاحات عامة');
+  } finally {
+    global.fetch = origFetch;
+  }
+});
+
+test('check-update: missing exeNotes returns [] and missing changelog returns empty string', async () => {
+  const manifest = { exe: { version: '1.1.8', url: 'https://example.invalid/Setup.1.1.8.exe', size: 123, sha256: 'abc' } };
+  const origFetch = global.fetch;
+  global.fetch = async () => ({ ok: true, json: async () => manifest });
+  try {
+    const { handlers } = loadMain('1.1.7');
+    const res = await handlers['check-update']();
+    assert.deepEqual(res.notes, [], 'no exeNotes → empty notes, the page falls back to the changelog');
+    assert.equal(res.changelog, '');
+  } finally {
+    global.fetch = origFetch;
+  }
+});
+
+test('check-update: malformed exeNotes falls back to [] but the changelog still arrives', async () => {
+  const manifest = {
+    exe: { version: '1.1.8', url: 'https://example.invalid/Setup.1.1.8.exe', size: 123, sha256: 'abc' },
+    exeNotes: 'not an array',
+    changelog: '1.1.8 — إصلاحات عامة',
+  };
+  const origFetch = global.fetch;
+  global.fetch = async () => ({ ok: true, json: async () => manifest });
+  try {
+    const { handlers } = loadMain('1.1.7');
+    const res = await handlers['check-update']();
+    assert.deepEqual(res.notes, []);
+    assert.equal(res.changelog, '1.1.8 — إصلاحات عامة', 'the fallback still works on a bad exeNotes shape');
+  } finally {
+    global.fetch = origFetch;
+  }
+});
+
+test('sanitizeExeNotes: caps at 30 lines of 200 chars, rejects non-string items', () => {
+  const { main } = loadMain('1.1.7');
+  assert.deepEqual(main.sanitizeExeNotes('nope'), []);
+  assert.deepEqual(main.sanitizeExeNotes({ a: 1 }), []);
+  assert.deepEqual(main.sanitizeExeNotes(['ok', 5]), [], 'one non-string item rejects the whole list');
+  assert.deepEqual(main.sanitizeExeNotes(['a', 'b']), ['a', 'b']);
+  const many = Array.from({ length: 35 }, (_, i) => 'line ' + i);
+  assert.equal(main.sanitizeExeNotes(many).length, 30, 'capped at 30 lines');
+  assert.equal(main.sanitizeExeNotes(['x'.repeat(250)])[0].length, 200, 'long lines are cut to 200 chars');
 });

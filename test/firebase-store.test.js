@@ -797,6 +797,128 @@ test('updateOrderStatus: reopen cancelled -> new re-reserves; cancelled -> in_tr
   assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('audit/')).length, 1); // no second audit
 });
 
+// ---- 1.1.8 items 5, 7: the returned state (delivered -> returned) ----
+test('order state machine: delivered -> returned is the only way in, and returned never reopens', () => {
+  assert.equal(StoreFB.isAllowedOrderTransition('delivered', 'returned'), true);
+  assert.equal(StoreFB.isAllowedOrderTransition('in_transit', 'returned'), false);
+  assert.equal(StoreFB.isAllowedOrderTransition('ready', 'returned'), false);
+  assert.equal(StoreFB.isAllowedOrderTransition('new', 'returned'), false);
+  assert.equal(StoreFB.isAllowedOrderTransition('cancelled', 'returned'), false);
+  assert.equal(StoreFB.isAllowedOrderTransition('returned', 'new'), false);
+  assert.equal(StoreFB.isAllowedOrderTransition('returned', 'delivered'), false);
+  assert.equal(StoreFB.isAllowedOrderTransition('returned', 'cancelled'), false);
+  assert.equal(StoreFB.isAllowedOrderTransition('returned', 'returned'), true); // same-state no-op
+  assert.deepEqual(StoreFB.ORDER_TRANSITIONS.delivered, ['returned']);
+  assert.deepEqual(StoreFB.ORDER_TRANSITIONS.returned, []);
+});
+
+test('updateOrderStatus: delivered -> returned is a real push — stock comes back, order_return is written, returnedAt is stamped', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['products/p1'] = { name: 'منتج 1', price: 100, inStock: false };
+  fake._store['inventory/p1'] = { stock: 8, reserved: 0 };
+  const fiveDaysAgo = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString();
+  fake._store['orders/o1'] = { status: 'delivered', total: 200, deliveredAt: fiveDaysAgo, items: [{ productId: 'p1', name: 'منتج 1', price: 100, qty: 2 }] };
+  assert.equal(await fb.updateOrderStatus({ id: 'o1', status: 'delivered' }, 'returned'), true);
+  assert.equal(fake._store['orders/o1'].status, 'returned');
+  assert.ok(fake._store['orders/o1'].returnedAt, 'returnedAt is stamped by the transaction');
+  assert.equal(fake._store['orders/o1'].deliveredAt, fiveDaysAgo, 'deliveredAt stays — it is the receipt date');
+  assert.equal(fake._store['inventory/p1'].stock, 10, 'stock is restored by the returned quantity');
+  assert.equal(fake._store['inventory/p1'].reserved, 0, 'reserved is untouched — delivery already released it');
+  assert.equal(fake._store['products/p1'].inStock, true, 'inStock refreshes from the restored stock');
+  const mv = Object.values(fake._store).find((v) => v.type === 'order_return');
+  assert.ok(mv, 'an order_return movement exists');
+  assert.equal(mv.qty, 2, 'the movement is positive — the goods came back');
+  assert.equal(mv.orderId, 'o1');
+  const auditKeys = Object.keys(fake._store).filter((k) => k.startsWith('audit/'));
+  assert.equal(auditKeys.length, 1);
+  const audit = fake._store[auditKeys[0]];
+  assert.equal(audit.operation, 'order_status');
+  assert.deepEqual(audit.newValuesByDoc['orders/o1'], { status: 'returned' });
+  assert.equal(audit.oldValues.status, 'delivered');
+  assert.equal(audit.oldValues.deliveredAt, fiveDaysAgo);
+  assert.ok(audit.docIds['orders/o1'].includes('returnedAt'));
+  assert.ok(audit.docIds['orders/o1'].includes('status'));
+});
+
+test('updateOrderStatus: a late return without an override is rejected and writes nothing', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['products/p1'] = { name: 'منتج 1', price: 100 };
+  fake._store['inventory/p1'] = { stock: 8, reserved: 0 };
+  const twentyDaysAgo = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString();
+  fake._store['orders/o1'] = { status: 'delivered', total: 200, deliveredAt: twentyDaysAgo, items: [{ productId: 'p1', name: 'منتج 1', price: 100, qty: 2 }] };
+  await assert.rejects(
+    fb.updateOrderStatus({ id: 'o1', status: 'delivered' }, 'returned'),
+    (e) => /14 يوم/.test(e.message));
+  assert.equal(fake._store['orders/o1'].status, 'delivered', 'untouched');
+  assert.equal(fake._store['inventory/p1'].stock, 8, 'no stock movement');
+  assert.equal(fake._store['orders/o1'].returnedAt, undefined);
+  assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('audit/')).length, 0, 'no audit entry for a rejected return');
+  assert.equal(Object.values(fake._store).filter((v) => v.type === 'order_return').length, 0);
+});
+
+test('updateOrderStatus: a late return WITH an override succeeds and the override is in the audit values', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['products/p1'] = { name: 'منتج 1', price: 100 };
+  fake._store['inventory/p1'] = { stock: 8, reserved: 0 };
+  const twentyDaysAgo = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString();
+  fake._store['orders/o1'] = { status: 'delivered', total: 200, deliveredAt: twentyDaysAgo, items: [{ productId: 'p1', name: 'منتج 1', price: 100, qty: 2 }] };
+  assert.equal(await fb.updateOrderStatus({ id: 'o1', status: 'delivered' }, 'returned', { returnOverride: true, returnReason: 'عيب مصنع' }), true);
+  assert.equal(fake._store['orders/o1'].status, 'returned');
+  assert.equal(fake._store['orders/o1'].returnOverride, true);
+  assert.equal(fake._store['orders/o1'].returnReason, 'عيب مصنع');
+  assert.equal(fake._store['inventory/p1'].stock, 10);
+  const audit = fake._store[Object.keys(fake._store).find((k) => k.startsWith('audit/'))];
+  assert.deepEqual(audit.newValuesByDoc['orders/o1'], { status: 'returned', returnReason: 'عيب مصنع', returnOverride: true });
+  assert.ok(audit.docIds['orders/o1'].includes('returnReason'));
+  assert.ok(audit.docIds['orders/o1'].includes('returnOverride'));
+});
+
+test('updateOrderStatus: unknown deliveredAt counts as late — rejected without an override, allowed with one', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['products/p1'] = { name: 'منتج 1', price: 100 };
+  fake._store['inventory/p1'] = { stock: 8, reserved: 0 };
+  fake._store['orders/o1'] = { status: 'delivered', total: 200, deliveredAt: null, items: [{ productId: 'p1', name: 'منتج 1', price: 100, qty: 2 }] };
+  await assert.rejects(
+    fb.updateOrderStatus({ id: 'o1', status: 'delivered' }, 'returned'),
+    (e) => /14 يوم/.test(e.message));
+  assert.equal(fake._store['orders/o1'].status, 'delivered');
+  assert.equal(await fb.updateOrderStatus({ id: 'o1', status: 'delivered' }, 'returned', { returnOverride: true }), true);
+  assert.equal(fake._store['orders/o1'].status, 'returned');
+});
+
+test('updateOrderStatus: in_transit -> returned is rejected before any transaction runs', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['orders/o1'] = { status: 'in_transit', total: 100, items: [] };
+  await assert.rejects(
+    fb.updateOrderStatus({ id: 'o1', status: 'in_transit' }, 'returned'),
+    /ماينفعش/);
+  assert.equal(fake._store['orders/o1'].status, 'in_transit');
+});
+
+test('salesByPeriod and computeStoreProfit exclude returned orders', () => {
+  const now = new Date();
+  const seedKey = (daysAgo) => {
+    const dd = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo);
+    return dd.toISOString().slice(0, 10);
+  };
+  const todayKey = seedKey(0);
+  const orders = [
+    { status: 'delivered', total: 100, createdAt: todayKey + 'T12:00:00.000Z' },
+    { status: 'returned', total: 999, createdAt: todayKey + 'T12:00:00.000Z' },
+    { status: 'cancelled', total: 888, createdAt: todayKey + 'T12:00:00.000Z' },
+  ];
+  const day = StoreFB.salesByPeriod(orders, 'day');
+  const todayBucket = day.find((b) => b.key === todayKey);
+  assert.equal(todayBucket.total, 100, 'returned (like cancelled) is not sales');
+  assert.equal(todayBucket.count, 1);
+  // A delivered + cod_paid order that is returned leaves realised revenue.
+  const profit = StoreFB.computeStoreProfit([
+    { status: 'delivered', paymentStatus: 'cod_paid', amountDue: 500, createdAt: todayKey + 'T12:00:00.000Z', items: [] },
+    { status: 'returned', paymentStatus: 'cod_paid', amountDue: 700, createdAt: todayKey + 'T12:00:00.000Z', items: [] },
+  ], []);
+  assert.equal(profit.revenue, 500, 'returned is out of realised revenue automatically');
+});
+
 test('fetchOrdersPage: a website order flows through with every field (placeOrder output shape)', async () => {
   const { fake, fb } = await signedInFb();
   // The exact shape the Phase 2 placeOrder callable writes: customer
@@ -2180,7 +2302,7 @@ test('index.html wires the template surfaces in: pointer box, cards, preview lin
   ]) assert.ok(html.includes(needle), 'missing: ' + needle);
 });
 
-// ---- 1.1.6 Task 4: Firestore-call counting wrapper ----
+// ---- Firestore-call counting wrapper ----
 test('counting: query get counts one read per returned doc, per collection', async () => {
   const { fake, fb } = await signedInFb();
   const now = new Date();
@@ -2252,7 +2374,7 @@ test('counters: midnight (Africa/Cairo) resets the day; legacy number shape is a
   assert.equal(legacy.writes.total, 1);
 });
 
-// ---- 1.1.6 Task 4: roles (owner/admin/sales-manager/customer-replies) ----
+// ---- Roles (owner/admin/sales-manager/customer-replies) ----
 test('roles: sales-manager and customer-replies sign in; legacy manager normalizes to sales-manager', async () => {
   const fake = createFakeFirebase();
   fake._setRole('uid-admin', 'sales-manager');
@@ -2300,7 +2422,7 @@ test('roles: a cached legacy manager role restores as sales-manager', async () =
   }
 });
 
-// ---- 1.1.6 Task 4: admin docs + role edits ----
+// ---- Admin docs + role edits ----
 test('getAdminDoc: returns the doc, null when missing', async () => {
   const { fake, fb } = await signedInFb();
   fake._store['admins/uid-x'] = { name: 'أحمد', email: 'a@b.c', role: 'sales-manager' };
@@ -2355,4 +2477,242 @@ test('updateAdminRole: name/email ride in the same audited write (one write, one
   assert.deepEqual(doc.permissions.pages, ['orders']);
   const audits = Object.values(fake._store).filter((v) => v && v.operation === 'role_edit');
   assert.equal(audits.length, 1, 'one audited write carries the whole member record');
+});
+
+// ---- 1.1.8 items 6, 16, 20: order delete + duplicate alert + WhatsApp ----
+// deleteStoreOrder runs against the fake Firestore; the WhatsApp
+// button is pure UI (test/order-ops.test.js).
+
+async function signedInOwnerFb() {
+  const fake = createFakeFirebase();
+  fake._setRole('uid-admin', 'owner');
+  const fb = StoreFB.create(fake, CONFIG);
+  await fb.init();
+  await fb.signIn('owner@store.test', 'correct');
+  return { fake, fb };
+}
+
+function seedDeletableOrder(fake, over) {
+  const o = Object.assign({
+    status: 'new', paymentStatus: 'cod_pending',
+    customerName: 'أحمد', customerPhone: '01557887719', customerAddress: 'القاهرة',
+    customerPhone2: '01000000000', customerEmail: 'a@b.c',
+    governorate: 'cairo', saleId: 'sale-1',
+    items: [{ productId: 'p1', name: 'لمبة', price: 100, basePrice: null, qty: 2 }],
+    subtotal: 200, total: 200, saleSavings: 0, deliveryFee: 30, amountDue: 230,
+    source: 'admin_manual', notes: 'اتصل قبل التوصيل 01557887719',
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+  }, over || {});
+  const id = (over && over.id) || 'o-del-1';
+  fake._store['orders/' + id] = Object.assign({}, o);
+  fake._store['products/p1'] = { name: 'لمبة', price: 100, inStock: true };
+  fake._store['inventory/p1'] = { stock: 10, reserved: 4 };
+  return id;
+}
+
+test('deleteStoreOrder: owner deletes a new order — reservation released, audit has the no-PII snapshot', async () => {
+  const { fake, fb } = await signedInOwnerFb();
+  assert.equal(fb.state.roleLive, true, 'the owner session read its role live');
+  const id = seedDeletableOrder(fake);
+  const res = await fb.deleteStoreOrder(id);
+  assert.deepEqual(res, { deleted: true, releasedStock: true, fromStatus: 'new' });
+  assert.equal(fake._store['orders/' + id], undefined, 'the order doc is gone');
+  assert.equal(fake._store['inventory/p1'].reserved, 2, 'reserved 4 - 2 released');
+  assert.equal(fake._store['products/p1'].inStock, true, '10 - 2 > 0');
+  const mvKeys = Object.keys(fake._store).filter((k) => k.startsWith('movements/'));
+  assert.equal(mvKeys.length, 1);
+  assert.equal(fake._store[mvKeys[0]].type, 'order_delete_release');
+  assert.equal(fake._store[mvKeys[0]].qty, 2, 'release carries +qty, the cancel sign');
+  assert.equal(fake._store[mvKeys[0]].orderId, id);
+  const audit = fake._store['audit/del_orders_' + id];
+  assert.ok(audit, 'the deterministic delete-audit entry exists');
+  assert.equal(audit.operation, 'delete');
+  assert.equal(audit.operationId, 'del_orders_' + id);
+  assert.equal(audit.collection, 'orders');
+  assert.equal(audit.docId, id);
+  assert.equal(audit.actor, 'uid-admin');
+  assert.equal(audit.deletedFromStatus, 'new');
+  assert.equal(audit.releasedStock, true);
+  const snap = audit.oldValues;
+  assert.equal(snap.customerName, 'أحمد', 'the name stays for review');
+  assert.equal(snap.amountDue, 230);
+  assert.deepEqual(snap.items, [{ productId: 'p1', name: 'لمبة', price: 100, basePrice: null, qty: 2 }]);
+  assert.equal('customerPhone' in snap, false, 'no phone in the snapshot (Q10)');
+  assert.equal('customerPhone2' in snap, false);
+  assert.equal('customerAddress' in snap, false);
+  assert.equal('customerEmail' in snap, false);
+  assert.equal('notes' in snap, false, 'free-text notes can carry a phone number');
+  assert.ok(audit.docIds['orders/' + id].includes('customerName'), 'the audit covers the snapshot fields');
+  assert.equal(audit.documents[0].oldValues.amountDue, 230);
+});
+
+test('deleteStoreOrder: in_transit still holds its reservation, so it is released too', async () => {
+  const { fake, fb } = await signedInOwnerFb();
+  const id = seedDeletableOrder(fake, { id: 'o-transit', status: 'in_transit' });
+  const res = await fb.deleteStoreOrder(id);
+  assert.equal(res.releasedStock, true);
+  assert.equal(res.fromStatus, 'in_transit');
+  assert.equal(fake._store['inventory/p1'].reserved, 2);
+  assert.equal(fake._store['audit/del_orders_' + id].deletedFromStatus, 'in_transit');
+});
+
+test('deleteStoreOrder: cancelled / expired orders delete with no stock move', async () => {
+  for (const status of ['cancelled', 'expired']) {
+    const { fake, fb } = await signedInOwnerFb();
+    const id = seedDeletableOrder(fake, { id: 'o-' + status, status });
+    const res = await fb.deleteStoreOrder(id);
+    assert.equal(res.releasedStock, false, status + ': nothing held any more');
+    assert.equal(fake._store['orders/' + id], undefined);
+    assert.equal(fake._store['inventory/p1'].reserved, 4, status + ': reservation untouched');
+    assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('movements/')).length, 0);
+    assert.ok(fake._store['audit/del_orders_' + id], status + ': the audit still lands');
+  }
+});
+
+test('deleteStoreOrder: delivered / cod_paid refuse with nothing written', async () => {
+  for (const over of [{ status: 'delivered' }, { paymentStatus: 'cod_paid' }]) {
+    const { fake, fb } = await signedInOwnerFb();
+    const id = seedDeletableOrder(fake, Object.assign({ id: 'o-refuse' }, over));
+    await assert.rejects(fb.deleteStoreOrder(id), /ممنوع حذف/);
+    assert.ok(fake._store['orders/' + id], 'the order survives the refusal');
+    assert.equal(fake._store['inventory/p1'].reserved, 4, 'no stock move');
+    assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('movements/')).length, 0);
+    assert.equal(fake._store['audit/del_orders_' + id], undefined, 'no audit for a refused delete');
+  }
+});
+
+test('deleteStoreOrder: a non-owner (admin) is refused before any read', async () => {
+  const { fake, fb } = await signedInFb(); // admin, not owner
+  const id = seedDeletableOrder(fake);
+  await assert.rejects(fb.deleteStoreOrder(id), /للمالك بس/);
+  assert.ok(fake._store['orders/' + id], 'nothing was deleted');
+  assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('audit/')).length, 0);
+});
+
+test('deleteStoreOrder: offline refuses, and a cached (non-live) role refuses', async () => {
+  const { fake, fb } = await signedInOwnerFb();
+  const id = seedDeletableOrder(fake);
+  fb.state.connected = false;
+  await assert.rejects(fb.deleteStoreOrder(id), /مفيش اتصال/);
+  assert.ok(fake._store['orders/' + id]);
+  fb.state.connected = true;
+  fb.state.roleLive = false;
+  await assert.rejects(fb.deleteStoreOrder(id), /أونلاين/);
+  assert.ok(fake._store['orders/' + id]);
+  fb.state.roleLive = true;
+  const res = await fb.deleteStoreOrder(id);
+  assert.equal(res.deleted, true, 'live role + online deletes');
+});
+
+test('deleteStoreOrder: a missing order rejects', async () => {
+  const { fb } = await signedInOwnerFb();
+  await assert.rejects(fb.deleteStoreOrder('no-such-order'), /مش موجود/);
+});
+
+test('findDuplicateOrder: full match, line-order and phone-format insensitive', () => {
+  const now = Date.now();
+  const orders = [{
+    id: 'o-old', customerPhone: '201557887719', createdAt: new Date(now - 4 * 60000).toISOString(),
+    items: [{ productId: 'p1', qty: 2 }, { productId: 'p2', qty: 1 }], amountDue: 230
+  }];
+  const cand = { phone: '01557887719', lines: [{ productId: 'p2', qty: 1 }, { productId: 'p1', qty: 2 }], amountDue: 230 };
+  assert.equal(StoreFB.findDuplicateOrder(cand, orders).id, 'o-old');
+  assert.equal(StoreFB.findDuplicateOrder({ phone: '+201557887719', lines: cand.lines, amountDue: 230 }, orders).id, 'o-old');
+  assert.equal(StoreFB.findDuplicateOrder({ phone: '201557887719', lines: cand.lines, amountDue: 230 }, orders).id, 'o-old');
+});
+
+test('findDuplicateOrder: a different line, qty or total is not a duplicate', () => {
+  const orders = [{
+    id: 'o-old', customerPhone: '01557887719', createdAt: new Date().toISOString(),
+    items: [{ productId: 'p1', qty: 2 }], amountDue: 230
+  }];
+  const base = { phone: '01557887719', lines: [{ productId: 'p1', qty: 2 }], amountDue: 230 };
+  assert.equal(StoreFB.findDuplicateOrder(base, orders).id, 'o-old');
+  assert.equal(StoreFB.findDuplicateOrder({ ...base, lines: [{ productId: 'p1', qty: 1 }] }, orders), null, 'different qty');
+  assert.equal(StoreFB.findDuplicateOrder({ ...base, lines: [{ productId: 'p9', qty: 2 }] }, orders), null, 'different product');
+  assert.equal(StoreFB.findDuplicateOrder({ ...base, lines: [{ productId: 'p1', qty: 2 }, { productId: 'p2', qty: 1 }] }, orders), null, 'extra line');
+  assert.equal(StoreFB.findDuplicateOrder({ ...base, amountDue: 231 }, orders), null, 'different total');
+  assert.equal(StoreFB.findDuplicateOrder({ ...base, amountDue: 230.004 }, orders).id, 'o-old', 'a sub-piastre difference still matches');
+  assert.equal(StoreFB.findDuplicateOrder({ ...base, phone: '01557887720' }, orders), null, 'different phone');
+  assert.equal(StoreFB.findDuplicateOrder({ ...base, phone: 'not-a-phone' }, orders), null, 'an un-normalizable phone never matches');
+});
+
+test('findDuplicateOrder: outside the 10-minute window is not a duplicate; empty createdAt counts as age 0', () => {
+  const now = Date.now();
+  const old = {
+    id: 'o-old', customerPhone: '01557887719', createdAt: new Date(now - 25 * 60000).toISOString(),
+    items: [{ productId: 'p1', qty: 2 }], amountDue: 230
+  };
+  const noDate = {
+    id: 'o-nodate', customerPhone: '01557887719', createdAt: null,
+    items: [{ productId: 'p1', qty: 2 }], amountDue: 230
+  };
+  const cand = { phone: '01557887719', lines: [{ productId: 'p1', qty: 2 }], amountDue: 230 };
+  assert.equal(StoreFB.findDuplicateOrder(cand, [old]), null, '25 minutes out');
+  assert.equal(StoreFB.findDuplicateOrder(cand, [noDate]).id, 'o-nodate', 'no createdAt = age 0, inside the window');
+  assert.equal(StoreFB.findDuplicateOrder(cand, [old], 30 * 60000).id, 'o-old', 'a wider window catches it');
+});
+
+test('findDuplicateOrder: two matches return the newest', () => {
+  const now = Date.now();
+  const mk = (id, minsAgo) => ({
+    id, customerPhone: '01557887719', createdAt: new Date(now - minsAgo * 60000).toISOString(),
+    items: [{ productId: 'p1', qty: 2 }], amountDue: 230
+  });
+  const cand = { phone: '01557887719', lines: [{ productId: 'p1', qty: 2 }], amountDue: 230 };
+  assert.equal(StoreFB.findDuplicateOrder(cand, [mk('o-older', 8), mk('o-newer', 2)]).id, 'o-newer');
+  assert.equal(StoreFB.findDuplicateOrder(cand, [mk('o-newer', 2), mk('o-older', 8)]).id, 'o-newer');
+});
+
+test('fetchRecentOrdersByPhone: a list, newest first, same raw phone only', async () => {
+  const { fake, fb } = await signedInFb();
+  const now = Date.now();
+  fake._store['orders/o-a'] = { customerPhone: '01557887719', createdAt: new Date(now - 9 * 60000).toISOString(), amountDue: 100 };
+  fake._store['orders/o-b'] = { customerPhone: '01557887719', createdAt: new Date(now - 2 * 60000).toISOString(), amountDue: 200 };
+  fake._store['orders/o-c'] = { customerPhone: '01557887719', createdAt: new Date(now - 5 * 60000).toISOString(), amountDue: 300 };
+  fake._store['orders/o-other'] = { customerPhone: '01000000000', createdAt: new Date(now).toISOString(), amountDue: 400 };
+  const list = await fb.fetchRecentOrdersByPhone('01557887719');
+  assert.deepEqual(list.map((o) => o.id), ['o-b', 'o-c', 'o-a'], 'newest first, other phone excluded');
+  assert.deepEqual(await fb.fetchRecentOrdersByPhone(''), []);
+  assert.deepEqual(await fb.fetchRecentOrdersByPhone('0155-788-7719'), ['o-b', 'o-c', 'o-a'].map((id) => list.find((o) => o.id === id)), 'dashes in the input are stripped');
+});
+
+test('createManualOrder: a duplicate override rides the create audit (best-effort)', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['products/p1'] = { name: 'منتج 1', price: 100, inStock: true };
+  fake._store['inventory/p1'] = { stock: 10, reserved: 2 };
+  fake._store['storeSettings/settings'] = { deliveryFee: 30 };
+  const res = await fb.createManualOrder({
+    clientOrderId: 'c-dup', items: [{ productId: 'p1', qty: 2 }],
+    customer: { name: 'أحمد', phone: '01012345678', address: 'القاهرة' },
+    duplicateOverride: true, duplicateOf: 'o-old'
+  });
+  assert.equal(res.created, true);
+  const audit = Object.values(fake._store).find((v) => v.operation === 'manual_order_create');
+  assert.equal(audit.duplicateOverride, true);
+  assert.equal(audit.duplicateOf, 'o-old');
+});
+
+test('convertDraft: a duplicate override rides the convert audit (best-effort)', async () => {
+  const { fake, fb } = await signedInFb();
+  seedConvertDraftBase(fake);
+  const res = await fb.convertDraft(convertDraftInput({ duplicateOverride: true, duplicateOf: 'o-old' }));
+  assert.equal(res.result, 'ok');
+  const audit = Object.values(fake._store).find((v) => v.operation === 'manual_order_create');
+  assert.equal(audit.duplicateOverride, true);
+  assert.equal(audit.duplicateOf, 'o-old');
+});
+
+test('createManualOrder: no override means no override flags on the audit', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['products/p1'] = { name: 'منتج 1', price: 100, inStock: true };
+  fake._store['inventory/p1'] = { stock: 10, reserved: 0 };
+  fake._store['storeSettings/settings'] = { deliveryFee: 30 };
+  await fb.createManualOrder({
+    clientOrderId: 'c-no-dup', items: [{ productId: 'p1', qty: 1 }],
+    customer: { name: 'أحمد', phone: '01012345678', address: 'القاهرة' }
+  });
+  const audit = Object.values(fake._store).find((v) => v.operation === 'manual_order_create');
+  assert.equal(audit.duplicateOverride, undefined);
+  assert.equal(audit.duplicateOf, undefined);
 });

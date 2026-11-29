@@ -14,7 +14,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'core'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'today-tasks', 'auth', 'shortcuts', 'updates', 'core'];
 
 function makeWorld() {
   const store = {};
@@ -32,7 +32,7 @@ function makeWorld() {
     addEventListener() {}, removeEventListener() {},
     getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 }; },
     offsetWidth: 0, clientWidth: 0, clientHeight: 0,
-    remove() {}, click() {}, focus() {}, closest() { return null; },
+    remove() {}, click() {}, focus() { this._focused = true; }, blur() { this._focused = false; }, closest() { return null; },
   });
   // getElementById returns the SAME stub per id, so tests can read
   // back what the code wrote (dailySummaryContent.innerHTML, accName).
@@ -150,7 +150,7 @@ test('showDailySummary greets by profile name, never by email', () => {
   assert.ok(w3.els.dailySummaryContent.innerHTML.includes('محمد'), 'signed out → محمد default');
 });
 
-test('showDailySummary escapes a user-typed name (M9)', () => {
+test('showDailySummary escapes a user-typed name', () => {
   const w = loadModules();
   const auth = vm.runInContext('App.auth', w.ctx);
   signIn(w, EMAIL);
@@ -167,4 +167,80 @@ test('storeIdentity() still returns the email (activity log unchanged)', () => {
   seedProfile(w, EMAIL, 'أحمد', '');
   const idn = vm.runInContext('storeIdentity()', w.ctx);
   assert.equal(idn && idn.user, EMAIL, 'storeIdentity keeps the email for the log');
+});
+
+// 1.1.8 item 8: the start button is the modal's default action —
+// focused on open, so Enter closes the summary without a mouse.
+test('showDailySummary focuses the "ابدأ العمل" button on open (item 8)', () => {
+  const w = loadModules();
+  const auth = vm.runInContext('App.auth', w.ctx);
+  signIn(w, EMAIL);
+  seedProfile(w, EMAIL, 'أحمد', '');
+  auth.showDailySummary();
+  assert.equal(w.els.dailyStartBtn._focused, true, 'dailyStartBtn.focus() runs after render');
+});
+
+test('closeDailySummary returns focus to the page (item 8, N2)', () => {
+  const w = loadModules();
+  const auth = vm.runInContext('App.auth', w.ctx);
+  signIn(w, EMAIL);
+  seedProfile(w, EMAIL, 'أحمد', '');
+  auth.showDailySummary();
+  const btn = w.els.dailyStartBtn;
+  assert.equal(btn._focused, true);
+  w.ctx.document.activeElement = btn;
+  auth.closeDailySummary();
+  assert.equal(btn._focused, false, 'the button is blurred on close');
+});
+
+// 1.1.8 item 15: the three summary rows are task rows with counts
+// and links — no duplicated numbers.
+test('showDailySummary renders three actionable task rows with counts (item 15)', () => {
+  const w = loadModules();
+  const auth = vm.runInContext('App.auth', w.ctx);
+  const core = vm.runInContext('App.core', w.ctx);
+  signIn(w, EMAIL);
+  seedProfile(w, EMAIL, 'أحمد', '');
+  core.setProducts([{ id: 'p1', name: 'لمبة', stock: 1, price: 50 }]);
+  core.setSales([{ id: 's1', customerName: 'أحمد', total: 100, payStatus: 'unpaid', date: new Date().toISOString() }]);
+  vm.runInContext('storeDrafts = ' + JSON.stringify([{ name: 'منى', phone: '01012345678', cart: [{ productId: 'p1', qty: 1 }] }]), w.ctx);
+  vm.runInContext('draftsKnown = true', w.ctx);
+  auth.showDailySummary();
+  const html = w.els.dailySummaryContent.innerHTML;
+  assert.ok(html.includes('<button type="button" data-task="lowStock"'), 'low stock is a real button row');
+  assert.ok(html.includes('1 منتج'), 'low-stock count in the row');
+  assert.ok(html.includes('<button type="button" data-task="debts"'), 'debts is a real button row');
+  assert.ok(html.includes('1 فاتورة'), 'debts count in the row');
+  assert.ok(html.includes('<button type="button" data-task="incomplete"'), 'incomplete is a real button row');
+  assert.ok(html.includes('1 طلب'), 'incomplete count in the row');
+  assert.ok(html.includes("goTodayTask('lowStock')"), 'low-stock row links on');
+  assert.ok(html.includes("goTodayTask('debts')"), 'debts row links on');
+  assert.ok(html.includes("goTodayTask('incomplete')"), 'incomplete row links on');
+});
+
+test('offline: the incomplete row shows "—" and stays disabled, never 0 (item 15, M8)', () => {
+  const w = loadModules();
+  const auth = vm.runInContext('App.auth', w.ctx);
+  const core = vm.runInContext('App.core', w.ctx);
+  signIn(w, EMAIL);
+  seedProfile(w, EMAIL, 'أحمد', '');
+  core.setProducts([{ id: 'p1', name: 'لمبة', stock: 1, price: 50 }]);
+  // draftsKnown stays false: the drafts never arrived (offline boot).
+  auth.showDailySummary();
+  const html = w.els.dailySummaryContent.innerHTML;
+  assert.ok(html.includes('data-task="incomplete"'), 'the incomplete row still renders');
+  assert.ok(html.includes('—'), 'unknown count shows as "—", never 0');
+  assert.ok(html.includes('غير متصل — العدد مش معروف'), 'the offline note explains it');
+  assert.ok(html.includes('disabled'), 'the row is disabled: nav(incomplete) refuses offline');
+  assert.ok(!html.includes('كل شيء على ما يرام'), 'an unknown count must not read as "all clear"');
+});
+
+test('all-clear row when all four inputs are known-zero (item 15, N8)', () => {
+  const w = loadModules();
+  const auth = vm.runInContext('App.auth', w.ctx);
+  signIn(w, EMAIL);
+  seedProfile(w, EMAIL, 'أحمد', '');
+  vm.runInContext('draftsKnown = true', w.ctx);
+  auth.showDailySummary();
+  assert.ok(w.els.dailySummaryContent.innerHTML.includes('كل شيء على ما يرام'), 'empty + known-zero incomplete → all-clear');
 });

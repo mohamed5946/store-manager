@@ -11,7 +11,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
 
 function makeWorld() {
   const store = {};
@@ -78,7 +78,7 @@ test('App.auth exists with its named functions after load', () => {
   assert.equal(auth.minVersionBlockMessage, 'يوجد إصدار جديد من البرنامج — حدّث للمتابعة');
 });
 
-// ---- 1.1.6 Task 4: minAppVersion ----
+// ---- MinAppVersion ----
 test('compareVersions: semver ordering, missing parts count as 0', () => {
   const ctx = loadModules();
   const auth = vm.runInContext('App.auth', ctx);
@@ -119,7 +119,7 @@ test('checkMinAppVersion: unreadable settings allow sign-in from cache with a st
   assert.equal((await auth.checkMinAppVersion('1.1.5')).ok, true, 'no minimum set anywhere means no block');
 });
 
-// ---- 1.1.6 Task 4: admins-doc check after sign-in ----
+// ---- Admins-doc check after sign-in ----
 test('checkMyAdminDoc: a doc passes; a missing doc blocks with the attach-role message; a failed read allows with stale warning', async () => {
   const ctx = loadModules();
   const auth = vm.runInContext('App.auth', ctx);
@@ -141,7 +141,7 @@ test('checkMyAdminDoc: a doc passes; a missing doc blocks with the attach-role m
   assert.equal(offline.stale, true);
 });
 
-// ---- 1.1.6 Task 4b: APP_VERSION comes from the bridge, never hardcoded ----
+// ---- APP_VERSION comes from the bridge, never hardcoded ----
 test('checkMinAppVersion: no explicit version reads the build version from the bridge', async () => {
   const ctx = loadModules();
   const auth = vm.runInContext('App.auth', ctx);
@@ -173,4 +173,18 @@ test('checkMinAppVersion: an unreadable bridge version allows sign-in with a sta
   const res2 = await auth2.checkMinAppVersion();
   assert.equal(res2.ok, true);
   assert.equal(res2.stale, true);
+});
+
+// N4: showLogin resets the drafts knowledge next to the auto-sync
+// flag — a re-sign-in in the same boot must not trust the previous
+// account's drafts list.
+test('showLogin (N4): zeroes draftsKnown (the previous account\'s drafts do not survive a sign-out)', () => {
+  const ctx = loadModules();
+  ctx.$ = () => ({ classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, style: {}, textContent: '', value: '', checked: false });
+  const sync = vm.runInContext('App.sync', ctx);
+  vm.runInContext('draftsKnown = true; storeDrafts = [{ id: "d1" }];', ctx);
+  assert.equal(sync.isDraftsKnown(), true);
+  vm.runInContext('App.auth.showLogin()', ctx);
+  assert.equal(sync.isDraftsKnown(), false, 'showLogin reset the flag');
+  assert.equal(vm.runInContext('storeDrafts.length', ctx), 0, 'showLogin emptied the stale list');
 });

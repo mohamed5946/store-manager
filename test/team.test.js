@@ -11,7 +11,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
 
 function makeWorld() {
   const store = {};
@@ -88,9 +88,9 @@ test('App.team exists with its named functions after load', () => {
   }
 });
 
-// ---- 1.1.6 Task 4: permission matrix (every role x every page/action) ----
-const ALL_PAGES = ['dashboard', 'sales', 'customers', 'orders', 'incomplete', 'templates', 'feedback', 'website-products', 'website-categories', 'website-homepage', 'website-preview', 'purchases', 'suppliers', 'inventory', 'returns', 'profits', 'expenses', 'settings', 'team', 'activitylog'];
-const ALL_ACTIONS = ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view', 'cost.edit'];
+// ---- Permission matrix (every role x every page/action) ----
+const ALL_PAGES = ['dashboard', 'sales', 'customers', 'orders', 'incomplete', 'templates', 'feedback', 'website-products', 'website-categories', 'website-homepage', 'website-preview', 'purchases', 'suppliers', 'inventory', 'returns', 'profits', 'debts', 'expenses', 'settings', 'updates', 'team', 'activitylog', 'shortcuts'];
+const ALL_ACTIONS = ['orders.view', 'orders.changeStatus', 'orders.notes', 'orders.delete', 'products.edit', 'inventory.editPrice', 'cost.view', 'cost.edit', 'debts.collect']; // 1.1.8 item 6 adds orders.delete
 
 test('permission matrix: owner and admin see every page and action; only the owner sees the quota view', () => {
   const ctx = loadModules();
@@ -111,7 +111,10 @@ test('permission matrix: sales-manager pages/actions (cost column visible, cost 
   // not a runtime fallback — a member with no picks is denied (see the
   // D8 test below), so the matrix case passes the defaults as picks.
   const p = team.resolvePermissions({ role: 'sales-manager', email: 'sm-new@store.test', permissions: { pages: ['dashboard', 'orders', 'inventory', 'sales', 'customers', 'suppliers', 'returns', 'expenses', 'incomplete', 'feedback', 'profits'], actions: ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view'] } });
-  assert.equal(p.pages.slice().sort().join(','), ['dashboard', 'orders', 'inventory', 'sales', 'customers', 'suppliers', 'returns', 'expenses', 'incomplete', 'feedback', 'profits'].sort().join(','));
+  // 1.1.8 item 14: the shortcuts carve-out appends 'shortcuts' to
+  // every member's pages, picks or not — the reference page is never
+  // denied.
+  assert.equal(p.pages.slice().sort().join(','), ['dashboard', 'orders', 'inventory', 'sales', 'customers', 'suppliers', 'returns', 'expenses', 'incomplete', 'feedback', 'profits', 'shortcuts'].sort().join(','));
   assert.equal(p.actions.slice().sort().join(','), ['orders.view', 'orders.changeStatus', 'orders.notes', 'products.edit', 'inventory.editPrice', 'cost.view'].sort().join(','));
   assert.equal(p.quotaView, false);
   // can() is fail-open until a member is resolved (tested below).
@@ -122,7 +125,7 @@ test('permission matrix: customer-replies sees orders/customers/incomplete/feedb
   const team = vm.runInContext('App.team', ctx);
   // D8: same as the sales-manager matrix case — defaults as picks.
   const p = team.resolvePermissions({ role: 'customer-replies', email: 'cr@store.test', permissions: { pages: ['orders', 'customers', 'incomplete', 'feedback'], actions: ['orders.view', 'orders.notes'] } });
-  assert.equal(p.pages.slice().sort().join(','), ['orders', 'customers', 'incomplete', 'feedback'].sort().join(','));
+  assert.equal(p.pages.slice().sort().join(','), ['orders', 'customers', 'incomplete', 'feedback', 'shortcuts'].sort().join(','));
   assert.equal(p.actions.slice().sort().join(','), ['orders.view', 'orders.notes'].sort().join(','));
   assert.equal(p.quotaView, false);
 });
@@ -131,18 +134,18 @@ test('resolvePermissions: picks override role defaults; unknown role is the most
   const ctx = loadModules();
   const team = vm.runInContext('App.team', ctx);
   const picked = team.resolvePermissions({ role: 'sales-manager', email: 'sm@store.test', permissions: { pages: ['orders'], actions: ['orders.view'] } });
-  assert.equal(picked.pages.join(','), 'orders');
+  assert.equal(picked.pages.join(','), 'orders,shortcuts');
   assert.equal(picked.actions.join(','), 'orders.view');
   const unknown = team.resolvePermissions({ role: 'driver', email: 'd@store.test' });
-  assert.equal(unknown.pages.length, 0, 'D8: an unknown role with no picks is denied, not defaulted');
+  assert.equal(unknown.pages.join(','), 'shortcuts', 'D8: an unknown role with no picks is denied everything except the shortcuts reference page');
   assert.equal(unknown.actions.length, 0);
   const legacy = team.resolvePermissions({ role: 'manager', email: 'm@store.test' });
   assert.equal(legacy.role, 'sales-manager');
-  assert.equal(legacy.pages.length, 0, 'D8: legacy manager with no picks is denied too');
+  assert.equal(legacy.pages.join(','), 'shortcuts', 'D8: legacy manager with no picks is denied too, except shortcuts');
   // D8: a new sales-manager with no picks gets DENY, not the role
   // defaults (the defaults live in the Team form's pre-checked boxes).
   const fresh = team.resolvePermissions({ role: 'sales-manager', email: 'new@store.test' });
-  assert.equal(fresh.pages.length, 0);
+  assert.equal(fresh.pages.join(','), 'shortcuts');
   assert.equal(fresh.actions.length, 0);
 });
 
@@ -157,15 +160,15 @@ test('D8/D9: named no-picks accounts keep full access; the DeliveryFlow admin em
   const mhamed = team.resolvePermissions({ role: 'sales-manager', email: 'ma46701564@gmail.com' });
   assert.equal(mhamed.pages.slice().sort().join(','), ALL_PAGES.slice().sort().join(','), 'mhamed, no picks → full access');
   const flow = team.resolvePermissions({ role: 'sales-manager', email: 'ma46701563@gmail.com' });
-  assert.equal(flow.pages.length, 0, 'the DeliveryFlow admin account is not a named store account');
+  assert.equal(flow.pages.join(','), 'shortcuts', 'the DeliveryFlow admin account is not a named store account — shortcuts only');
   assert.equal(flow.actions.length, 0);
   const stranger = team.resolvePermissions({ role: 'sales-manager', email: 'someone@store.test' });
-  assert.equal(stranger.pages.length, 0, 'non-named, no picks → DENY');
+  assert.equal(stranger.pages.join(','), 'shortcuts', 'non-named, no picks → DENY, except shortcuts');
   assert.equal(stranger.actions.length, 0);
   // Partial picks: the set list wins, the unset list is denied —
   // no role-default fallback for the missing half either.
   const partial = team.resolvePermissions({ role: 'sales-manager', email: 'someone@store.test', permissions: { pages: ['orders'] } });
-  assert.equal(partial.pages.join(','), 'orders');
+  assert.equal(partial.pages.join(','), 'orders,shortcuts');
   assert.equal(partial.actions.length, 0);
   // Case-insensitive email match for the named accounts.
   const upper = team.resolvePermissions({ role: 'sales-manager', email: 'MA4670156@GMAIL.COM' });
@@ -180,8 +183,8 @@ test('D8: role defaults are the Team form pre-checked values (syncTeamFormPicks)
   team.syncTeamFormPicks();
   const checkedPages = ALL_PAGES.filter((p) => ctx._els['tfPage_' + p].checked).sort();
   const checkedActions = ALL_ACTIONS.filter((a) => ctx._els['tfAction_' + a].checked).sort();
-  assert.deepEqual(checkedPages, ['customers', 'dashboard', 'expenses', 'feedback', 'incomplete', 'inventory', 'orders', 'profits', 'returns', 'sales', 'suppliers']);
-  assert.deepEqual(checkedActions, ['cost.view', 'inventory.editPrice', 'orders.changeStatus', 'orders.notes', 'orders.view', 'products.edit']);
+  assert.deepEqual(checkedPages, ['customers', 'dashboard', 'debts', 'expenses', 'feedback', 'incomplete', 'inventory', 'orders', 'profits', 'returns', 'sales', 'suppliers']);
+  assert.deepEqual(checkedActions, ['cost.view', 'debts.collect', 'inventory.editPrice', 'orders.changeStatus', 'orders.notes', 'orders.view', 'products.edit']);
   vm.runInContext(`$('tfRole').value = 'customer-replies';`, ctx);
   team.syncTeamFormPicks();
   assert.deepEqual(ALL_PAGES.filter((p) => ctx._els['tfPage_' + p].checked).sort(), ['customers', 'feedback', 'incomplete', 'orders']);
@@ -197,7 +200,7 @@ test('resolvePermissions: the two named existing accounts keep full access until
   assert.equal(mhamed.actions.slice().sort().join(','), ALL_ACTIONS.slice().sort().join(','));
   // Once the owner sets picks, the picks win — even for mhamed.
   const picked = team.resolvePermissions({ role: 'sales-manager', email: 'ma46701564@gmail.com', permissions: { pages: ['orders'], actions: ['orders.view'] } });
-  assert.equal(picked.pages.join(','), 'orders');
+  assert.equal(picked.pages.join(','), 'orders,shortcuts');
   // Owner/admin ignore picks: always everything.
   const adminPicked = team.resolvePermissions({ role: 'admin', email: 'a@store.test', permissions: { pages: ['orders'], actions: [] } });
   assert.equal(adminPicked.pages.slice().sort().join(','), ALL_PAGES.slice().sort().join(','));
@@ -229,7 +232,7 @@ test('applyPageVisibility: denied nav items are hidden, allowed ones stay', () =
   team.applyPageVisibility();
   const hidden = items.filter((i) => i.style.display === 'none').map((i) => i.dataset.p).sort();
   const shown = items.filter((i) => i.style.display !== 'none').map((i) => i.dataset.p).sort();
-  assert.deepEqual(shown, ['customers', 'feedback', 'incomplete', 'orders']);
+  assert.deepEqual(shown, ['customers', 'feedback', 'incomplete', 'orders', 'shortcuts']);
   assert.ok(hidden.includes('settings') && hidden.includes('team') && hidden.includes('profits'));
 });
 
@@ -253,7 +256,7 @@ test('rTeam: the four roles render their Arabic labels', () => {
   assert.ok(html.includes('مدير مبيعات'), 'legacy manager renders as sales-manager');
 });
 
-// ---- 1.1.6 Task 4: team form ----
+// ---- Team form ----
 function seedTeamForm(ctx, overrides) {
   const els = ctx._els;
   const set = (id, value) => { els[id] = ctx._makeEl(); els[id].value = value; };
@@ -360,7 +363,7 @@ test('submitTeamForm: the whole submit goes through the outbox — no direct pro
 // ---- 1.1.6 fix round, N1: the Team page says in plain language
 // that page permissions hide pages inside the app but do not block
 // data access for old app versions — update the app to enforce them.
-test('rTeam: the page-permissions limitation notice shows in plain language (N1)', () => {
+test('rTeam: the page-permissions limitation notice shows in plain language', () => {
   const ctx = loadModules();
   const registry = {};
   ctx.document.createElement = () => {
@@ -458,7 +461,7 @@ test('canEditMember matrix: editor x current role x new role x isSelf', () => {
   }
 });
 
-test('teamFormCheckbox renders the .cbx component: all 27 form checkboxes carry class="cbx" and a .cbx-box span', () => {
+test('teamFormCheckbox renders the .cbx component: all 32 form checkboxes carry class="cbx" and a .cbx-box span', () => {
   const ctx = loadModules();
   const registry = seedTeamFormHost(ctx);
   vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
@@ -466,10 +469,12 @@ test('teamFormCheckbox renders the .cbx component: all 27 form checkboxes carry 
   const host = registry.teamFormHost;
   assert.ok(host, 'the form host renders');
   const html = host.innerHTML;
-  assert.equal((html.match(/class="cbx"/g) || []).length, 27, '20 pages + 7 actions, got: ' + html.slice(0, 300));
-  assert.equal((html.match(/<span class="cbx-box">✓<\/span>/g) || []).length, 27, 'one .cbx-box per checkbox');
+  assert.equal((html.match(/class="cbx"/g) || []).length, 32, '23 pages + 9 actions, got: ' + html.slice(0, 300));
+  assert.equal((html.match(/<span class="cbx-box">✓<\/span>/g) || []).length, 32, 'one .cbx-box per checkbox');
   assert.ok(html.includes('id="tfPage_orders"'), 'checkbox ids survive the markup change');
+  assert.ok(html.includes('id="tfPage_updates"'), 'the updates page checkbox renders (1.1.8 item 22)');
   assert.ok(html.includes('id="tfAction_cost.view"'), 'action checkbox ids survive');
+  assert.ok(html.includes('id="tfAction_orders.delete"'), 'the orders.delete checkbox renders (1.1.8 item 6)');
 });
 
 test('renderTeamForm: an admin sees the form (not empty), with role options limited to sales-manager + customer-replies', () => {
@@ -601,4 +606,46 @@ test('loadTeamMemberIntoForm: loading an owner as admin is read-only — every f
   assert.equal(ctx._els.tfSaveBtn.disabled, false, 'the save button re-enables for an editable member');
   assert.equal(ctx._els.tfName.disabled, false);
   assert.equal(ctx._els.tfPage_team.disabled, false);
+});
+
+// ---- 1.1.8 item 11: the debts page is new — sales-managers
+// with stored picks do not inherit it, so the owner runs this
+// one-time migration. Members without picks are untouched.
+test('grantDebtsPageToSalesManagers: only sales-managers with stored picks missing debts get it, via role-edit', async () => {
+  const ctx = loadModules();
+  ctx.toast = () => {};
+  ctx.SFX = { success() {}, error() {}, notify() {}, print() {} };
+  signedInWorld(ctx);
+  vm.runInContext(`teamMembers = [
+    { id: 'uid-owner', name: 'المالك', email: 'owner@store.test', role: 'owner' },
+    { id: 'uid-sm1', name: 'مدير 1', email: 'sm1@store.test', role: 'sales-manager', permissions: { pages: ['orders', 'profits'], actions: ['orders.view'] } },
+    { id: 'uid-sm2', name: 'مدير 2', email: 'sm2@store.test', role: 'sales-manager', permissions: { pages: ['orders', 'debts'], actions: ['orders.view', 'debts.collect'] } },
+    { id: 'uid-sm3', name: 'مدير 3', email: 'sm3@store.test', role: 'sales-manager' },
+    { id: 'uid-cr', name: 'رد', email: 'cr@store.test', role: 'customer-replies', permissions: { pages: ['orders'], actions: ['orders.view'] } },
+  ];`, ctx);
+  const team = vm.runInContext('App.team', ctx);
+  const res = await team.grantDebtsPageToSalesManagers();
+  assert.equal(res.updated.join(','), 'uid-sm1', 'only the sales-manager with picks missing debts is migrated');
+  assert.ok(res.skipped.includes('uid-sm2'), 'already has debts');
+  assert.ok(res.skipped.includes('uid-sm3'), 'no picks — untouched, stays on legacy rules');
+  assert.ok(!res.updated.includes('uid-cr') && !res.skipped.includes('uid-cr'), 'customer-replies is out of scope');
+  const outbox = vm.runInContext('storeCache.outbox', ctx);
+  assert.equal(outbox.length, 1);
+  assert.equal(outbox[0].kind, 'role-edit');
+  assert.equal(outbox[0].uid, 'uid-sm1');
+  assert.ok(outbox[0].pages.includes('debts'), 'debts is in the enqueued picks');
+  assert.ok(outbox[0].actions.includes('debts.collect'), 'debts.collect is in the enqueued picks');
+  const members = vm.runInContext('teamMembers', ctx);
+  const sm1 = members.find((m) => m.id === 'uid-sm1');
+  assert.ok(sm1.permissions.pages.includes('debts'), 'optimistic update');
+});
+
+test('grantDebtsPageToSalesManagers: a non-owner is refused', async () => {
+  const ctx = loadModules();
+  ctx.toast = () => {};
+  ctx.SFX = { success() {}, error() {}, notify() {}, print() {} };
+  vm.runInContext('App.team.setMyPermissions({ role: "admin", email: "a@store.test" })', ctx);
+  const team = vm.runInContext('App.team', ctx);
+  const res = await team.grantDebtsPageToSalesManagers();
+  assert.equal(res.error, 'forbidden');
 });

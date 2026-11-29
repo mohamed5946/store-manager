@@ -11,7 +11,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
 
 function makeWorld() {
   const store = {};
@@ -93,7 +93,7 @@ test('App.diagnostics exists with its named functions after load', () => {
   }
 });
 
-// ---- Task 2: quarantine badge + page ----
+// ---- Quarantine badge + page ----
 test('quarantineBadgeHtml is empty with no failures, shows the count after one', () => {
   const ctx = loadModules();
   const d = vm.runInContext('App.diagnostics', ctx);
@@ -106,7 +106,7 @@ test('quarantineBadgeHtml is empty with no failures, shows the count after one',
   assert.ok(html.includes('showQuarantine()'), 'badge opens the quarantine view');
 });
 
-// ---- 1.1.6 Task 5: activity log fix (rotation, taxonomy, export-before-clear) ----
+// ---- Activity log fix (rotation, taxonomy, export-before-clear) ----
 const StoreFB = require(path.join(__dirname, '..', 'firebase-store.js'));
 
 function cairoDay(d) {
@@ -252,7 +252,7 @@ test('export-before-clear: clear refuses without an export, allows after one, re
   assert.equal(await d.clearActivityLog(), false, 'clearing an empty log is a no-op');
 });
 
-// ---- 1.1.6 Task 5: the store-account box gate ----
+// ---- The store-account box gate ----
 function gateOrder(id, status, paymentStatus, total, amountDue, phone, fee) {
   return {
     clientOrderId: id, id, status, paymentStatus, total, amountDue,
@@ -317,4 +317,34 @@ test('box gate: fixtures where delivered ⟺ paid and no fee PASS', () => {
   const gate = d.compareStoreGate(StoreFB.computeStoreProfit, []);
   assert.equal(gate.pass, true, 'when the definitions agree the gate passes: ' + JSON.stringify(gate.checks.map((c) => c.metric + '=' + c.pass)));
   gate.checks.forEach((c) => assert.equal(c.pass, true, c.metric + ' must pass'));
+});
+
+// ---- 1.1.8 item 17: the activity log has a 'price' category ----
+test('LOG_CATEGORIES includes the price category (item 17)', () => {
+  const cats = vm.runInContext('LOG_CATEGORIES', loadModules());
+  assert.ok(Array.isArray(cats), 'LOG_CATEGORIES is an array');
+  assert.ok(cats.includes('price'), 'price must be a log category, got: ' + cats.join(', '));
+  assert.ok(cats.includes('backup') || cats.includes('general'), 'the pre-existing categories are untouched');
+});
+
+// ---- 1.1.8 item 5: the mirror gate stays green with a returned order ----
+test('box gate: a returned order is excluded on both sides of the mirror', () => {
+  const ctx = loadModules();
+  const d = vm.runInContext('App.diagnostics', ctx);
+  setGateFixtures(ctx, [
+    gateOrder('o1', 'delivered', 'cod_paid', 100, 100, '01500000001'),
+    gateOrder('o2', 'new', 'cod_pending', 50, 50, '01500000002'),
+    gateOrder('o3', 'cancelled', 'cod_pending', 500, 500, '01500000003'),
+    gateOrder('o4', 'returned', 'cod_paid', 700, 700, '01500000004'),
+  ]);
+  const gate = d.compareStoreGate(StoreFB.computeStoreProfit, []);
+  assert.equal(gate.pass, true, 'a returned order must not break the gate: ' + JSON.stringify(gate.checks.map((c) => c.metric + '=' + c.pass)));
+  const byMetric = {};
+  gate.checks.forEach((c) => { byMetric[c.metric] = c; });
+  assert.equal(byMetric['booked-count'].unified, 2, 'booked counts only live orders');
+  assert.equal(byMetric['booked-count'].console, 2);
+  assert.equal(byMetric['booked-revenue'].unified, 150);
+  assert.equal(byMetric['booked-revenue'].console, 150);
+  assert.equal(byMetric.customers.unified, 3, 'the returned-order customer is still a customer (deriveCustomers keeps it)');
+  assert.equal(byMetric.customers.console, 3, 'the console side counts the same population');
 });

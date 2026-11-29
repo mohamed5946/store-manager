@@ -15,7 +15,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'core'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'updates', 'core'];
 
 function makeWorld() {
   const store = {};
@@ -170,4 +170,131 @@ test('staggerRows: with IntersectionObserver rows pause until seen and replay on
   assert.equal(rows[0].style.animation, '', 're-entry restarts the entrance animation');
   assert.equal(rows[0].style.animationPlayState, 'running');
   assert.equal(rows[1].style.animationPlayState, 'paused', 'a row that never entered stays paused');
+});
+
+// ---- 1.1.8 item 7: Esc / backdrop click on the confirm modal rejects it ----
+// Before this fix the modal hid while confirmAction's promise hung
+// forever (no toast, no refusal, no state change). These tests use a
+// world with a tracked mConfirm element and captured listeners, since
+// the plain world swallows document listeners and querySelectorAll.
+function loadConfirmWorld() {
+  const store = {};
+  const localStorage = {
+    getItem: (k) => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+  };
+  const makeEl = (id) => {
+    const classes = new Set(id === 'mConfirm' ? ['mo', 'hidden'] : []);
+    const listeners = {};
+    return {
+      id: id || '',
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+        contains(c) { return classes.has(c); },
+      },
+      style: {}, textContent: '', innerHTML: '', value: '', checked: false,
+      setAttribute() {}, getAttribute() { return null; },
+      appendChild() {}, querySelector() { return null; },
+      querySelectorAll() { return []; },
+      addEventListener(type, fn) { (listeners[type] || (listeners[type] = [])).push(fn); },
+      removeEventListener() {},
+      getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 }; },
+      offsetWidth: 0, clientWidth: 0, clientHeight: 0,
+      remove() {}, click() {}, focus() {}, closest() { return null; },
+      _listeners: listeners,
+      _classes: classes,
+    };
+  };
+  const els = {};
+  els.mConfirm = makeEl('mConfirm');
+  const docListeners = {};
+  const document = {
+    getElementById: (id) => (els[id] || (els[id] = makeEl(id))),
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      if (sel === '.mo') return [els.mConfirm];
+      if (sel === '.mo:not(.hidden)') return [els.mConfirm].filter((el) => !el.classList.contains('hidden'));
+      return [];
+    },
+    addEventListener(type, fn) { (docListeners[type] || (docListeners[type] = [])).push(fn); },
+    removeEventListener() {},
+    createElement: () => makeEl(''),
+    documentElement: { setAttribute() {}, getAttribute() { return null; } },
+    head: { appendChild() {} },
+    body: makeEl('body'),
+  };
+  const ctx = {
+    console, setTimeout: () => 0, clearTimeout: () => {}, localStorage, document,
+    window: null, navigator: {}, location: { href: '' },
+  };
+  ctx.window = ctx;
+  ctx.window.addEventListener = () => {};
+  ctx.window.StoreFB = undefined;
+  ctx.window.Tour = undefined;
+  ctx.window.api = undefined;
+  vm.createContext(ctx);
+  for (const m of MODULES) {
+    const code = fs.readFileSync(path.join(ROOT, 'js', m + '.js'), 'utf8');
+    vm.runInContext(code, ctx, { filename: 'js/' + m + '.js' });
+  }
+  ctx._els = els;
+  ctx._docListeners = docListeners;
+  return ctx;
+}
+
+test('confirmAction: Esc closes mConfirm AND rejects the promise (no hang)', async () => {
+  const ctx = loadConfirmWorld();
+  const d = vm.runInContext('App.diagnostics', ctx);
+  let resolved = 'pending';
+  const p = d.confirmAction('توافق على الاسترجاع رغم كده؟', { ok: 'أوافق على الاسترجاع' });
+  p.then((v) => { resolved = v; });
+  assert.equal(ctx._els.mConfirm.classList.contains('hidden'), false, 'the modal opens');
+  ctx._docListeners.keydown.forEach((fn) => fn({ key: 'Escape' }));
+  assert.equal(await p, false, 'Esc is a safe refusal, like the Cancel button');
+  assert.equal(resolved, false);
+  assert.equal(ctx._els.mConfirm.classList.contains('hidden'), true, 'the modal hides');
+});
+
+test('confirmAction: a backdrop click on mConfirm rejects the promise (no hang)', async () => {
+  const ctx = loadConfirmWorld();
+  const d = vm.runInContext('App.diagnostics', ctx);
+  const p = d.confirmAction('توافق على الاسترجاع رغم كده؟', { ok: 'أوافق على الاسترجاع' });
+  let resolved = 'pending';
+  p.then((v) => { resolved = v; });
+  assert.equal(ctx._els.mConfirm.classList.contains('hidden'), false, 'the modal opens');
+  const el = ctx._els.mConfirm;
+  el._listeners.click.forEach((fn) => fn({ target: el }));
+  assert.equal(await p, false, 'a backdrop click is a safe refusal');
+  assert.equal(resolved, false);
+  assert.equal(ctx._els.mConfirm.classList.contains('hidden'), true, 'the modal hides');
+});
+
+test('confirmAction: Esc with no pending confirm is a harmless no-op', async () => {
+  const ctx = loadConfirmWorld();
+  assert.doesNotThrow(() => {
+    ctx._docListeners.keydown.forEach((fn) => fn({ key: 'Escape' }));
+  });
+});
+
+// N7: Esc on the daily summary must go through closeDailySummary()
+// (which blurs the focused button), not the generic modal hide —
+// parity with the Enter path that already does this.
+test('closeTopLayer (N7): Esc on mDailySummary blurs the focused button', () => {
+  const ctx = loadConfirmWorld();
+  const daily = ctx.document.getElementById('mDailySummary');
+  daily.classList.remove('hidden');
+  const confirm = ctx._els.mConfirm;
+  ctx.document.querySelectorAll = (sel) => {
+    if (sel === '.mo:not(.hidden)') return [confirm, daily].filter((el) => !el.classList.contains('hidden'));
+    if (sel === '.mo') return [confirm, daily];
+    return [];
+  };
+  let blurred = 0;
+  ctx.document.activeElement = { blur() { blurred++; } };
+  ctx._docListeners.keydown.forEach((fn) => fn({ key: 'Escape' }));
+  assert.equal(daily.classList.contains('hidden'), true, 'Esc hides the daily summary');
+  assert.equal(blurred, 1, 'the focused button is blurred (Enter-path parity)');
 });

@@ -11,7 +11,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
 
 function makeWorld() {
   const store = {};
@@ -78,12 +78,12 @@ test('App.settings exists with its named functions after load', () => {
   const ctx = loadModules();
   const settings = vm.runInContext('App.settings', ctx);
   assert.equal(typeof settings, 'object', 'App.settings must exist');
-  for (const fn of ['toggleTheme', 'translate', 'applyLanguage', 'toggleLanguage', 'brandInitials', 'applyBrand', 'loadLogo', 'removeLogo', 'renderGovernoratesSettings', 'saveGovernoratesSettings', 'renderDeletionSettings', 'saveDeletionSettings', 'renderQuotaSettings', 'saveQuotaSettings', 'runDraftDeletion', 'renderDraftFunnel', 'saveWhatsAppSettings', 'saveDeliveryFeeSettings', 'saveConfig', 'checkForUpdate', 'downloadAndInstallUpdate', 'renderOwnerQuotaView', 'quotaBarHtml', 'formatBytes']) {
+  for (const fn of ['toggleTheme', 'translate', 'applyLanguage', 'toggleLanguage', 'brandInitials', 'applyBrand', 'loadLogo', 'removeLogo', 'renderGovernoratesSettings', 'saveGovernoratesSettings', 'renderDeletionSettings', 'saveDeletionSettings', 'renderQuotaSettings', 'saveQuotaSettings', 'runDraftDeletion', 'renderDraftFunnel', 'saveWhatsAppSettings', 'saveDeliveryFeeSettings', 'saveConfig', 'renderOwnerQuotaView', 'quotaBarHtml', 'formatBytes']) {
     assert.equal(typeof settings[fn], 'function', 'App.settings.' + fn + ' must be a function');
   }
 });
 
-// ---- 1.1.6 Task 4: owner quota view ----
+// ---- Owner quota view ----
 function seedQuotaEls(ctx) {
   ctx._els.quotaInfo = ctx._makeEl();
   ctx._els.quotaStatus = ctx._makeEl();
@@ -151,7 +151,7 @@ test('renderQuotaSettings: an owner on a build without counters still gets write
   assert.ok(el.innerHTML.includes('1 GiB'), 'storage estimate renders without counters');
 });
 
-// ---- 1.1.6 Task 5: governorates (verify-only + toggle log entry) ----
+// ---- Governorates (verify-only + toggle log entry) ----
 const StoreFB = require(path.join(__dirname, '..', 'firebase-store.js'));
 function seedGovWorld(ctx, saved) {
   vm.runInContext(`escHtml = function(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');};
@@ -244,27 +244,9 @@ test('governorates save: a failed save logs nothing', async () => {
   assert.equal(vm.runInContext('App.diagnostics.getLog().length', ctx), 0, 'a failed write leaves no log entry');
 });
 
-test('downloadAndInstallUpdate: passes the migration marker state to installUpdate', async () => {
+test('App.settings no longer owns the updater (moved to App.updates, item 22)', () => {
   const ctx = loadModules();
   const settings = vm.runInContext('App.settings', ctx);
-  ctx._els.updProgress = ctx._makeEl();
-  ctx._els.updDlBtn = ctx._makeEl();
-  const installs = [];
-  ctx.window.api = {
-    downloadUpdate: async () => ({ ok: true, path: '/tmp/x.exe' }),
-    installUpdate: async (opts) => { installs.push(opts); return { ok: true }; },
-    onUpdateDownloadProgress: () => {},
-    openExternal: () => {},
-  };
-  vm.runInContext(`_updInfo = { updateAvailable: true, url: 'https://example.test/x.exe' };`, ctx);
-  await settings.downloadAndInstallUpdate();
-  assert.equal(installs.length, 1, 'the install runs after a good download');
-  assert.equal(installs[0].migrationMigrated, false, 'no marker → not migrated');
-  installs.length = 0;
-  ctx.localStorage.setItem('sb_migration_v1', JSON.stringify({ migrated: true, backupPath: 'backups/2026-11-28/local-stores.json' }));
-  await settings.downloadAndInstallUpdate();
-  assert.equal(installs.length, 1);
-  assert.equal(installs[0].migrationMigrated, true, 'the migrated marker travels with the install call');
-  assert.equal(installs[0].backupPath, 'backups/2026-11-28/local-stores.json');
-  assert.equal(installs[0].restoredFrom, null, 'no restore record exists yet');
+  assert.equal(settings.checkForUpdate, undefined, 'checkForUpdate lives in App.updates now');
+  assert.equal(settings.downloadAndInstallUpdate, undefined, 'downloadAndInstallUpdate lives in App.updates now');
 });

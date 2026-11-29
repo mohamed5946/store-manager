@@ -213,11 +213,11 @@ test('index.html wires the waybill in: scripts, buttons, functions', () => {
   assert.ok(html.includes('Waybill.waybillSheetHtml(d, true)'));
 });
 
-// ---- 1.1.6 Task 6: waybill data page + migration flow ----
+// ---- Waybill data page + migration flow ----
 // The js/ modules load in a stub-DOM vm world in the real browser
 // load order (waybill-data.js last, after auth.js — it wires applyCfg).
 const vm = require('node:vm');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'waybill-data'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'waybill-data'];
 
 function makeWorld() {
   const store = {};

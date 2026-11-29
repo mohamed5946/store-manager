@@ -1,4 +1,4 @@
-// 1.1.6 Task 1: projection + unified feed.
+// Projection + unified feed.
 // storeOrderToSale converts one Firestore order into the sale shape
 // the dashboard/sales/customers screens consume; buildUnifiedFeed
 // merges local manual records with the projected website orders.
@@ -17,7 +17,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth'];
 
 function makeEl() {
   return {
@@ -396,7 +396,7 @@ test('rCusts merges phone-derived store customers with the local list', () => {
   assert.ok(html.includes('متجر'), 'derived rows are marked as store customers');
 });
 
-// ---- Task 2: quarantine ledger + reconciliation + source splits ----
+// ---- Quarantine ledger + reconciliation + source splits ----
 
 test('an order with an unknown status lands in quarantine with its reason code', () => {
   const ctx = loadModules();
@@ -499,4 +499,60 @@ test('calcPr reads the unified feed and drops the per-product merge double-count
   // p1: local 1x500 rev + projected 2x100 rev = 700 rev, one row only.
   assert.ok(byProd.includes('700.00'), 'per-product revenue must count the projected lines once, got: ' + byProd.slice(0, 300));
   assert.equal((byProd.match(/لمبة/g) || []).length, 1, 'one row per product, no double-count');
+});
+
+// ---- 1.1.8 items 5, 7: returned orders in the projection ----
+test('classifyOrder: returned is excluded with reason returned, never booked or realised', () => {
+  const ctx = loadModules();
+  const c = vm.runInContext(`classifyOrder('returned', 'cod_paid')`, ctx);
+  assert.equal(c.booked, false);
+  assert.equal(c.excluded, true);
+  assert.equal(c.reason, 'returned');
+  assert.equal(c.realised, false);
+  assert.equal(c.codDebt, false);
+  const cc = vm.runInContext(`classifyOrder('cancelled', 'cod_pending')`, ctx);
+  assert.equal(cc.reason, 'cancelled', 'cancelled keeps its own reason');
+});
+
+test('buildUnifiedFeed: a returned order lands in excluded, not in booked', () => {
+  const ctx = loadModules();
+  const p = vm.runInContext('App.projection', ctx);
+  vm.runInContext('sales = []; customers = []; products = []; storeProducts = []; storeInventoryMap = {}; storeShipping = []; storeAttempts = []; storeDrafts = [];', ctx);
+  const ret = order({ status: 'returned', paymentStatus: 'cod_paid', clientOrderId: 'ORD-R' });
+  const live = order({ status: 'delivered', paymentStatus: 'cod_paid', clientOrderId: 'ORD-A' });
+  vm.runInContext('storeOrders = [' + JSON.stringify(ret) + ',' + JSON.stringify(live) + '];', ctx);
+  const feed = p.buildUnifiedFeed();
+  assert.equal(feed.excluded.length, 1, 'the returned order is excluded');
+  assert.equal(feed.excluded[0].reason, 'returned');
+  assert.equal(feed.excluded[0].orderId, 'ORD-R');
+  assert.equal(feed.splits.booked.count, 1, 'booked counts only the live order');
+  assert.equal(feed.splits.realised.count, 1);
+});
+
+test('deriveCustomers: a returned order still yields its customer', () => {
+  const ctx = loadModules();
+  const p = vm.runInContext('App.projection', ctx);
+  const ret = order({ status: 'returned', paymentStatus: 'cod_paid', clientOrderId: 'ORD-R' });
+  const custs = p.deriveCustomers([], [ret]);
+  assert.equal(custs.length, 1, 'the returned-order customer is still a customer');
+  assert.equal(custs[0].name, 'أحمد');
+  const canc = p.deriveCustomers([], [order({ status: 'cancelled', clientOrderId: 'ORD-C' })]);
+  assert.equal(canc.length, 0, 'cancelled still yields no customer');
+});
+
+// N4: the projected sale carries the order's updatedAt (null when
+// absent) — buildCodDebts stamps the 'paid' flip from it instead
+// of from the day the flip was first detected.
+test('buildUnifiedFeed (N4): the projected sale carries updatedAt', () => {
+  const ctx = loadModules();
+  const p = vm.runInContext('App.projection', ctx);
+  vm.runInContext('sales = []; customers = []; products = []; storeProducts = []; storeInventoryMap = {}; storeShipping = []; storeAttempts = []; storeDrafts = [];', ctx);
+  const o = order({ status: 'delivered', paymentStatus: 'cod_paid', clientOrderId: 'ORD-A', updatedAt: '2026-11-25T11:30:00Z' });
+  const oNoStamp = order({ status: 'delivered', paymentStatus: 'cod_paid', clientOrderId: 'ORD-B' });
+  vm.runInContext('storeOrders = [' + JSON.stringify(o) + ',' + JSON.stringify(oNoStamp) + '];', ctx);
+  const feed = p.buildUnifiedFeed();
+  const byId = {};
+  feed.projected.forEach((s) => { byId[s.orderId] = s; });
+  assert.equal(new Date(byId['ORD-A'].updatedAt).getTime(), new Date('2026-11-25T11:30:00Z').getTime(), 'the flip time rides the projected sale, got: ' + byId['ORD-A'].updatedAt);
+  assert.equal(byId['ORD-B'].updatedAt, null, 'an order without updatedAt projects null, not undefined');
 });
