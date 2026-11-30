@@ -92,25 +92,21 @@ body{
 .wb:hover{filter:brightness(.75)}
 .wx{background:#ff5f57}.wm{background:#febc2e}.wz{background:#28c840}
 
-/* iOS toggle */
-.thm{
+/* theme checkbox (1.1.10 item 2) — a real checkbox, not a slider */
+.theme-cbx{
   width:42px;height:24px;border-radius:12px;
-  background:var(--act);border:none;cursor:pointer;
+  background:var(--act);cursor:pointer;
   position:relative;-webkit-app-region:no-drag;
   transition:background var(--spd);flex-shrink:0;
+  display:inline-flex;align-items:center;
 }
-[data-theme="dark"] .thm{background:var(--acc)}
-.thm::before{
-  content:'';position:absolute;
-  width:18px;height:18px;border-radius:50%;
-  background:#fff;top:3px;left:3px;
-  transition:transform .22s var(--ease);
-  box-shadow:0 1px 3px rgba(0,0,0,.3);
-}
-[data-theme="dark"] .thm::before{transform:translateX(18px)}
+[data-theme="dark"] .theme-cbx{background:var(--ornD)}
+.theme-cbx:focus-within{outline:2px solid var(--acctx);outline-offset:2px}
 .thm-i{position:absolute;top:50%;transform:translateY(-50%);font-size:9px;pointer-events:none}
-.thm-i.m{right:4px}[data-theme="light"] .thm-i.m{opacity:0}
-.thm-i.s{left:4px}[data-theme="dark"] .thm-i.s{opacity:0}
+.thm-i.m{right:4px}
+.thm-i.s{left:4px}
+.theme-cbx input:not(:checked) ~ .thm-i.m{opacity:0}
+.theme-cbx input:checked ~ .thm-i.s{opacity:0}
 
 /* ══ CUSTOM CHECKBOX (.cbx) — the ONE checkbox component for the whole app ══
    Markup: <label class="cbx"><input type="checkbox" id="..."><span class="cbx-box">✓</span> label text</label>
@@ -136,6 +132,7 @@ body{
 .cbx input[type="checkbox"]:focus-visible + .cbx-box{
   outline:2px solid var(--acctx);outline-offset:2px;
 }
+.cbx:has(input:disabled){opacity:.55;cursor:not-allowed}
 
 /* lang btn */
 .lang-btn{
@@ -204,14 +201,33 @@ body{
 .ai-brief{padding:10px 16px;border-bottom:1px solid var(--bdr);font-size:13px}
 .ai-chip-row{display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px 0}
 .ai-chip{padding:5px 10px;border-radius:999px;border:1px solid var(--bdr2);background:var(--hov);color:var(--t2);cursor:pointer;font-size:12px;font-family:inherit}
-.ai-chip:hover{background:var(--acc);color:var(--onacc)}
+.ai-chip:hover{background:var(--orng);color:var(--acctx)}
 .ai-chat{flex:1;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:8px}
 .ai-msg{padding:9px 12px;border-radius:12px;font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word;animation:aiMsgIn .25s ease}
-.ai-msg.user{background:var(--acc);color:var(--onacc);align-self:flex-start}
+.ai-msg.user{background:var(--orng);color:var(--acctx);align-self:flex-start}
 .ai-msg.assistant{background:var(--hov);color:var(--t1);align-self:stretch}
 .ai-msg.local{background:var(--bg3);color:var(--t2);align-self:stretch;border:1px dashed var(--bdr2)}
 @keyframes aiMsgIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
 .ai-confirm{border:1px solid var(--bdr2);border-radius:12px;padding:12px;margin:0 16px 12px;background:var(--bg3)}
+.ai-confirm-title{font-size:14px;font-weight:700;color:var(--t1);margin-bottom:6px}
+.ai-confirm-body{font-size:13px;line-height:1.7;color:var(--t2);margin-bottom:10px;white-space:pre-wrap}
+.ai-confirm-btns{display:flex;gap:8px;justify-content:flex-start}
+.ai-wa-card{border:1px solid var(--bdr2);border-radius:12px;padding:12px;margin:0 16px 12px;background:var(--bg3)}
+.ai-wa-text{font-size:13px;line-height:1.7;color:var(--t1);white-space:pre-wrap;margin-bottom:10px}
+.ai-ctx{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:0;font-size:12px;color:var(--t3)}
+.ai-ctx-label{color:var(--t2);font-weight:600}
+.ai-ctx-row{color:var(--t1)}
+.ai-ctx-x{font-family:inherit;border:none;background:transparent;color:var(--t2);cursor:pointer;font-size:12px;padding:2px 6px;border-radius:6px}
+.ai-ctx-x:hover{background:var(--hov)}
+.ai-ctx-inc{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--t2)}
+.ai-brief-row{font-family:inherit;display:flex;justify-content:space-between;align-items:center;width:100%;padding:8px 10px;border-radius:8px;background:transparent;border:none;cursor:pointer;font-size:13px;color:var(--t1);text-align:start}
+.ai-brief-row:hover{background:var(--hov)}
+.ai-brief-row:disabled{opacity:.55;cursor:default}
+.ai-brief-label{flex:1;text-align:start}
+.ai-brief-count{background:var(--orng);color:var(--acctx);border-radius:999px;padding:1px 8px;font-size:12px;font-weight:700}
+.ai-brief-clear{text-align:center;color:var(--grn);font-size:13px;padding:8px}
+.ai-chip-offline{border-style:dashed;color:var(--t3);background:transparent}
+.ai-chip-offline:hover{background:var(--hov);color:var(--t3)}
 .ai-input-row{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--bdr)}
 .ai-input-row input{flex:1}
 .ai-foot{display:flex;gap:8px;align-items:center;padding:0 16px 14px}
@@ -553,16 +569,18 @@ tr:hover .row-acts{opacity:1}
   display:inline-flex;align-items:center;gap:6px;white-space:nowrap;
 }
 .btn:active{transform:scale(.97)}
-.btn-p{background:var(--acc);color:var(--onacc);box-shadow:0 2px 8px var(--accg)}
-.btn-p:hover{background:var(--acc2);box-shadow:0 4px 14px var(--accg)}
+.btn-p{background:#9A3412;color:#F7F2EA;box-shadow:0 2px 8px var(--accg)}
+.btn-p:hover{filter:brightness(1.12);box-shadow:0 4px 14px var(--accg)}
 .btn-g{background:var(--hov);color:var(--t2);border:1px solid var(--bdr2)}
 .btn-g:hover{background:var(--act);color:var(--t1)}
 .btn-d{background:var(--redg);color:var(--red)}
 .btn-d:hover{background:var(--redg)}
+.btn-r{background:var(--redg);color:var(--red)}
+.btn-r:hover{background:var(--redg)}
 .btn-sm{padding:6px 12px;font-size:12px;border-radius:8px}
-.btn-3d{background:linear-gradient(135deg,var(--acc),var(--ornD));border-bottom:3px solid var(--ornD);box-shadow:0 4px 14px var(--accg)}
-.btn-3d:hover{background:linear-gradient(135deg,var(--acc2),var(--ornD))}
-.btn-3d:active{transform:translateY(2px);box-shadow:0 1px 4px var(--accg);border-bottom-width:1px}
+.btn-3d{background:#9A3412;color:#F7F2EA;box-shadow:0 4px 14px var(--accg)}
+.btn-3d:hover{filter:brightness(1.12)}
+.btn-3d:active{transform:translateY(2px);box-shadow:0 1px 4px var(--accg)}
 
 /* ══ MENUS — themed selects + context menus (1.1.7) ══ */
 .ms-wrap{position:relative;display:inline-block;vertical-align:middle;max-width:100%}
@@ -669,6 +687,12 @@ label{font-size:12px;font-weight:600;color:var(--t2);display:flex;align-items:ce
 .ds-delay{background:var(--purg);color:var(--purtx)}
 .ds-ret{background:var(--goldg);color:var(--goldtx)}
 .ds-dot{width:5px;height:5px;border-radius:50%;background:currentColor;animation:pulse 2s infinite}
+/* ══ SHIPPING DIRECTION (1.1.10 item 4) — pills with borders are the
+   "direction" identity, vs borderless status pills. .dir-in is told
+   apart from the look-alike .ds-pend pill (same bg + color) by its
+   border. Palette tokens only. ══ */
+.dir-out{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:1px 8px;margin-top:4px;white-space:nowrap;background:var(--hov);color:var(--t2);border:1px solid var(--bdr2)}
+.dir-in{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:1px 8px;margin-top:4px;white-space:nowrap;background:var(--orng);color:var(--acctx);border:1px solid var(--acctx)}
 @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.65)}}
 
 /* ══ PROGRESS ══ */
@@ -882,7 +906,6 @@ label{font-size:12px;font-weight:600;color:var(--t2);display:flex;align-items:ce
 #tourTitle{font-size:17px;font-weight:900;margin-bottom:6px}
 #tourText{font-size:13.5px;line-height:1.9;color:var(--t2);margin-bottom:12px}
 .tour-never{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--t3);cursor:pointer;margin-bottom:12px}
-.tour-never input{accent-color:var(--acc);width:16px;height:16px;cursor:pointer}
 .tour-btns{display:flex;gap:8px;align-items:center}
 .tour-btns .spacer{flex:1}
 #tourDots{display:flex;gap:5px;justify-content:center;margin-top:14px}
@@ -1016,7 +1039,7 @@ label{font-size:12px;font-weight:600;color:var(--t2);display:flex;align-items:ce
       <button class="wb wz" data-eh-click="6" title="Maximize"></button>
     </div>
     <button class="lang-btn" id="langBtn" data-eh-click="7"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg> AR</button>
-    <div class="thm" data-eh-click="8"><span class="thm-i m"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span><span class="thm-i s"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg></span></div>
+    <label class="cbx theme-cbx" title="الوضع الداكن" aria-label="الوضع الداكن"><input type="checkbox" id="themeToggle" data-eh-change="8"><span class="thm-i m"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span><span class="thm-i s"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg></span></label>
     <div id="notifBtn" data-eh-click="9" title="الإشعارات"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="notifDot"></span></div>
   </div>
   <div class="tbr">
@@ -1658,9 +1681,9 @@ label{font-size:12px;font-weight:600;color:var(--t2);display:flex;align-items:ce
       <div id="aiSettingsLocked" style="font-size:12px;color:var(--t3);margin-bottom:12px">مفتاح Gemini بيدخله المالك بس — لو مش مالك، الإعدادات دي مقفولة.</div>
       <div class="fg">
         <div class="fgr full"><label>مفتاح Gemini (AI Studio)</label><input id="aiKeyInput" type="password" placeholder="AIza…" autocomplete="off"></div>
-        <div class="fgr"><label><input type="checkbox" id="aiEnabled"> المساعد شغال</label></div>
-        <div class="fgr"><label><input type="checkbox" id="aiPersistHistory"> احفظ سجل المحادثة بين الجلسات</label></div>
-        <div class="fgr"><label>الحد اليومي للطلبات (1–50)</label><input id="aiLimitInput" type="number" min="1" max="50" placeholder="50"></div>
+        <div class="fgr"><label class="cbx" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="aiEnabled"><span class="cbx-box">✓</span> المساعد شغال</label></div>
+        <div class="fgr"><label class="cbx" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="aiPersistHistory"><span class="cbx-box">✓</span> احفظ سجل المحادثة بين الجلسات</label></div>
+        <div class="fgr"><label>الحد اليومي للطلبات (1–500)</label><input id="aiLimitInput" type="number" min="1" max="500" placeholder="50"></div>
       </div>
       <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p btn-3d" id="aiVerifyBtn">حفظ المفتاح والتحقق</button><button class="btn btn-g btn-3d" id="aiClearBtn">مسح المفتاح</button><button class="btn btn-g btn-3d" id="aiLimitSave">حفظ الحد</button></div>
       <div id="aiSettingsStatusLine" style="font-size:12px;color:var(--t3);margin-top:10px"></div>
@@ -1882,7 +1905,7 @@ label{font-size:12px;font-weight:600;color:var(--t2);display:flex;align-items:ce
     <div id="tourStepNo"></div>
     <div id="tourTitle"></div>
     <div id="tourText"></div>
-    <label class="tour-never"><input type="checkbox" id="tourNever"> متعرضش الجولة دي تاني</label>
+    <label class="cbx tour-never"><input type="checkbox" id="tourNever"><span class="cbx-box">✓</span> متعرضش الجولة دي تاني</label>
     <div class="tour-btns">
       <button class="btn btn-g btn-sm" id="tourPrevBtn" data-eh-click="112">السابق</button>
       <button class="btn btn-g btn-sm" data-eh-click="113">تخطي</button>
@@ -2145,6 +2168,7 @@ label{font-size:12px;font-weight:600;color:var(--t2);display:flex;align-items:ce
 <script src="js/money.js"></script>
 <script src="js/projection.js"></script>
 <script src="js/sync.js"></script>
+<script src="js/order-direction.js"></script>
 <script src="js/orders.js"></script>
 <script src="js/order-delete.js"></script>
 <script src="js/order-duplicate.js"></script>
