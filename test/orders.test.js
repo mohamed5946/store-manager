@@ -132,7 +132,7 @@ test('showStoreOrderDetail: no cost.view → no cost column and no cost value', 
 // The plain loadModules() world has no $ and no core.js, so these tests
 // use a DOM-backed world (cached stub elements, stubbed timers) that
 // loads the modules in browser order, core.js last.
-const DOM_MODULES_RET = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'returns', 'team', 'settings', 'diagnostics', 'auth', 'core'];
+const DOM_MODULES_RET = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'returns', 'return-request', 'team', 'settings', 'diagnostics', 'auth', 'core'];
 function loadDomWorldRet() {
   const store = {};
   const localStorage = {
@@ -192,6 +192,12 @@ function retOrder(over) {
 }
 function stubReturnFlow(ctx) {
   const calls = { outbox: [], toasts: [], infos: [], renders: 0 };
+  // 1.1.9 Item 6 (D10): setStoreOrderStatus now refuses while
+  // permissions are unresolved — these tests exercise the return
+  // gate, so the world signs in as an owner first (the real app
+  // only offers the status select after resolvePermissions).
+  // myPermissions is a `let` in team.js: assign inside the vm.
+  vm.runInContext(`myPermissions = { role: 'owner', pages: ['orders'], actions: ['orders.changeStatus'] };`, ctx);
   ctx.enqueueOutbox = async (e) => { calls.outbox.push(e); return { ok: true }; };
   ctx.updateCachedOrder = () => {};
   ctx.toast = (...a) => { calls.toasts.push(a); };
@@ -202,22 +208,23 @@ function stubReturnFlow(ctx) {
   return calls;
 }
 
-test('setStoreOrderStatus: a return inside the window asks once, then goes through with no override', async () => {
+test('setStoreOrderStatus: a return inside the window asks once, then files a request — the order stays delivered', async () => {
   const ctx = loadDomWorldRet();
   const calls = stubReturnFlow(ctx);
-  // M4: the within-window return now asks for an optional reason in
-  // the confirm dialog (the audit used to get returnReason: null
-  // always); the confirm itself is the only gate — no override.
+  // 1.1.9 item 4 (B1): choosing "مرتجع" files a return REQUEST —
+  // the order stays 'delivered' with a pending flag until an
+  // owner/admin approves it. No override exists at request time.
   ctx.confirmAction = async () => true;
   vm.runInContext('storeOrders = [' + JSON.stringify(retOrder()) + '];', ctx);
   await vm.runInContext(`App.orders.setStoreOrderStatus('o1','delivered','returned')`, ctx);
-  assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'returned');
+  assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'delivered', 'still delivered while pending');
+  assert.ok(vm.runInContext(`!!storeOrders[0].returnRequested`, ctx), 'the optimistic flag is stamped');
+  assert.equal(vm.runInContext(`storeOrders[0].returnRequested.at`, ctx), null, 'at stays null until the push resolves it');
+  assert.equal(vm.runInContext(`storeOrders[0].returnRequested.late`, ctx), false, 'in-window request is not late');
   assert.equal(calls.outbox.length, 1);
-  assert.equal(calls.outbox[0].kind, 'order-status');
-  assert.equal(calls.outbox[0].from, 'delivered');
-  assert.equal(calls.outbox[0].to, 'returned');
-  assert.equal(calls.outbox[0].returnOverride, undefined, 'no override flag inside the window');
-  assert.equal(calls.outbox[0].returnReason, undefined, 'an empty reason rides as nothing, not an empty string');
+  assert.equal(calls.outbox[0].kind, 'return-request');
+  assert.equal(calls.outbox[0].orderId, 'o1');
+  assert.equal(calls.outbox[0].reason, undefined, 'an empty reason rides as nothing, not an empty string');
 });
 
 test('setStoreOrderStatus: the reason typed in the confirm rides the outbox entry (M4)', async () => {
@@ -227,9 +234,11 @@ test('setStoreOrderStatus: the reason typed in the confirm rides the outbox entr
   ctx.confirmActionReason = () => 'عيب مصنع';
   vm.runInContext('storeOrders = [' + JSON.stringify(retOrder()) + '];', ctx);
   await vm.runInContext(`App.orders.setStoreOrderStatus('o1','delivered','returned')`, ctx);
-  assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'returned');
+  assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'delivered', 'still delivered while pending');
+  assert.equal(vm.runInContext(`storeOrders[0].returnRequested.reason`, ctx), 'عيب مصنع');
   assert.equal(calls.outbox.length, 1);
-  assert.equal(calls.outbox[0].returnReason, 'عيب مصنع', 'the audit will carry the reason');
+  assert.equal(calls.outbox[0].kind, 'return-request');
+  assert.equal(calls.outbox[0].reason, 'عيب مصنع', 'the audit will carry the reason');
 });
 
 test('setStoreOrderStatus: cancelling the return confirm writes nothing and resets the row (M4)', async () => {
@@ -239,11 +248,12 @@ test('setStoreOrderStatus: cancelling the return confirm writes nothing and rese
   vm.runInContext('storeOrders = [' + JSON.stringify(retOrder()) + '];', ctx);
   await vm.runInContext(`App.orders.setStoreOrderStatus('o1','delivered','returned')`, ctx);
   assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'delivered', 'the order is untouched');
+  assert.equal(vm.runInContext(`!!storeOrders[0].returnRequested`, ctx), false, 'no flag for a cancelled request');
   assert.equal(calls.outbox.length, 0, 'no outbox entry for a cancelled return');
   assert.equal(calls.renders, 1, 'the row re-renders so the select resets');
 });
 
-test('setStoreOrderStatus: a late return approved by the owner enqueues with returnOverride', async () => {
+test('setStoreOrderStatus: a late return request files as late — the override is decided at approval, not at request time', async () => {
   const ctx = loadDomWorldRet();
   const calls = stubReturnFlow(ctx);
   ctx.confirmAction = async () => true;
@@ -251,12 +261,14 @@ test('setStoreOrderStatus: a late return approved by the owner enqueues with ret
   const late = retOrder({ deliveredAt: new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString() });
   vm.runInContext('storeOrders = [' + JSON.stringify(late) + '];', ctx);
   await vm.runInContext(`App.orders.setStoreOrderStatus('o1','delivered','returned')`, ctx);
-  assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'returned');
+  assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'delivered', 'still delivered while pending');
+  assert.equal(vm.runInContext(`storeOrders[0].returnRequested.late`, ctx), true, 'the flag records the late request');
   assert.equal(calls.outbox.length, 1);
-  assert.equal(calls.outbox[0].returnOverride, true, 'the approval rides the outbox entry');
+  assert.equal(calls.outbox[0].kind, 'return-request');
+  assert.equal(calls.outbox[0].returnOverride, undefined, 'no override rides the request — approval stamps it');
 });
 
-test('setStoreOrderStatus: a late return refused by the owner writes nothing and resets the row', async () => {
+test('setStoreOrderStatus: a refused return request writes nothing and resets the row', async () => {
   const ctx = loadDomWorldRet();
   const calls = stubReturnFlow(ctx);
   ctx.confirmAction = async () => false;
@@ -269,22 +281,25 @@ test('setStoreOrderStatus: a late return refused by the owner writes nothing and
   assert.equal(calls.renders, 1, 'the row re-renders so the select resets');
 });
 
-test('setStoreOrderStatus: a late return by a sales-manager shows the permission message and writes nothing', async () => {
+test('setStoreOrderStatus: a late return by a sales-manager files the request — approval (not the request) is owner/admin-only', async () => {
   const ctx = loadDomWorldRet();
   const calls = stubReturnFlow(ctx);
-  ctx.confirmAction = async () => { throw new Error('must not ask a non-owner to approve'); };
+  // 1.1.9 item 4 (gate 2-h): every return waits for approval, so
+  // the REQUEST itself has no owner/admin gate — the sales-manager
+  // files it, and only the approval is restricted.
+  ctx.confirmAction = async () => true;
   ctx.App.team = { isOwner: () => false, isAdmin: () => false, can: () => true };
   const late = retOrder({ deliveredAt: new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString() });
   vm.runInContext('storeOrders = [' + JSON.stringify(late) + '];', ctx);
   await vm.runInContext(`App.orders.setStoreOrderStatus('o1','delivered','returned')`, ctx);
   assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'delivered');
-  assert.equal(calls.outbox.length, 0);
-  assert.equal(calls.infos.length, 1, 'one explanatory message, not a silent no-op');
-  assert.ok(calls.infos[0].html.includes('للمالك/الأدمن بس'), calls.infos[0].html);
-  assert.ok(calls.infos[0].html.includes('فهمت'), 'the message has a single working button');
+  assert.ok(vm.runInContext(`!!storeOrders[0].returnRequested`, ctx), 'the request is filed');
+  assert.equal(calls.outbox.length, 1);
+  assert.equal(calls.outbox[0].kind, 'return-request');
+  assert.equal(calls.infos.length, 0, 'no permission modal at request time');
 });
 
-test('setStoreOrderStatus: unknown deliveredAt takes the late path (owner override)', async () => {
+test('setStoreOrderStatus: unknown deliveredAt files the request as late', async () => {
   const ctx = loadDomWorldRet();
   const calls = stubReturnFlow(ctx);
   ctx.confirmAction = async () => true;
@@ -292,17 +307,21 @@ test('setStoreOrderStatus: unknown deliveredAt takes the late path (owner overri
   const unknown = retOrder({ deliveredAt: null });
   vm.runInContext('storeOrders = [' + JSON.stringify(unknown) + '];', ctx);
   await vm.runInContext(`App.orders.setStoreOrderStatus('o1','delivered','returned')`, ctx);
-  assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'returned');
-  assert.equal(calls.outbox[0].returnOverride, true, 'unknown counts as late (Q1)');
+  assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'delivered', 'still delivered while pending');
+  assert.equal(vm.runInContext(`storeOrders[0].returnRequested.late`, ctx), true, 'unknown counts as late');
+  assert.equal(calls.outbox[0].kind, 'return-request');
 });
 
-test('reopenStoreOrder: a returned order is a no-op, a cancelled order still reopens', async () => {
+test('reopenStoreOrder: a returned order is a no-op, a cancelled-from-returned order is a no-op, a cancelled order still reopens', async () => {
   const ctx = loadDomWorldRet();
   const calls = stubReturnFlow(ctx);
-  vm.runInContext('storeOrders = [' + JSON.stringify(retOrder({ id: 'o-ret', status: 'returned' })) + ',' + JSON.stringify(retOrder({ id: 'o-canc', status: 'cancelled' })) + '];', ctx);
+  vm.runInContext('storeOrders = [' + JSON.stringify(retOrder({ id: 'o-ret', status: 'returned' })) + ',' + JSON.stringify(retOrder({ id: 'o-canc', status: 'cancelled' })) + ',' + JSON.stringify(retOrder({ id: 'o-cfr', status: 'cancelled', cancelledFromReturned: true })) + '];', ctx);
   await vm.runInContext(`App.orders.reopenStoreOrder('o-ret')`, ctx);
   assert.equal(vm.runInContext(`storeOrders[0].status`, ctx), 'returned', 'a returned order never reopens (D1)');
   assert.equal(calls.outbox.length, 0, 'no write, no enqueue for the returned order');
+  await vm.runInContext(`App.orders.reopenStoreOrder('o-cfr')`, ctx);
+  assert.equal(vm.runInContext(`storeOrders[2].status`, ctx), 'cancelled', 'a cancelled-from-returned order never reopens (1.1.9 item 2, J1)');
+  assert.equal(calls.outbox.length, 0, 'no write, no enqueue for the cancelled-from-returned order');
   await vm.runInContext(`App.orders.reopenStoreOrder('o-canc')`, ctx);
   assert.equal(vm.runInContext(`storeOrders[1].status`, ctx), 'new', 'cancelled still reopens');
   assert.equal(calls.outbox.length, 1);

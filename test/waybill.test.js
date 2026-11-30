@@ -189,14 +189,18 @@ test('waybillSheetHtml: approved layout, order, and compact print', () => {
   assert.ok(!Waybill.waybillSheetHtml(evil, false).includes('<script>alert(1)'));
 });
 
-test('waybillPrintDoc: complete print document calling window.print()', () => {
+test('waybillPrintDoc: complete print document with NO inline script (CSP: the opener prints)', () => {
   const d = Waybill.buildWaybillData(sampleOrder(), 'أرامكس', {});
   const doc = Waybill.waybillPrintDoc(d);
   assert.ok(doc.startsWith('<!DOCTYPE html>'));
   assert.ok(doc.includes('dir="rtl"'));
   assert.ok(doc.includes('بوليصة شحن #456789'));
-  assert.ok(doc.includes('window.print()'));
+  assert.ok(!doc.includes('<script>'), 'no inline script in the print doc — it would be blocked by CSP');
+  assert.ok(!doc.includes('window.print()'), 'the doc no longer prints itself');
   assert.ok(doc.includes('المتجر'));
+  // The opener prints after load instead (CSP §7.0: a print window
+  // opened with window.open() inherits the opener's CSP).
+  assert.ok(html.includes('printWindowAfterLoad(pw)'), 'the waybill opener prints via printWindowAfterLoad');
 });
 
 // ---- Wiring in index.html ----
@@ -205,9 +209,9 @@ test('index.html wires the waybill in: scripts, buttons, functions', () => {
   assert.ok(html.includes('function printWaybill(id)'));
   assert.ok(html.includes('function doPrintWaybill(id)'));
   // Button in the store-orders table + button in the order detail modal.
-  const calls = html.match(/onclick="printWaybill\('/g) || [];
+  const calls = html.match(/data-eh-click="printWaybill"/g) || [];
   assert.ok(calls.length >= 2, 'expected >=2 printWaybill buttons, got ' + calls.length);
-  assert.ok(html.includes("onclick=\"doPrintWaybill('"));
+  assert.ok(html.includes('data-eh-click="doPrintWaybill"'));
   // Print goes through the existing print-window pattern.
   assert.ok(html.includes('Waybill.waybillPrintDoc(d)'));
   assert.ok(html.includes('Waybill.waybillSheetHtml(d, true)'));
@@ -564,5 +568,5 @@ test('renderWaybillDataSettings: the card renders into the settings page with th
   assert.ok(host.innerHTML.includes('value="متجري"'), 'the brand field carries the cached value');
   assert.ok(host.innerHTML.includes('value="شركة النيل"'), 'the company field carries the cached value');
   assert.ok(host.innerHTML.includes('value="01000000000"'), 'the phone field carries the cached value');
-  assert.ok(host.innerHTML.includes('saveWaybillDataSettings()'), 'the save button wires to the save');
+  assert.ok(host.innerHTML.includes('data-eh-click="saveWaybillDataSettings"'), 'the save button wires to the save');
 });

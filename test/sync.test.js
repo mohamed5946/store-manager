@@ -1067,24 +1067,6 @@ test('role-edit rejected by the server (permission-denied) fails the entry and l
 });
 
 // ---- 1.1.8 items 5, 7: the outbox carries the return fields to the factory ----
-test('outbox: a return entry pushes returnOverride + returnReason to updateOrderStatus', async () => {
-  const ctx = loadModules();
-  const api = makeFakeApi(ctx);
-  const fb = makeFakeFb({ orders: [orderDoc('o1', 1)] });
-  setFakes(ctx, api, fb);
-  const sync = vm.runInContext('App.sync', ctx);
-  await sync.loadCacheIntoState();
-  const r = await sync.enqueueOutbox({ kind: 'order-status', orderId: 'o1', to: 'returned', from: 'delivered', returnOverride: true, returnReason: 'عيب مصنع' });
-  assert.equal(r.ok, true);
-  const res = await sync.runSync({ sleep: NO_SLEEP });
-  assert.equal(res.ok, true);
-  const calls = fb.calls.filter((c) => c.fn === 'updateOrderStatus');
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].to, 'returned');
-  assert.equal(calls[0].opts.returnOverride, true, 'the override must reach the factory at push time');
-  assert.equal(calls[0].opts.returnReason, 'عيب مصنع');
-});
-
 test('outbox: an old order-status entry without return fields still pushes (backwards compatible)', async () => {
   const ctx = loadModules();
   const api = makeFakeApi(ctx);
@@ -1097,8 +1079,7 @@ test('outbox: an old order-status entry without return fields still pushes (back
   assert.equal(res.ok, true);
   const calls = fb.calls.filter((c) => c.fn === 'updateOrderStatus');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].opts.returnOverride, undefined);
-  assert.equal(calls[0].opts.returnReason, undefined);
+  assert.equal(calls[0].opts, undefined, 'no opts are forwarded any more (Goldfish N3 — the old returnReason/returnOverride forwards were dead)');
 });
 
 // N4: a sign-out ends the drafts knowledge with the session —

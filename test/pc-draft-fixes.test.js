@@ -18,6 +18,10 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
   + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'auth.js'), 'utf8');
 const fbSrc = fs.readFileSync(path.join(__dirname, '..', 'firebase-store.js'), 'utf8');
 const Tour = require(path.join(__dirname, '..', 'tour.js'));
+// CSP migration (1.1.9 §7.0): index.html handlers moved to
+// js/csp-handlers.js as data-eh-* + addEventListener bindings.
+const csp = require('./csp-helper');
+const cspBindings = csp.loadCspBindings(path.join(__dirname, '..'));
 
 function fakeStorage(initial) {
   const store = { ...(initial || {}) };
@@ -60,16 +64,16 @@ test('B2: factory draftIsCallable is exported for the list', () => {
 
 // ---- B3: mark-dead action ----
 test('B3: the detail view offers mark-dead, wired to updateDraftStatus with dead', () => {
-  assert.ok(html.includes("onclick=\"markDraftDead('${d.id}')\""), 'detail must have a mark-dead button');
+  assert.ok(html.includes('data-eh-click="markDraftDead" data-a0="${d.id}"'), 'detail must have a mark-dead button');
   assert.ok(html.includes('إغلاق كملغاة'), 'the button must be labelled as closing dead');
   assert.ok(html.includes('function markDraftDead(id){'), 'markDraftDead must exist');
   assert.ok(html.includes("await setDraftStatus(id,'dead');"), 'mark-dead must close via setDraftStatus dead');
   assert.ok(html.includes("await fb.updateDraftStatus(id,to);"), 'setDraftStatus must call updateDraftStatus');
   // The button sits inside the non-terminal block (no mark-dead on a
   // closed draft) and Delete stays a separate action.
-  const detailBtns = html.split("onclick=\"markDraftDead(")[0];
-  assert.ok(detailBtns.includes("onclick=\"setDraftStatus('${d.id}','contacted')\""), 'contacted button still present');
-  assert.ok(html.includes("onclick=\"deleteDraftCard('${d.id}')\""), 'Delete stays a separate action');
+  const detailBtns = html.split('data-eh-click="markDraftDead"')[0];
+  assert.ok(detailBtns.includes('data-eh-click="setDraftStatus" data-a0="${d.id}" data-a1="contacted"'), 'contacted button still present');
+  assert.ok(html.includes('data-eh-click="deleteDraftCard" data-a0="${d.id}"'), 'Delete stays a separate action');
   // The dead record stays visible: see the B2 carve-out above, and
   // the dead status still renders its badge.
   assert.ok(html.includes("dead:'ملغاة'"), 'dead status label still exists');
@@ -90,13 +94,13 @@ test('B5: moot lookup uses the draft phone field, and the badge links to the rea
     'moot lookup must match drafts on phone');
   assert.ok(!html.includes('x.customerPhone===ph'), 'no moot lookup may use customerPhone on a draft');
   // List badge is a button opening the real order.
-  assert.ok(html.includes("onclick=\"showStoreOrderDetail('${moot}')\""),
+  assert.ok(html.includes('data-eh-click="showStoreOrderDetail" data-a0="${moot}"'),
     'the list moot badge must link to the order');
   assert.ok(html.includes('طلب قبل كده</button>'), 'the list moot badge must be a button, not plain text');
   // Detail line links to the same order with its short id.
   assert.ok(html.includes("const mootId=draftMootByPhone[d.phone||'']||'';"),
     'detail must read the moot order id from draftMootByPhone');
-  assert.ok(html.includes("onclick=\"showStoreOrderDetail('${mootId}')\""),
+  assert.ok(html.includes('data-eh-click="showStoreOrderDetail" data-a0="${mootId}"'),
     'the detail moot line must link to the order');
   assert.ok(!html.includes("${draftMootByPhone[d.phone||'']?' · العميل طلب قبل كده من الموقع':''}"),
     'the detail moot line must no longer be plain text');
@@ -153,5 +157,5 @@ test('tour seeding: maybeShowTour seeds before the first auto-show; manual resta
   const idxCheck = html.indexOf('if(!Tour.shouldShowTour(localStorage))');
   assert.ok(idxSeed !== -1 && idxCheck !== -1 && idxSeed < idxCheck,
     'seeding must run before the shouldShowTour check');
-  assert.ok(html.includes('onclick="startTour(true)"'), 'manual restart from Settings must still exist');
+  assert.ok(csp.hasBinding(cspBindings, 'startTour(true)', 'click'), 'manual restart from Settings must still exist');
 });

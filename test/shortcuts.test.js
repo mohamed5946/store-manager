@@ -92,12 +92,132 @@ test('page and overlay render from the same registry — every shortcut appears 
   const overlayHtml = els.kbOverlayBody.innerHTML;
   assert.ok(pageHtml.includes('الاختصارات'), 'page has its title');
   for (const s of sc.SHORTCUTS) {
+    if (s.display === false) {
+      // 1.1.9 item 1: the G arm row is matching machinery, not a
+      // shortcut a user presses — it must appear in NEITHER place.
+      assert.ok(!pageHtml.includes(s.desc), 'page must hide the arm row: ' + s.desc);
+      assert.ok(!overlayHtml.includes(s.desc), 'overlay must hide the arm row: ' + s.desc);
+      continue;
+    }
     assert.ok(pageHtml.includes(s.desc), 'page is missing: ' + s.desc);
     assert.ok(overlayHtml.includes(s.desc), 'overlay is missing: ' + s.desc);
   }
   // One table per group on the page, so the shared stagger plays.
   const tables = (pageHtml.match(/<table/g) || []).length;
   assert.equal(tables, sc.SHORTCUT_GROUPS.length, 'one table per group');
+});
+
+// 1.1.9 item 1: every row carries its match/action/scope, so the
+// handlers never hard-code a key again.
+test('registry shape (1.1.9): every row has match + action + scope', () => {
+  const { sc } = load();
+  for (const s of sc.SHORTCUTS) {
+    assert.ok(s.match && typeof s.match === 'object', 'match missing on ' + JSON.stringify(s));
+    assert.ok(s.scope === 'h1' || s.scope === 'h2', 'scope must be h1/h2 on ' + JSON.stringify(s));
+    assert.ok('action' in s, 'action missing on ' + JSON.stringify(s));
+    const a = s.action;
+    assert.ok(
+      a === null || a === 'arm' ||
+      (a && typeof a.call === 'string') || (a && typeof a.nav === 'string'),
+      'action shape unknown on ' + JSON.stringify(s),
+    );
+    if (s.match.codes) {
+      assert.equal(s.match.codes.length, 2, 'a sequence row has exactly two codes: ' + JSON.stringify(s));
+      assert.equal(s.match.codes[0], 'KeyG', 'sequences start with G: ' + JSON.stringify(s));
+      assert.equal(typeof s.match.key, 'string', 'a sequence row needs its Latin fallback key: ' + JSON.stringify(s));
+      assert.equal(typeof a.nav, 'string', 'a sequence row navigates: ' + JSON.stringify(s));
+    }
+    if (s.match.code) {
+      assert.equal(typeof s.match.key, 'string', 'a letter row needs its Latin fallback key: ' + JSON.stringify(s));
+    }
+  }
+  // strict:true exists on the N row and the G arm row only.
+  const strictRows = sc.SHORTCUTS.filter((s) => s.match.strict === true);
+  // (Joined comparison, not deepEqual: the vm realm's arrays have a
+  // different prototype, so deepStrictEqual would fail.)
+  assert.equal(
+    strictRows.map((s) => s.keys.join('+')).sort().join(','),
+    'G,N',
+    'only N and the G arm row are strict',
+  );
+  // The arm row is the 10th row of the nav group and hidden.
+  const navRows = sc.SHORTCUTS.filter((s) => s.group === 'nav');
+  assert.equal(navRows.length, 10, 'nav has the 9 destinations + the arm row');
+  assert.equal(navRows[9].action, 'arm', 'the 10th nav row is the arm row');
+  assert.equal(navRows[9].display, false, 'the arm row is hidden from the renderers');
+  // Esc/Enter are classified by the lookup but dispatched by their
+  // dedicated branches, not the dispatcher.
+  const esc = sc.SHORTCUTS.find((s) => s.keys.join('+') === 'Esc');
+  const enter = sc.SHORTCUTS.find((s) => s.keys.join('+') === 'Enter');
+  assert.equal(esc.action, null, 'Esc has no dispatchable action');
+  assert.equal(enter.action, null, 'Enter has no dispatchable action');
+  assert.equal(esc.scope, 'h1');
+  assert.equal(enter.scope, 'h1');
+});
+
+test('matchShortcut: Arabic layout, English layout, CapsLock (1.1.9)', () => {
+  const { sc } = load();
+  const m = sc.matchShortcut;
+  assert.equal(typeof m, 'function', 'matchShortcut must be exported on App.shortcuts');
+  const noArm = { _gPressed: false };
+  // Ctrl+K on the Arabic layout: the physical K key types 'ن'.
+  assert.equal(m({ code: 'KeyK', key: 'ن', ctrlKey: true }, noArm).action.call, 'openSpotlight');
+  assert.equal(m({ code: 'KeyK', key: 'k', ctrlKey: true }, noArm).action.call, 'openSpotlight');
+  // CapsLock: the key is 'K', the code is still KeyK.
+  assert.equal(m({ code: 'KeyK', key: 'K', ctrlKey: true }, noArm).action.call, 'openSpotlight');
+  // Without Ctrl it is not the shortcut.
+  assert.equal(m({ code: 'KeyK', key: 'k' }, noArm), null);
+  // Ctrl+Shift+K still opens the Spotlight (1.1.8 don't-care).
+  assert.equal(m({ code: 'KeyK', key: 'K', ctrlKey: true, shiftKey: true }, noArm).action.call, 'openSpotlight');
+  // N on the Arabic layout ('ى'), strict: Ctrl+Shift+N is nothing.
+  assert.equal(m({ code: 'KeyN', key: 'ى' }, noArm).action.call, 'openSaleM');
+  assert.equal(m({ code: 'KeyN', key: 'n', ctrlKey: true, shiftKey: true }, noArm), null);
+  // Shift+G does NOT arm (deliberate, documented change in D7).
+  assert.equal(m({ code: 'KeyG', key: 'G', shiftKey: true }, noArm), null);
+  assert.equal(m({ code: 'KeyG', key: 'ل' }, noArm).action, 'arm');
+});
+
+test('matchShortcut: Alt+A needs Alt held and never fires on a bare KeyA (1.1.9 item 6)', () => {
+  const { sc } = load();
+  const m = sc.matchShortcut;
+  const noArm = { _gPressed: false };
+  // Alt+A on any layout: the physical A key ('ش' on the Arabic layout).
+  assert.equal(m({ code: 'KeyA', key: 'a', altKey: true }, noArm).action.call, 'toggleAssistant');
+  assert.equal(m({ code: 'KeyA', key: 'ش', altKey: true }, noArm).action.call, 'toggleAssistant');
+  // A bare KeyA press (typing 'a') is not the shortcut.
+  assert.equal(m({ code: 'KeyA', key: 'a' }, noArm), null);
+  assert.equal(m({ code: 'KeyA', key: 'ش' }, noArm), null);
+  // Ctrl+A is select-all, not the assistant.
+  assert.equal(m({ code: 'KeyA', key: 'a', ctrlKey: true }, noArm), null);
+  // Strict rows reject an extra Alt: N with Alt held is nothing.
+  assert.equal(m({ code: 'KeyN', key: 'n', altKey: true }, noArm), null);
+});
+
+test('matchShortcut: G sequences need the armed state (1.1.9)', () => {
+  const { sc } = load();
+  const m = sc.matchShortcut;
+  // A bare D never navigates — only G then D does.
+  assert.equal(m({ code: 'KeyD', key: 'd' }, { _gPressed: false }), null);
+  assert.equal(m({ code: 'KeyD', key: 'ي' }, { _gPressed: true }).action.nav, 'dashboard');
+  // Singles win over sequences while armed (1.1.8 branch order):
+  // G then Shift+P opens the new-product chooser, it does not navigate (item 5).
+  assert.equal(m({ code: 'KeyP', key: 'ح', shiftKey: true }, { _gPressed: true }).action.call, 'openNewProductChooser');
+  // The ؟ row matches by key, Latin and Arabic.
+  assert.equal(m({ key: '?' }, { _gPressed: false }).action.call, 'openKbOverlay');
+  assert.equal(m({ key: '؟' }, { _gPressed: false }).action.call, 'openKbOverlay');
+});
+
+test('matchShortcut: Latin fallback when e.code is empty (D8)', () => {
+  const { sc } = load();
+  const m = sc.matchShortcut;
+  assert.equal(m({ key: 'k', ctrlKey: true }, { _gPressed: false }).action.call, 'openSpotlight');
+  assert.equal(m({ key: 'K', ctrlKey: true }, { _gPressed: false }).action.call, 'openSpotlight');
+  assert.equal(m({ key: 'P', shiftKey: true }, { _gPressed: false }).action.call, 'openNewProductChooser');
+  assert.equal(m({ key: 'g' }, { _gPressed: false }).action, 'arm');
+  assert.equal(m({ key: 'd' }, { _gPressed: true }).action.nav, 'dashboard');
+  // The fallback is Latin-only: an Arabic key with no code matches nothing.
+  assert.equal(m({ key: 'ن', ctrlKey: true }, { _gPressed: false }), null);
+  assert.equal(m({ key: 'ل' }, { _gPressed: false }), null);
 });
 
 test('open/close overlay is flag-driven, not a class read', () => {

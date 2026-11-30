@@ -76,8 +76,12 @@ test('index.html loads the three order-ops modules after js/orders.js and carrie
   assert.ok(html.includes('id="delConfirmBody"'), 'the modal has a summary body');
   assert.ok(html.includes('id="delConfirmInput"'), 'the modal has the last-6 input');
   assert.ok(html.includes('id="delConfirmBtn"'), 'the modal has the red delete button');
-  assert.ok(html.includes('oninput="updateDeleteConfirmButton()"'), 'typing re-checks the button');
-  assert.ok(html.includes('onclick="closeDeleteConfirm(true)"'), 'the red button confirms');
+  // CSP migration (1.1.9 §7.0): index.html handlers are data-eh-*
+  // attributes bound in js/csp-handlers.js.
+  const csp = require('./csp-helper');
+  const cspBindings = csp.loadCspBindings(ROOT);
+  assert.equal(csp.handlerExprForElement(html, cspBindings, 'delConfirmInput', 'input'), 'updateDeleteConfirmButton()', 'typing re-checks the button');
+  assert.equal(csp.handlerExprForElement(html, cspBindings, 'delConfirmBtn', 'click'), 'closeDeleteConfirm(true)', 'the red button confirms');
 });
 
 // ---- Item 6: delete button gating + confirm modal ----
@@ -392,7 +396,7 @@ test('whatsapp: the link normalizes the primary phone and never touches the seco
     vm.runInContext(`whatsappUrlFor(${JSON.stringify(waOrder({ customer: { name: 'أحمد', phone: '' } }))})`, ctx),
     null, 'a valid second phone never rescues a missing primary');
   const btn = vm.runInContext(`orderWhatsAppButtonHtml(${JSON.stringify(waOrder())})`, ctx);
-  assert.ok(btn.includes("orderWhatsApp('ord-123456')"), 'the button calls the handler');
+  assert.ok(btn.includes('data-eh-click="orderWhatsApp" data-a0="ord-123456"'), 'the button calls the handler');
   assert.ok(btn.includes('واتساب: طلبك جاهز'), 'the label says which message opens');
   assert.equal(vm.runInContext(`orderWhatsAppButtonHtml(${JSON.stringify(waOrder({ status: 'expired' }))})`, ctx), '', 'expired: no button');
   assert.equal(vm.runInContext(`whatsappButtonLabel(${JSON.stringify(waOrder({ status: 'new' }))})`, ctx), 'واتساب: تأكيد الاستلام');

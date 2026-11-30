@@ -14,14 +14,18 @@ const Tour = require(path.join(__dirname, '..', 'tour.js'));
 // are unchanged; only the source they read moved with the code.
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
   + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'auth.js'), 'utf8');
+// CSP migration (1.1.9 §7.0): index.html handlers moved to
+// js/csp-handlers.js as data-eh-* + addEventListener bindings.
+const csp = require('./csp-helper');
+const cspBindings = csp.loadCspBindings(path.join(__dirname, '..'));
 
 // All real pages in the app, from the page containers.
 const pageIds = [...new Set([...html.matchAll(/id="pg-([a-z-]+)"/g)].map((m) => m[1]))];
 
-test('tour inventory: the app really has 23 pages', () => {
-  assert.equal(pageIds.length, 23);
+test('tour inventory: the app really has 22 pages', () => {
+  assert.equal(pageIds.length, 22);
   for (const p of ['dashboard', 'sales', 'customers', 'orders', 'incomplete', 'templates',
-    'feedback', 'website-products', 'website-categories', 'website-homepage',
+    'feedback', 'website-categories', 'website-homepage',
     'website-preview', 'purchases', 'suppliers', 'inventory',
     'returns', 'profits', 'debts', 'expenses', 'settings', 'updates', 'activitylog', 'team', 'shortcuts']) {
     assert.ok(pageIds.includes(p), 'missing page ' + p);
@@ -45,7 +49,7 @@ test('tour steps cover EVERY page exactly once, plus chrome steps', () => {
   }
   // Chrome steps (welcome / sidebar / top bar / stats / FAB / done) reuse dashboard.
   assert.equal(covered.filter((x) => x === 'dashboard').length, 6);
-  assert.equal(Tour.TOUR_STEPS.length, 26);
+  assert.equal(Tour.TOUR_STEPS.length, 25);
 });
 
 test('every step has a real target: page exists, selector id exists in index.html', () => {
@@ -99,19 +103,19 @@ test('index.html wires the tour engine in', () => {
   assert.ok(html.includes('id="tourRing"'));
   assert.ok(html.includes('id="tourCard"'));
   // Skip on every step: one Skip button, rendered on each step card.
-  assert.ok(html.includes('onclick="tourSkip()"'));
+  assert.ok(csp.hasBinding(cspBindings, 'tourSkip()', 'click'));
   assert.ok(html.includes('تخطي'));
   // "Don't show again" checkbox on the card.
   assert.ok(html.includes('id="tourNever"'));
   assert.ok(html.includes('متعرضش الجولة دي تاني'));
   // Next / Previous / dots navigation.
-  assert.ok(html.includes('onclick="tourNext()"'));
-  assert.ok(html.includes('onclick="tourPrev()"'));
+  assert.ok(csp.hasBinding(cspBindings, 'tourNext()', 'click'));
+  assert.ok(csp.hasBinding(cspBindings, 'tourPrev()', 'click'));
   assert.ok(html.includes('id="tourDots"'));
   // First-run auto-show hook at boot + restart from Settings.
   assert.ok(html.includes('setTimeout(maybeShowTour,1500)'));
   assert.ok(html.includes('function maybeShowTour()'));
-  assert.ok(html.includes('onclick="startTour(true)"'));
+  assert.ok(csp.hasBinding(cspBindings, 'startTour(true)', 'click'));
   assert.ok(html.includes('الجولة التعريفية'));
   // Auto-show waits for the daily-summary modal to close first.
   assert.ok(html.includes("if(sum&&!sum.classList.contains('hidden'))"));

@@ -15,6 +15,7 @@ const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', '
 
 function makeWorld() {
   const store = {};
+  const printedWindows = [];
   const localStorage = {
     getItem: (k) => (k in store ? store[k] : null),
     setItem: (k, v) => { store[k] = String(v); },
@@ -44,6 +45,11 @@ function makeWorld() {
   const ctx = {
     console, setTimeout, clearTimeout, localStorage, document,
     window: null, navigator: {}, location: { href: '' },
+    // core.js printWindowAfterLoad (CSP §7.0): the vm world does not
+    // load core.js, so mirror it here — the opener prints at once
+    // (no load event / timer in the stub world) and records the call.
+    printedWindows,
+    printWindowAfterLoad: (pw) => { printedWindows.push(pw); if (pw && typeof pw.print === 'function') pw.print(); },
   };
   ctx.window = ctx;
   ctx.window.addEventListener = () => {};
@@ -470,7 +476,7 @@ test('buildCodDebts transitions: returned-after-delivery -> voided with its own 
 // The plain loadModules() world has no $ and no core.js, so these tests
 // use a DOM-backed world (cached stub elements, stubbed timers) that
 // loads the modules in browser order, core.js last.
-const DOM_MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'returns', 'team', 'settings', 'diagnostics', 'auth', 'core'];
+const DOM_MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'returns', 'return-request', 'team', 'settings', 'diagnostics', 'auth', 'core'];
 function loadDomWorld() {
   const store = {};
   const localStorage = {
@@ -528,7 +534,7 @@ function storeOrder(over) {
   }, over || {});
 }
 
-test('rRets shows a returned store order as "طلب مرتجع" with its return date — and no status select', () => {
+test('rRets shows a returned store order as "طلب مرتجع" with its return date — and a cancel select, not a reopen', () => {
   const ctx = loadDomWorld();
   const s = vm.runInContext('App.sales', ctx);
   const StoreFB = require(path.join(ROOT, 'firebase-store.js'));
@@ -546,9 +552,49 @@ test('rRets shows a returned store order as "طلب مرتجع" with its return 
   assert.ok(html.includes('طلب ملغي'), 'the cancelled row keeps its own badge');
   assert.ok(html.includes('طلب متجر ملغي — يُحسب مرتجع'), html.slice(0, 600));
   const selects = (html.match(/<select/g) || []).length;
-  assert.equal(selects, 1, 'only the cancelled row has a status select (reopen); the returned row is terminal');
-  assert.ok(html.includes("setStoreOrderStatus('fs-canc','cancelled'"), 'the cancelled select reopens to new');
-  assert.ok(!html.includes("setStoreOrderStatus('fs-ret'"), 'no transfer select on the returned row');
+  assert.equal(selects, 2, 'both rows have a select now: returned -> cancelled (1.1.9 item 2), cancelled -> new (reopen)');
+  assert.ok(html.includes('data-a0="fs-canc" data-a1="cancelled"'), 'the cancelled select reopens to new');
+  assert.ok(html.includes('data-a0="fs-ret" data-a1="returned"'), 'the returned row has a transfer select');
+  const retSelect = html.match(/<select[^>]*data-eh-change="setStoreOrderStatus"[^>]*data-a0="fs-ret"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(retSelect, 'the returned row select is found');
+  assert.ok(retSelect[1].includes('value="cancelled"'), 'the returned row offers cancel');
+  assert.ok(!retSelect[1].includes('value="new"'), 'the returned row never offers reopen');
+});
+
+test('rRets pending section sorts by REQUEST date, not order creation date (Goldfish B1)', () => {
+  const ctx = loadDomWorld();
+  const s = vm.runInContext('App.sales', ctx);
+  const StoreFB = require(path.join(ROOT, 'firebase-store.js'));
+  ctx.window.StoreFBFactory = StoreFB;
+  const daysAgo = (n) => new Date(Date.now() - n * 24 * 60 * 60 * 1000).toISOString();
+  // A: old order, request filed today. B: new order, request filed 5 days ago.
+  // By order date A would sort first; by request date B (the stale one) must.
+  const a = storeOrder({ id: 'pend-a', status: 'delivered', createdAt: daysAgo(30), returnRequested: { by: 'u1', byName: 'أحمد', at: daysAgo(0), atLocal: daysAgo(0) } });
+  const b = storeOrder({ id: 'pend-b', status: 'delivered', createdAt: daysAgo(10), returnRequested: { by: 'u1', byName: 'أحمد', at: daysAgo(5), atLocal: daysAgo(5) } });
+  vm.runInContext('returns = []; customers = []; suppliers = []; storeOrders = [' + JSON.stringify(a) + ',' + JSON.stringify(b) + '];', ctx);
+  s.renderReturns();
+  const html = ctx._els.retList.innerHTML;
+  assert.ok(html.includes('بانتظار الموافقة (2)'), 'both requests are pending');
+  assert.ok(html.indexOf('#pend-b') !== -1 && html.indexOf('#pend-a') !== -1, 'both rows render');
+  assert.ok(html.indexOf('#pend-b') < html.indexOf('#pend-a'), 'the 5-day-old request sorts ahead of today\'s request');
+});
+
+test('rRets pending section skips a stale flag on a non-delivered order (Goldfish M1)', () => {
+  const ctx = loadDomWorld();
+  const s = vm.runInContext('App.sales', ctx);
+  const StoreFB = require(path.join(ROOT, 'firebase-store.js'));
+  ctx.window.StoreFBFactory = StoreFB;
+  const daysAgo = (n) => new Date(Date.now() - n * 24 * 60 * 60 * 1000).toISOString();
+  // Stale 1.1.8 scenario: the order was direct-returned while a
+  // returnRequested flag was still on it — it must not render a
+  // pending row that approve can never clear (already-approved loop).
+  const stale = storeOrder({ id: 'pend-x', status: 'returned', returnedAt: daysAgo(1), deliveredAt: daysAgo(6), returnRequested: { by: 'u1', byName: 'أحمد', at: daysAgo(5), atLocal: daysAgo(5) } });
+  const live = storeOrder({ id: 'pend-y', status: 'delivered', createdAt: daysAgo(10), returnRequested: { by: 'u1', byName: 'أحمد', at: daysAgo(2), atLocal: daysAgo(2) } });
+  vm.runInContext('returns = []; customers = []; suppliers = []; storeOrders = [' + JSON.stringify(stale) + ',' + JSON.stringify(live) + '];', ctx);
+  s.renderReturns();
+  const html = ctx._els.retList.innerHTML;
+  assert.ok(html.includes('بانتظار الموافقة (1)'), 'only the delivered order is pending, got: ' + html.slice(0, 300));
+  assert.ok(html.includes('#pend-y'), 'the live pending row renders');
 });
 
 test('renderStoreDashboard todayRev is delivered AND cod_paid only (C1/D1: cancelled and returned excluded)', () => {
@@ -612,4 +658,5 @@ test('printInvoice (N9): an invoice linked by saleId to a deleted order still re
   assert.ok(printed.includes('INV-0001'), 'the invoice number renders');
   assert.ok(printed.includes('500'), 'the total renders');
   assert.ok(printed.includes('لمبة'), 'the line item renders');
+  assert.equal(ctx.printedWindows.length, 1, 'the opener prints the window (CSP §7.0: no inline script in the doc)');
 });

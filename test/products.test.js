@@ -72,21 +72,28 @@ test('App.products exists with its named functions after load', () => {
   const ctx = loadModules();
   const products = vm.runInContext('App.products', ctx);
   assert.equal(typeof products, 'object', 'App.products must exist');
-  for (const fn of ['render', 'openProduct', 'editProduct', 'saveProduct', 'deleteProduct', 'renderStoreLowStock', 'renderWebsiteProducts', 'openWebProduct', 'editWebProduct', 'saveWebProduct', 'toggleFeatured', 'deleteWebProduct', 'renderWebsiteCategories', 'openWebCategory', 'editWebCategory', 'saveWebCategory', 'deleteWebCategory', 'renderWebsiteSettings', 'saveWebsiteHomepage', 'renderPromoEndDates', 'setPromoEndDate', 'renderStoreTemplates', 'activateStoreTemplate', 'rollbackStoreTemplate', 'validateStoreTemplate', 'moveTemplateToPreview', 'approveStoreTemplate', 'draftStoreTemplate', 'retireStoreTemplate', 'openTemplatePreview', 'openSelectedTemplatePreview', 'reloadWebsitePreview', 'uploadToCloudinary', 'updateStockBadge', 'checkStock', 'productImageUrl', 'isValidProductImageUrl']) {
+  for (const fn of ['render', 'openProduct', 'editProduct', 'saveProduct', 'deleteProduct', 'renderStoreLowStock', 'openWebProduct', 'editWebProduct', 'saveWebProduct', 'toggleFeatured', 'deleteWebProduct', 'renderWebsiteCategories', 'openWebCategory', 'editWebCategory', 'saveWebCategory', 'deleteWebCategory', 'renderWebsiteSettings', 'saveWebsiteHomepage', 'renderPromoEndDates', 'setPromoEndDate', 'renderStoreTemplates', 'activateStoreTemplate', 'rollbackStoreTemplate', 'validateStoreTemplate', 'moveTemplateToPreview', 'approveStoreTemplate', 'draftStoreTemplate', 'retireStoreTemplate', 'openTemplatePreview', 'openSelectedTemplatePreview', 'reloadWebsitePreview', 'uploadToCloudinary', 'updateStockBadge', 'checkStock', 'productImageUrl', 'isValidProductImageUrl']) {
     assert.equal(typeof products[fn], 'function', 'App.products.' + fn + ' must be a function');
   }
 });
 
-// ---- Cost-column gating on the products page ----
-// No cost.view → no cost column (cells + header) and no cost value
-// anywhere in the rendered rows; with cost.view everything shows.
+// 1.1.9 item 5: the merged renderer replaces rProds — same world,
+// plus the th stubs for every merged column and escHtml.
 function seedRProdsWorld(ctx) {
-  const thBuy = { style: {} };
-  const table = { querySelector: (sel) => (String(sel).indexOf('th_buy_price') !== -1 ? thBuy : null) };
+  const ths = {};
+  for (const k of ['th_code', 'th_unit', 'th_category', 'th_buy_price', 'th_stock', 'th_avail', 'th_featured']) ths[k] = { style: {} };
+  const table = {
+    querySelector: (sel) => {
+      const m = String(sel).match(/th_[a-z_]+/);
+      return (m && ths[m[0]]) || null;
+    },
+    querySelectorAll: () => [],
+  };
   const pList = { innerHTML: '', closest: () => table };
   const els = { pSearch: { value: '' }, pList };
   ctx.$ = (id) => els[id] || null;
   ctx.curr = (n) => 'C' + (n || 0);
+  ctx.escHtml = (s) => String(s == null ? '' : s);
   ctx.icOrDot = () => '';
   ctx.es = (ico, text) => text;
   ctx.requestAnimationFrame = (fn) => { try { fn(); } catch (e) {} };
@@ -95,10 +102,10 @@ function seedRProdsWorld(ctx) {
     { id: 'p1', name: 'لمبة', code: 'L1', category: 'كهربا', costPrice: 60, price: 100, stock: 10, unit: 'قطعة' },
     { id: 'p2', name: 'سلك', code: 'L2', category: 'كهربا', costPrice: 30, price: 50, stock: 2, unit: 'متر' },
   ]; cfg = { lowStockLimit: 5 };`, ctx);
-  return { els, thBuy, pList };
+  return { els, thBuy: ths.th_buy_price, ths, pList };
 }
 
-test('rProds: cost column shows for a member with cost.view', () => {
+test('rProductsMerged: cost column shows for a member with cost.view', () => {
   const ctx = loadModules();
   const w = seedRProdsWorld(ctx);
   vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
@@ -109,11 +116,14 @@ test('rProds: cost column shows for a member with cost.view', () => {
   assert.notEqual(w.thBuy.style.display, 'none', 'the buy-price header stays visible');
 });
 
-test('rProds: no cost.view → no cost column, no cost value, header hidden', () => {
+test('rProductsMerged: no cost.view → no cost column, no cost value, header hidden', () => {
   const ctx = loadModules();
   const w = seedRProdsWorld(ctx);
-  vm.runInContext(`App.team.setMyPermissions({ role: 'customer-replies', email: 'cr@store.test',
-    permissions: { pages: ['orders', 'customers', 'incomplete', 'feedback'], actions: ['orders.view', 'orders.notes'] } })`, ctx);
+  // Both products pages but no cost.view: the rows stay (this is a
+  // cost-gating test, not a page-permission test — a member with
+  // neither page key sees an empty list by design).
+  vm.runInContext(`App.team.setMyPermissions({ role: 'sales-manager', email: 'sm@store.test',
+    permissions: { pages: ['dashboard', 'orders', 'inventory', 'website-products', 'sales', 'customers'], actions: ['orders.view', 'products.edit', 'inventory.editPrice'] } })`, ctx);
   vm.runInContext('App.products.render()', ctx);
   assert.ok(!w.pList.innerHTML.includes('C60'), 'cost 60 must not leak, got: ' + w.pList.innerHTML);
   assert.ok(!w.pList.innerHTML.includes('C30'), 'cost 30 must not leak');
@@ -121,17 +131,19 @@ test('rProds: no cost.view → no cost column, no cost value, header hidden', ()
   assert.equal(w.thBuy.style.display, 'none', 'the buy-price header is hidden');
 });
 
-test('rProds: empty-state colspan follows the cost column (9 with, 8 without)', () => {
+test('rProductsMerged: empty-state colspan follows the visible columns (11 with cost, 10 without)', () => {
   const ctx = loadModules();
   const w = seedRProdsWorld(ctx);
   vm.runInContext('products = [];', ctx);
   vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
   vm.runInContext('App.products.render()', ctx);
-  assert.ok(w.pList.innerHTML.includes('colspan="9"'), 'with cost: 9 columns, got: ' + w.pList.innerHTML);
-  vm.runInContext(`App.team.setMyPermissions({ role: 'customer-replies', email: 'cr@store.test',
-    permissions: { pages: ['orders', 'customers', 'incomplete', 'feedback'], actions: ['orders.view', 'orders.notes'] } })`, ctx);
+  assert.ok(w.pList.innerHTML.includes('colspan="11"'), 'with cost: 11 columns, got: ' + w.pList.innerHTML);
+  // Same member shape as the cost-gating test above: both pages,
+  // no cost.view — 11 minus the buy column.
+  vm.runInContext(`App.team.setMyPermissions({ role: 'sales-manager', email: 'sm@store.test',
+    permissions: { pages: ['dashboard', 'orders', 'inventory', 'website-products', 'sales', 'customers'], actions: ['orders.view', 'products.edit', 'inventory.editPrice'] } })`, ctx);
   vm.runInContext('App.products.render()', ctx);
-  assert.ok(w.pList.innerHTML.includes('colspan="8"'), 'without cost: 8 columns, got: ' + w.pList.innerHTML);
+  assert.ok(w.pList.innerHTML.includes('colspan="10"'), 'without cost: 10 columns, got: ' + w.pList.innerHTML);
 });
 
 // ---- Website-product edit modal cost gating ----
@@ -173,7 +185,7 @@ function seedWpModalWorld(ctx) {
   let lastWrite = null;
   const confirmCalls = [];
   ctx.window.StoreFB = {
-    state: { connected: true },
+    state: { connected: true, user: { uid: 'uid-owner', email: 'o@store.test' } },
     newUuid: () => 'wp-new',
     auditedWrite: async (args) => { lastWrite = args; },
   };
@@ -368,13 +380,13 @@ test('saveWebProduct: a price change also records a price-history row', async ()
 });
 
 // ---- 1.1.8 item 18: the order button shows on low rows only ----
-test('rProds: the order-from-supplier button shows only on low-stock rows', () => {
+test('rProductsMerged: the order-from-supplier button shows only on low-stock rows', () => {
   const ctx = loadModules();
   const w = seedRProdsWorld(ctx);
   vm.runInContext('App.team.setMyPermissions({ role: "owner", email: "o@store.test" })', ctx);
   vm.runInContext('App.products.render()', ctx);
-  assert.ok(w.pList.innerHTML.includes(`orderFromSupplier('p2','local')`), 'the low row (stock 2 ≤ 5) has the button, got: ' + w.pList.innerHTML);
-  assert.ok(!w.pList.innerHTML.includes(`orderFromSupplier('p1','local')`), 'the healthy row (stock 10) has no button');
+  assert.ok(w.pList.innerHTML.includes(`data-eh-click="orderFromSupplier" data-a0="p2" data-a1="local"`), 'the low row (stock 2 ≤ 5) has the button, got: ' + w.pList.innerHTML);
+  assert.ok(!w.pList.innerHTML.includes(`data-eh-click="orderFromSupplier" data-a0="p1"`), 'the healthy row (stock 10) has no button');
 });
 
 test('rStoreLowStock: every low store row has an order-from-supplier button', () => {
@@ -387,7 +399,7 @@ test('rStoreLowStock: every low store row has an order-from-supplier button', ()
   ctx.window.StoreFBFactory = { lowStockProducts: () => [{ id: 'wp1', name: 'لمبة', stock: 2, reserved: 0, available: 2, minStock: 10 }] };
   vm.runInContext(`storeProducts = [{ id: 'wp1', name: 'لمبة', minStock: 10 }]; storeInventoryMap = { wp1: { stock: 2, reserved: 0 } };`, ctx);
   vm.runInContext('App.products.renderStoreLowStock()', ctx);
-  assert.ok(body.innerHTML.includes(`orderFromSupplier('wp1','store')`), 'the store low row has the button, got: ' + body.innerHTML);
+  assert.ok(body.innerHTML.includes(`data-eh-click="orderFromSupplier" data-a0="wp1" data-a1="store"`), 'the store low row has the button, got: ' + body.innerHTML);
   assert.ok(body.innerHTML.includes('اطلب من المورد'), 'the button is labelled in Arabic');
 });
 

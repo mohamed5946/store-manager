@@ -9,6 +9,10 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+// CSP migration (1.1.9 §7.0): index.html handlers moved to
+// js/csp-handlers.js as data-eh-* + addEventListener bindings.
+const csp = require('./csp-helper');
+const cspBindings = csp.loadCspBindings(ROOT);
 
 function settingsSection() {
   const start = html.indexOf('<div id="pg-settings"');
@@ -27,10 +31,11 @@ function updatesSection() {
 }
 
 function buttonTag(section, onclick) {
-  const re = new RegExp('<button[^>]*onclick="' + onclick.replace(/[()$]/g, '\\$&') + '"[^>]*>');
-  const m = section.match(re);
-  assert.ok(m, 'button with onclick="' + onclick + '" must exist');
-  return m[0];
+  // CSP migration (1.1.9 §7.0): the button carries data-eh-click="N"
+  // and js/csp-handlers.js binds N to the original expression.
+  const tag = csp.buttonWithHandler(section, cspBindings, onclick, 'click');
+  assert.ok(tag, 'button with click handler "' + onclick + '" must exist');
+  return tag;
 }
 
 const EXPECTED_SELECTS = [
@@ -47,8 +52,8 @@ test('settings cards are full-width: no max-width:500px left in #pg-settings', (
   const section = settingsSection();
   assert.ok(!section.includes('max-width:500px'),
     'a max-width:500px cap is still in #pg-settings');
-  assert.equal((section.match(/<div class="cd"/g) || []).length, 9,
-    'the 9 settings cards are still there, uncapped');
+  assert.equal((section.match(/<div class="cd"/g) || []).length, 10,
+    'the 10 settings cards are still there, uncapped (9 + the AI assistant card, 1.1.9 Item 6)');
 });
 
 test('out-of-scope caps are untouched: the .md modal keeps max-width:500px', () => {
@@ -68,7 +73,7 @@ test('.btn-3d exists with the exact draft values', () => {
   assert.ok(btn3d > btnActive, '.btn-3d rules come after .btn so :active wins at equal specificity');
 });
 
-test('the 10 settings buttons carry .btn-3d (8x btn-p + 2x btn-g)', () => {
+test('the 13 settings buttons carry .btn-3d (10 + 3 in the AI assistant card)', () => {
   const section = settingsSection();
   const targets = [
     ['saveCfg()', 'btn-p'],
@@ -87,8 +92,8 @@ test('the 10 settings buttons carry .btn-3d (8x btn-p + 2x btn-g)', () => {
     assert.ok(tag.includes('btn-3d'), onclick + ' must carry btn-3d, got: ' + tag);
     assert.ok(tag.includes(base), onclick + ' must keep its ' + base + ' class, got: ' + tag);
   }
-  assert.equal((section.match(/btn-3d/g) || []).length, 10,
-    'exactly 10 btn-3d buttons in #pg-settings');
+  assert.equal((section.match(/btn-3d/g) || []).length, 13,
+    'exactly 13 btn-3d buttons in #pg-settings (10 + 3 in the AI assistant card)');
 });
 
 test('excluded buttons do NOT carry .btn-3d', () => {
@@ -110,9 +115,9 @@ test('excluded buttons do NOT carry .btn-3d', () => {
   assert.ok(upd.includes('id="updCheckBtn"'), 'updCheckBtn (re-check) lives on the updates page');
   assert.ok(upd.includes('id="updBrowserBtn"'), 'updBrowserBtn (browser download) lives on the updates page');
   assert.ok(upd.includes('id="updBarWrap"'), 'the progress bar lives on the updates page');
-  const csv = html.match(/<button[^>]*onclick="exportActLogCSV\(\)"[^>]*>/);
-  assert.ok(csv, 'activity-log export button must exist');
-  assert.ok(!csv[0].includes('btn-3d'), 'exportActLogCSV is in #pg-activitylog, out of scope, got: ' + csv[0]);
+  const csvTag = csp.buttonWithHandler(html, cspBindings, 'exportActLogCSV()', 'click');
+  assert.ok(csvTag, 'activity-log export button must exist');
+  assert.ok(!csvTag.includes('btn-3d'), 'exportActLogCSV is in #pg-activitylog, out of scope, got: ' + csvTag);
 });
 
 test('menus.js loads after core.js and before waybill-data.js', () => {
