@@ -6,8 +6,9 @@ globalThis.App = globalThis.App || {};
 // THEME
 // ════════════════════════════════════════
 let dark=localStorage.getItem('theme')!=='light';
-const applyTheme=()=>document.documentElement.setAttribute('data-theme',dark?'dark':'light');
-function toggleTheme(){dark=!dark;localStorage.setItem('theme',dark?'dark':'light');applyTheme();}
+const applyTheme=()=>{document.documentElement.setAttribute('data-theme',dark?'dark':'light');var t=null;try{t=document.getElementById('themeToggle');}catch(e){}if(t) t.checked=dark;};
+function setThemeChecked(checked){dark=!!checked;localStorage.setItem('theme',dark?'dark':'light');applyTheme();}
+function toggleTheme(){setThemeChecked(!dark);}
 applyTheme();
 
 // ════════════════════════════════════════

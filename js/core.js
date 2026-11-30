@@ -410,7 +410,7 @@ function logShortcutDiagnostics(shortcut, result, exceptionMsg){
     try{ ae=document.activeElement; }catch(e){}
     var fields={ shortcut: shortcut, activeTag: (ae&&ae.tagName)||'body', activeId: (ae&&ae.id)||'', result: result };
     if(exceptionMsg) fields.exception=String(exceptionMsg);
-    var detail = shortcut==='Esc' ? 'Esc فشل يقفل طبقة مفتوحة' : (shortcut==='Enter' ? 'Enter فشل يقفل ملخص اليوم' : 'اختصار فشل: '+shortcut);
+    var detail = result==='on-task' ? 'Enter على صف مهمة — التفعيل الأصلي يعمل' : (shortcut==='Esc' ? 'Esc فشل يقفل طبقة مفتوحة' : (shortcut==='Enter' ? 'Enter فشل يقفل ملخص اليوم' : 'اختصار فشل: '+shortcut));
     logActivity('shortcut-diagnostics', detail, { fields: fields });
   }catch(e){}
 }
@@ -460,7 +460,15 @@ document.addEventListener('keydown',e=>{
           if(typeof closeDailySummary==='function') closeDailySummary();
           else closeM('mDailySummary');
         }catch(err){ logShortcutDiagnostics('Enter','exception',err&&err.message); }
-      } else if(!onTask){
+      } else if(onTask){
+        // 1.1.10 item 8 (G8): the branch deliberately leaves the
+        // native button activation alone — log the state so the
+        // field log can arbitrate whether Enter reached the row.
+        // (logShortcutDiagnostics reads document.activeElement,
+        // which is the focused row for a keydown — the same
+        // element this branch tested via e.target.)
+        logShortcutDiagnostics('Enter','on-task');
+      } else {
         // 1.1.9 item 1 (D3): the summary stayed open and the focus
         // was somewhere else — log the focus so the field check
         // (U2) is decided by data, not by a verbal report.
@@ -921,18 +929,26 @@ document.addEventListener('keydown',e=>{
   var row=(typeof matchShortcut==='function')?matchShortcut(e,{_gPressed:_gPressed}):null;
   if(_gPressed&&(!row||row.scope!=='h2')){ _gPressed=false; clearTimeout(_gTimer); }
   if(row&&row.scope!=='h2') row=null;
+  // 1.1.10 item 8: a blocked ARMED SEQUENCE is logged once, with
+  // its own reason. Single letters — even armed — never log, or
+  // ordinary typing would spam the log; a null row logs nothing.
+  // (row.match.codes is what makes it a sequence; the label format
+  // 'G+T' comes from the unknown-action site above.)
+  function logBlocked(result){
+    if(row&&row.match&&row.match.codes) logShortcutDiagnostics((row.keys||[]).join('+'),result);
+  }
   // skip if typing in input/textarea/select
   const tag=document.activeElement?.tagName;
-  if(['INPUT','TEXTAREA','SELECT'].includes(tag)) return;
+  if(['INPUT','TEXTAREA','SELECT'].includes(tag)){ logBlocked('blocked-input'); return; }
   // skip if modal open
-  if(document.querySelector('.mo:not(.hidden)')) return;
+  if(document.querySelector('.mo:not(.hidden)')){ logBlocked('blocked-modal'); return; }
   // 1.1.9 item 1 (D6): the kbOverlay and the Spotlight are not .mo
   // elements, so the modal guard above misses them — an action must
   // not fire underneath an open overlay. Flag reads only, never a
   // class check (stub-DOM worlds fabricate elements). When the
   // dispatch is blocked this way the arming stays until the timer.
-  if(typeof spotlightOpen!=='undefined'&&spotlightOpen) return;
-  if(typeof isKbOverlayOpen==='function'&&isKbOverlayOpen()) return;
+  if(typeof spotlightOpen!=='undefined'&&spotlightOpen){ logBlocked('blocked-spotlight'); return; }
+  if(typeof isKbOverlayOpen==='function'&&isKbOverlayOpen()){ logBlocked('blocked-kboverlay'); return; }
   if(!row) return;
   dispatchShortcut(row,e);
 });

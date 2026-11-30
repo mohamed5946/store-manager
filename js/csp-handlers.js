@@ -5,7 +5,10 @@
 // function so `this` is the element and `event` is in scope —
 // exactly the inline-handler semantics. Do not hand-edit: re-run
 // the migration if an index.html handler changes.
-// Counts: 120 click, 23 change, 11 input, 3 keydown, 2 mouseover, 2 mouseout.
+// Counts: 118 click, 25 change, 11 input, 3 keydown, 2 mouseover, 2 mouseout.
+// 1.1.10: bind(8) was hand-edited (theme toggle became a checkbox:
+// click -> change) — no migration generator exists in scripts/,
+// so these counts were updated by hand with this note.
 (function(){
   function bind(n, ev, fn){
     var el = document.querySelector('[data-eh-' + ev + '="' + n + '"]');
@@ -25,8 +28,8 @@
   bind(6, 'click', function(event){ window.api?.maximize() });
   // index.html:988 onclick
   bind(7, 'click', function(event){ toggleLang() });
-  // index.html:989 onclick
-  bind(8, 'click', function(event){ toggleTheme() });
+  // index.html:1019 onchange (1.1.10: theme toggle is a checkbox now)
+  bind(8, 'change', function(event){ setThemeChecked(event.target.checked) });
   // index.html:990 onclick
   bind(9, 'click', function(event){ toggleNotif() });
   // index.html:1002 oninput

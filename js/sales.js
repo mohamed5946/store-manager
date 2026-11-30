@@ -574,10 +574,6 @@ function renderSalesByPeriod(){
 // from the orders page too.
 function rRets(){
   const cancRows=storeOrders.filter(function(o){return (o.status||'new')==='cancelled';});
-  // 1.1.8 item 5: returned store orders count as returns exactly like
-  // cancelled ones (draft §6 G2). The two lists share one row shape,
-  // newest event first; a returned order is terminal so its row has
-  // no status select (ORDER_TRANSITIONS['returned'] is empty).
   const retRows=storeOrders.filter(function(o){return (o.status||'new')==='returned';});
   // 1.1.9 item 4: the "pending approval" section on top — delivered
   // orders carrying a returnRequested flag (synced or optimistic),
@@ -1425,15 +1421,15 @@ function printInvoice(saleId, type='sale'){
     </table>
     <div style="display:flex;justify-content:flex-end">
       <div style="background:#f5f5f5;padding:16px 24px;border-radius:12px;min-width:220px">
-        ${s.discountAmt>0?`<div style="display:flex;justify-content:space-between;gap:40px;font-size:13px;color:#666;margin-bottom:6px"><span>المجموع</span><span>${fmt(s.subTotal||s.total)} ${cur}</span></div><div style="display:flex;justify-content:space-between;gap:40px;font-size:13px;color:#e84545;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #ddd"><span>خصم ${s.discountType==='pct'?s.discount+'%':''}</span><span>- ${fmt(s.discountAmt)} ${cur}</span></div>`:''}
+        ${s.discountAmt>0?`<div style="display:flex;justify-content:space-between;gap:40px;font-size:13px;color:#666;margin-bottom:6px"><span>المجموع</span><span>${fmt(s.subTotal||s.total)} ${cur}</span></div><div style="display:flex;justify-content:space-between;gap:40px;font-size:13px;color:#B91C1C;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #ddd"><span>خصم ${s.discountType==='pct'?s.discount+'%':''}</span><span>- ${fmt(s.discountAmt)} ${cur}</span></div>`:''}
         <div style="display:flex;justify-content:space-between;gap:40px;font-size:15px;font-weight:900">
           <span>الإجمالي</span><span>${fmt(s.total)} ${cur}</span>
         </div>
-        ${s.payStatus==='partial'?`<div style="display:flex;justify-content:space-between;gap:40px;font-size:12px;color:#666;margin-top:6px"><span>مدفوع</span><span>${fmt(s.partialAmt||0)} ${cur}</span></div><div style="display:flex;justify-content:space-between;gap:40px;font-size:12px;color:#e84545;margin-top:4px"><span>المتبقي</span><span>${fmt((s.total||0)-(s.partialAmt||0))} ${cur}</span></div>`:s.payStatus==='unpaid'?`<div style="margin-top:8px;text-align:center;color:#e84545;font-size:12px;font-weight:700">${icOrDot('dot-r')} غير مدفوع</div>`:''}
+        ${s.payStatus==='partial'?`<div style="display:flex;justify-content:space-between;gap:40px;font-size:12px;color:#666;margin-top:6px"><span>مدفوع</span><span>${fmt(s.partialAmt||0)} ${cur}</span></div><div style="display:flex;justify-content:space-between;gap:40px;font-size:12px;color:#B91C1C;margin-top:4px"><span>المتبقي</span><span>${fmt((s.total||0)-(s.partialAmt||0))} ${cur}</span></div>`:s.payStatus==='unpaid'?`<div style="margin-top:8px;text-align:center;color:#B91C1C;font-size:12px;font-weight:700">${icOrDot('dot-r')} غير مدفوع</div>`:''}
       </div>
     </div>
-    ${s.notes?`<div style="margin-top:20px;padding:12px 16px;background:#fffbe6;border-radius:8px;font-size:12px;color:#666">${icOrDot('file')} ${s.notes}</div>`:''}
-    ${cfg.payTerms?`<div style="margin-top:12px;padding:10px 16px;background:#f0f6ff;border-radius:8px;font-size:12px;color:#0a84ff;border:1px solid #c7dcff">${icOrDot('wallet')} شروط الدفع: ${cfg.payTerms}</div>`:''}
+    ${s.notes?`<div style="margin-top:20px;padding:12px 16px;background:#F7F2EA;border-radius:8px;font-size:12px;color:#666">${icOrDot('file')} ${s.notes}</div>`:''}
+    ${cfg.payTerms?`<div style="margin-top:12px;padding:10px 16px;background:#F7F2EA;border-radius:8px;font-size:12px;color:#1C285A;border:1px solid #DDD2BC">${icOrDot('wallet')} شروط الدفع: ${cfg.payTerms}</div>`:''}
     <div style="margin-top:32px;border-top:1px solid #eee;padding-top:16px">
       <div style="text-align:center;font-size:11px;color:#bbb">${cfg.invNote||('شكراً لتعاملكم معنا —'+co)}</div>
     </div>
@@ -1502,7 +1498,7 @@ function printQuote(){
   }).join('');
   const quoteNum='QUO-'+Date.now().toString().slice(-6);
   const html=`<div style="font-family:'Cairo',sans-serif;color:#000;max-width:700px;margin:auto;padding:32px 40px">
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:28px;border-bottom:3px solid #0a84ff;padding-bottom:16px">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:28px;border-bottom:3px solid #1C285A;padding-bottom:16px">
       <div style="display:flex;align-items:center;gap:16px">
         ${logo?`<img src="${logo}" style="width:64px;height:64px;object-fit:contain;border-radius:10px">`:''}
         <div>
@@ -1511,11 +1507,11 @@ function printQuote(){
           ${cfg.phone?`<div style="font-size:12px;color:#666">${cfg.phone}</div>`:''}
         </div>
       </div>
-      <div style="text-align:left;background:#f0f6ff;padding:12px 18px;border-radius:12px">
-        <div style="font-size:20px;font-weight:800;color:#0a84ff">${icOrDot('list')} عرض سعر</div>
+      <div style="text-align:left;background:#F7F2EA;padding:12px 18px;border-radius:12px">
+        <div style="font-size:20px;font-weight:800;color:#1C285A">${icOrDot('list')} عرض سعر</div>
         <div style="font-size:13px;color:#666;margin-top:4px">#${quoteNum}</div>
         <div style="font-size:11px;color:#666">التاريخ: ${fdt($('qDt').value+'T12:00:00')}</div>
-        <div style="font-size:11px;color:#e84545;margin-top:2px">صالح حتى: ${fdt(expDate.toISOString())}</div>
+        <div style="font-size:11px;color:#B91C1C;margin-top:2px">صالح حتى: ${fdt(expDate.toISOString())}</div>
       </div>
     </div>
     <div style="margin-bottom:20px;padding:12px 16px;background:#f9f9f9;border-radius:10px">
@@ -1524,7 +1520,7 @@ function printQuote(){
       ${c?.phone?`<div style="font-size:12px;color:#666">${c.phone}</div>`:''}
     </div>
     <table style="width:100%;border-collapse:collapse;margin-bottom:20px">
-      <thead><tr style="background:#0a84ff;color:#fff">
+      <thead><tr style="background:#1C285A;color:#fff">
         <th style="padding:10px 14px;text-align:right;font-size:12px;font-weight:700">المنتج</th>
         <th style="padding:10px 14px;text-align:center;font-size:12px;font-weight:700">الكمية</th>
         <th style="padding:10px 14px;text-align:center;font-size:12px;font-weight:700">سعر الوحدة</th>
@@ -1533,13 +1529,13 @@ function printQuote(){
       <tbody>${rows}</tbody>
     </table>
     <div style="display:flex;justify-content:flex-end">
-      <div style="background:#f0f6ff;padding:16px 24px;border-radius:12px;min-width:240px">
-        ${da>0?`<div style="display:flex;justify-content:space-between;gap:40px;font-size:13px;color:#666;margin-bottom:6px"><span>المجموع</span><span>${fmt(sub)} ${cur}</span></div><div style="display:flex;justify-content:space-between;gap:40px;font-size:13px;color:#e84545;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #ddd"><span>خصم</span><span>- ${fmt(da)} ${cur}</span></div>`:''}
-        <div style="display:flex;justify-content:space-between;gap:40px;font-size:16px;font-weight:900;color:#0a84ff"><span>الإجمالي</span><span>${fmt(total)} ${cur}</span></div>
+      <div style="background:#F7F2EA;padding:16px 24px;border-radius:12px;min-width:240px">
+        ${da>0?`<div style="display:flex;justify-content:space-between;gap:40px;font-size:13px;color:#666;margin-bottom:6px"><span>المجموع</span><span>${fmt(sub)} ${cur}</span></div><div style="display:flex;justify-content:space-between;gap:40px;font-size:13px;color:#B91C1C;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #ddd"><span>خصم</span><span>- ${fmt(da)} ${cur}</span></div>`:''}
+        <div style="display:flex;justify-content:space-between;gap:40px;font-size:16px;font-weight:900;color:#1C285A"><span>الإجمالي</span><span>${fmt(total)} ${cur}</span></div>
       </div>
     </div>
-    ${$('qNt').value?`<div style="margin-top:16px;padding:10px 16px;background:#fffbe6;border-radius:8px;font-size:12px;color:#666">${icOrDot('file')} ${$('qNt').value}</div>`:''}
-    ${cfg.payTerms?`<div style="margin-top:10px;padding:10px 16px;background:#f0f6ff;border-radius:8px;font-size:12px;color:#0a84ff">${icOrDot('wallet')} ${cfg.payTerms}</div>`:''}
+    ${$('qNt').value?`<div style="margin-top:16px;padding:10px 16px;background:#F7F2EA;border-radius:8px;font-size:12px;color:#666">${icOrDot('file')} ${$('qNt').value}</div>`:''}
+    ${cfg.payTerms?`<div style="margin-top:10px;padding:10px 16px;background:#F7F2EA;border-radius:8px;font-size:12px;color:#1C285A">${icOrDot('wallet')} ${cfg.payTerms}</div>`:''}
     <div style="margin-top:28px;text-align:center;border-top:1px solid #eee;padding-top:14px;font-size:11px;color:#bbb">هذا عرض سعر وليس فاتورة رسمية — ${co}</div>
   </div>`;
   const pw=window.open('','_blank','width=750,height=950');
@@ -1633,7 +1629,7 @@ function printPurchInvoice(purchId){
         </div>
       </div>
       <div style="text-align:left">
-        <div style="font-size:20px;font-weight:700;color:#0a84ff">فاتورة شراء</div>
+        <div style="font-size:20px;font-weight:700;color:#1C285A">فاتورة شراء</div>
         <div style="font-size:13px;color:#666;margin-top:4px">${p.invNum||('#'+p.id?.slice(-8))}</div>
         <div style="font-size:12px;color:#666">${fdt(p.date)}</div>
       </div>
@@ -1645,7 +1641,7 @@ function printPurchInvoice(purchId){
     </div>
     <table style="width:100%;border-collapse:collapse;margin-bottom:24px">
       <thead>
-        <tr style="background:#f0f6ff">
+        <tr style="background:#F7F2EA">
           <th style="padding:10px 14px;text-align:right;font-size:12px;font-weight:700;border-bottom:1px solid #ddd">المنتج</th>
           <th style="padding:10px 14px;text-align:center;font-size:12px;font-weight:700;border-bottom:1px solid #ddd">الكمية</th>
           <th style="padding:10px 14px;text-align:center;font-size:12px;font-weight:700;border-bottom:1px solid #ddd">سعر الوحدة</th>
@@ -1655,13 +1651,13 @@ function printPurchInvoice(purchId){
       <tbody>${rows}</tbody>
     </table>
     <div style="display:flex;justify-content:flex-end">
-      <div style="background:#f0f6ff;padding:16px 24px;border-radius:12px;min-width:220px">
+      <div style="background:#F7F2EA;padding:16px 24px;border-radius:12px;min-width:220px">
         <div style="display:flex;justify-content:space-between;gap:40px;font-size:15px;font-weight:900">
           <span>إجمالي الشراء</span><span>${fmt(p.total)} ${cur}</span>
         </div>
       </div>
     </div>
-    ${p.notes?`<div style="margin-top:20px;padding:12px 16px;background:#f0f6ff;border-radius:8px;font-size:12px;color:#666">${p.notes}</div>`:''}
+    ${p.notes?`<div style="margin-top:20px;padding:12px 16px;background:#F7F2EA;border-radius:8px;font-size:12px;color:#666">${p.notes}</div>`:''}
     <div style="margin-top:40px;text-align:center;font-size:11px;color:#bbb;border-top:1px solid #eee;padding-top:12px">
       ${co} — فاتورة مشتريات داخلية
     </div>

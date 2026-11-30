@@ -145,7 +145,7 @@ function renderShortcutsPage() {
   var pg = $('pg-shortcuts');
   if (!pg) return;
   var html = '<div class="pg-hd"><div><div class="pg-t">الاختصارات</div>' +
-    '<div class="pg-s">كل اختصارات لوحة المفاتيح في مكان واحد — اضغط ؟ في أي وقت لعرض القائمة السريعة</div></div></div>';
+    '<div class="pg-s">كل اختصارات لوحة المفاتيح في مكان واحد — اضغط ؟ لعرض القائمة السريعة</div></div></div>';
   SHORTCUT_GROUPS.forEach(function (g) {
     var rows = shortcutsInGroup(g.id);
     if (!rows.length) return;
@@ -155,7 +155,7 @@ function renderShortcutsPage() {
         return '<tr><td><span class="kb-keys">' + shortcutKeysHtml(s.keys) + '</span></td><td>' + s.desc + '</td></tr>';
       }).join('') + '</tbody></table></div>';
   });
-  html += '<div style="padding:10px 14px;background:var(--hov);border-radius:10px;font-size:11px;color:var(--t3)">للتنقل: اضغط <strong style="color:var(--t2)">G</strong> ثم الحرف خلال ثانية</div>';
+  html += '<div style="padding:10px 14px;background:var(--hov);border-radius:10px;font-size:11px;color:var(--t3)">للتنقل: اضغط <strong style="color:var(--t2)">G</strong> ثم الحرف خلال ثانية<br>تسلسلات G لا تعمل أثناء الكتابة في حقل أو أثناء مودال مفتوح؛ والاختصارات بمعدِّل (Ctrl+K، Alt+A) تعمل من أي مكان.</div>';
   pg.innerHTML = html;
 }
 
