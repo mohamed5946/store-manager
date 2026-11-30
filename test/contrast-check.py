@@ -91,8 +91,8 @@ for name, fg, bg in light_badges:
     ok &= check(f"LIGHT {name} ({bg})", fg, bg, 4.5)
 
 print("== Solid-button foregrounds ==")
-ok &= check("navy #1C285A on orange #FF7A1A (.btn-p/.ni.active/.fab)", '#1C285A', '#FF7A1A', 4.5)
-ok &= check("navy #1C285A on orange-light #FF8A3D (.btn-p:hover)", '#1C285A', '#FF8A3D', 4.5)
+ok &= check("cream #F7F2EA on dark orange #9A3412 (.btn-p)", '#F7F2EA', '#9A3412', 4.5)
+ok &= check("cream #F7F2EA on dark orange hover #AC3A14 (.btn-p:hover)", '#F7F2EA', '#AC3A14', 4.5)
 ok &= check("white on redbtn #DC2626 (dark badge/confirm)", '#FFFFFF', '#DC2626', 4.5)
 ok &= check("white on redbtn #B91C1C (light badge/confirm)", '#FFFFFF', '#B91C1C', 4.5)
 print("== Fab-mini icons (navy, need >=3:1) on brand gradient starts ==")

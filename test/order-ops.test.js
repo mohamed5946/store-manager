@@ -461,7 +461,7 @@ test('sync: removeCachedOrder drops the order from the snapshot and the live lis
 
 // ---- Integration: the row and the detail render the new buttons ----
 
-const DOM_MODULES_OPS = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'returns', 'team', 'settings', 'diagnostics', 'auth', 'core', 'order-delete', 'order-duplicate', 'order-whatsapp'];
+const DOM_MODULES_OPS = ['projection', 'sync', 'order-direction', 'orders', 'products', 'money', 'sales', 'customers', 'returns', 'team', 'settings', 'diagnostics', 'auth', 'core', 'order-delete', 'order-duplicate', 'order-whatsapp'];
 
 function loadDomWorldOps() {
   const store = {};

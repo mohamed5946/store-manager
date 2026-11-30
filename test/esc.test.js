@@ -279,7 +279,7 @@ test('Enter success logs nothing (diagnostics on failure only)', () => {
   assert.equal(shortcutLog(w).length, 0, 'a successful close writes no diagnostics line');
 });
 
-test('Enter on a task row logs nothing (it is not a failure)', () => {
+test('Enter on a task row logs one on-task line (1.1.10 item 8, G8)', () => {
   const w = makeWorld();
   fakeIdentity(w);
   const summary = w.openModal('mDailySummary');
@@ -288,7 +288,11 @@ test('Enter on a task row logs nothing (it is not a failure)', () => {
   row.focus();
   fireKey(w, { key: 'Enter', target: row, preventDefault() {} });
   assert.equal(summary.classList.contains('hidden'), false, 'the row keeps the summary open');
-  assert.equal(shortcutLog(w).length, 0, 'the row’s own Enter is not a close failure');
+  const entries = shortcutLog(w);
+  assert.equal(entries.length, 1, 'exactly one diagnostics line, got: ' + JSON.stringify(entries));
+  assert.equal(entries[0].fields.shortcut, 'Enter');
+  assert.equal(entries[0].fields.result, 'on-task');
+  assert.ok(entries[0].detail.includes('صف مهمة'), 'the detail must not call it a failure, got: ' + entries[0].detail);
 });
 
 test('Esc failure diagnostics: a layer that stays open is logged (§10.3)', () => {
@@ -326,4 +330,109 @@ test('idle Esc (nothing open) logs nothing', () => {
   fakeIdentity(w);
   w.pressEscape();
   assert.equal(shortcutLog(w).length, 0, 'an idle Esc must not spam the log');
+});
+
+// ---- 1.1.10 item 8: blocked armed sequences are logged once, with
+// their own reason; single letters never log; h1 works from anywhere.
+function armG(w) {
+  fireKey(w, { key: 'g', code: 'KeyG' });
+}
+
+test('armed G+O over an open modal logs one blocked-modal line, no navigation (J4)', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const navCalls = [];
+  w.ctx.nav = (...a) => { navCalls.push(a); };
+  armG(w);
+  const modal = w.openModal('mSomeModal');
+  fireKey(w, { key: 'o', code: 'KeyO' });
+  assert.equal(modal.classList.contains('hidden'), false, 'the modal stays open');
+  assert.deepEqual(navCalls, [], 'no navigation under a modal');
+  const entries = shortcutLog(w);
+  assert.equal(entries.length, 1, 'exactly one diagnostics line, got: ' + JSON.stringify(entries));
+  assert.equal(entries[0].fields.shortcut, 'G+O');
+  assert.equal(entries[0].fields.result, 'blocked-modal');
+});
+
+test('armed G+O while typing in an input logs one blocked-input line', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const navCalls = [];
+  w.ctx.nav = (...a) => { navCalls.push(a); };
+  armG(w);
+  const input = w.ctx.document.createElement('input');
+  input.focus();
+  fireKey(w, { key: 'o', code: 'KeyO' });
+  assert.deepEqual(navCalls, [], 'no navigation while typing');
+  const entries = shortcutLog(w);
+  assert.equal(entries.length, 1, 'exactly one diagnostics line, got: ' + JSON.stringify(entries));
+  assert.equal(entries[0].fields.shortcut, 'G+O');
+  assert.equal(entries[0].fields.result, 'blocked-input');
+});
+
+test('armed G+O under an open Spotlight logs blocked-spotlight', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const navCalls = [];
+  w.ctx.nav = (...a) => { navCalls.push(a); };
+  const core = vm.runInContext('App.core', w.ctx);
+  armG(w);
+  core.openSpotlight();
+  assert.equal(vm.runInContext('spotlightOpen', w.ctx), true, 'the Spotlight is open');
+  fireKey(w, { key: 'o', code: 'KeyO' });
+  assert.deepEqual(navCalls, [], 'no navigation under the Spotlight');
+  const entries = shortcutLog(w);
+  assert.equal(entries.length, 1, 'exactly one diagnostics line, got: ' + JSON.stringify(entries));
+  assert.equal(entries[0].fields.result, 'blocked-spotlight');
+});
+
+test('armed G+O under an open shortcuts overlay logs blocked-kboverlay', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const navCalls = [];
+  w.ctx.nav = (...a) => { navCalls.push(a); };
+  const sc = vm.runInContext('App.shortcuts', w.ctx);
+  armG(w);
+  sc.openKbOverlay();
+  assert.equal(sc.isKbOverlayOpen(), true, 'the overlay is open');
+  fireKey(w, { key: 'o', code: 'KeyO' });
+  assert.deepEqual(navCalls, [], 'no navigation under the overlay');
+  const entries = shortcutLog(w);
+  assert.equal(entries.length, 1, 'exactly one diagnostics line, got: ' + JSON.stringify(entries));
+  assert.equal(entries[0].fields.result, 'blocked-kboverlay');
+});
+
+test('h1 works from inside an input: Ctrl+K opens the Spotlight, no diagnostics', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const input = w.ctx.document.createElement('input');
+  input.focus();
+  fireKey(w, { key: 'k', code: 'KeyK', ctrlKey: true });
+  assert.equal(vm.runInContext('spotlightOpen', w.ctx), true, 'Ctrl+K works while typing');
+  assert.equal(shortcutLog(w).length, 0, 'an h1 success writes no diagnostics line');
+});
+
+test('single letters while typing log nothing — even armed (J5)', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const navCalls = [];
+  w.ctx.nav = (...a) => { navCalls.push(a); };
+  armG(w);
+  const input = w.ctx.document.createElement('input');
+  input.focus();
+  // Arabic 'ن' is KeyN on the keyboard — code is passed explicitly.
+  fireKey(w, { key: 'ن', code: 'KeyN' });
+  assert.deepEqual(navCalls, [], 'typing a letter never navigates');
+  assert.equal(shortcutLog(w).length, 0, 'a single letter in an input must not spam the log');
+});
+
+test('؟ over an open modal stays blocked (G9): the overlay never opens, nothing logged', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const sc = vm.runInContext('App.shortcuts', w.ctx);
+  const modal = w.openModal('mSomeModal');
+  fireKey(w, { key: '؟' });
+  assert.equal(sc.isKbOverlayOpen(), false, '؟ must not open the overlay over a modal');
+  assert.equal(modal.classList.contains('hidden'), false, 'the modal stays open');
+  assert.equal(shortcutLog(w).length, 0, '؟ is not a sequence row, so it logs nothing');
 });

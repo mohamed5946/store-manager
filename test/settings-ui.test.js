@@ -64,10 +64,10 @@ test('out-of-scope caps are untouched: the .md modal keeps max-width:500px', () 
 });
 
 test('.btn-3d exists with the exact draft values', () => {
-  assert.ok(html.includes('.btn-3d{background:linear-gradient(135deg,var(--acc),var(--ornD));border-bottom:3px solid var(--ornD);box-shadow:0 4px 14px var(--accg)}'),
-    '.btn-3d base rule (135deg --acc → --ornD, 3px --ornD edge, 0 4px 14px shadow)');
-  assert.ok(html.includes('.btn-3d:active{transform:translateY(2px);box-shadow:0 1px 4px var(--accg);border-bottom-width:1px}'),
-    '.btn-3d press state replaces scale(.97) with translateY(2px) + shadow collapse');
+  assert.ok(html.includes('.btn-3d{background:#9A3412;color:#F7F2EA;box-shadow:0 4px 14px var(--accg)}'),
+    '.btn-3d flat #9A3412 + cream text (1.1.10 item 3 — the gradient failed contrast: cream on #C45A00 is 3.92:1)');
+  assert.ok(html.includes('.btn-3d:active{transform:translateY(2px);box-shadow:0 1px 4px var(--accg)}'),
+    '.btn-3d press state replaces scale(.97) with translateY(2px) + shadow collapse, no bottom border');
   const btn3d = html.indexOf('.btn-3d{');
   const btnActive = html.indexOf('.btn:active{');
   assert.ok(btn3d > btnActive, '.btn-3d rules come after .btn so :active wins at equal specificity');
@@ -146,4 +146,72 @@ test('menus CSS contract: classes, tokens, z-index 9500, long-list scrolling', (
   for (const tok of ['var(--card)', 'var(--bdr2)', 'var(--t1)', 'var(--hov)', 'var(--act)', 'var(--acc)', 'var(--shd)']) {
     assert.ok(html.includes(tok), 'menus CSS uses token ' + tok);
   }
+});
+
+// ---- 1.1.10 items 2+3: theme checkbox + toned-down buttons ----
+
+test('theme toggle is a styled checkbox wired to change, not a slider (1.1.10 item 2, G4)', () => {
+  assert.ok(!html.includes('class="thm"'), 'the .thm slider div is gone');
+  assert.ok(!html.includes('.thm{') && !html.includes('.thm::before'), 'the slider CSS is gone');
+  assert.ok(!html.includes('data-eh-click="8"'), 'no click binding 8 left');
+  assert.ok(html.includes('<label class="cbx theme-cbx"'), 'the toggle is a .cbx label');
+  const labelAt = html.indexOf('<label class="cbx theme-cbx"');
+  const label = html.slice(labelAt, html.indexOf('</label>', labelAt));
+  assert.ok(label.includes('id="themeToggle"'), 'the checkbox id survives, got: ' + label.slice(0, 120));
+  assert.ok(label.includes('data-eh-change="8"'), 'the checkbox carries data-eh-change="8"');
+  assert.ok(label.includes('thm-i m') && label.includes('thm-i s'), 'both moon/sun icons survive, no text');
+  // Parity: the markup resolves to a real input#themeToggle AND the
+  // change binding is setThemeChecked — a bind-only test would pass
+  // even with the attribute missing from the markup.
+  assert.equal(csp.handlerExprForElement(html, cspBindings, 'themeToggle', 'change'),
+    'setThemeChecked(event.target.checked)', 'change(8) reads the checkbox state');
+  assert.ok(!csp.hasBinding(cspBindings, 'toggleTheme()', 'click'), 'toggleTheme() is no longer click-bound anywhere');
+  assert.ok(html.includes('.theme-cbx input:not(:checked) ~ .thm-i.m{opacity:0}'), 'light theme shows the sun');
+  assert.ok(html.includes('.theme-cbx input:checked ~ .thm-i.s{opacity:0}'), 'dark theme shows the moon');
+});
+
+test('AI settings + tour checkboxes use the .cbx component (1.1.10 item 2)', () => {
+  for (const id of ['aiEnabled', 'aiPersistHistory', 'tourNever']) {
+    assert.ok(html.includes('id="' + id + '"><span class="cbx-box">✓</span>'),
+      id + ' is directly followed by a .cbx-box span');
+  }
+  assert.ok(html.includes('<label class="cbx" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="aiEnabled">'),
+    'aiEnabled label carries .cbx');
+  assert.ok(html.includes('<label class="cbx tour-never">'), 'the tour label carries .cbx');
+  assert.ok(html.includes('.cbx:has(input:disabled){opacity:.55;cursor:not-allowed}'),
+    'disabled checkboxes (non-owner AI settings) look disabled');
+});
+
+test('primary buttons toned down + .btn-r defined + print colors are palette-only (1.1.10 item 3, G5)', () => {
+  assert.ok(html.includes('.btn-p{background:#9A3412;color:#F7F2EA;box-shadow:0 2px 8px var(--accg)}'),
+    '.btn-p is flat #9A3412 + cream (6.56:1), not full-strength #FF7A1A');
+  assert.ok(html.includes('.btn-p:hover{filter:brightness(1.12);box-shadow:0 4px 14px var(--accg)}'),
+    '.btn-p hover brightens instead of swapping to #FF8A3D');
+  assert.ok(!html.includes('linear-gradient(135deg,var(--acc),var(--ornD))'),
+    'no full-strength gradient left on .btn-3d');
+  assert.ok(html.includes('.btn-r{background:var(--redg);color:var(--red)}'),
+    '.btn-r is defined for the activity-log "مسح الكل" button');
+  assert.ok(html.includes('.ai-msg.user{background:var(--orng);color:var(--acctx)'),
+    'the user bubble is an orange tint, not a solid #FF7A1A fill');
+  assert.ok(html.includes('.ai-chip:hover{background:var(--orng);color:var(--acctx)}'),
+    'chip hover is an orange tint, not a solid fill');
+  const sales = fs.readFileSync(path.join(ROOT, 'js', 'sales.js'), 'utf8');
+  for (const c of ['#0a84ff', '#e84545', '#f0f6ff', '#c7dcff', '#fffbe6']) {
+    assert.ok(!sales.includes(c), 'off-palette print color ' + c + ' is gone from js/sales.js');
+  }
+});
+
+test('AI daily limit agrees across label, input, settings.js and main.js (1.1.10 item 7)', () => {
+  const section = settingsSection();
+  assert.ok(section.includes('الحد اليومي للطلبات (1–500)'), 'the label says 1–500');
+  const input = section.match(/<input id="aiLimitInput"[^>]*>/);
+  assert.ok(input, 'the limit input exists');
+  assert.ok(input[0].includes('max="500"'), 'the input accepts up to 500, got: ' + input[0]);
+  assert.ok(input[0].includes('min="1"'), 'the input floor is 1');
+  assert.ok(input[0].includes('placeholder="50"'), '50 stays the default placeholder');
+  const settings = fs.readFileSync(path.join(ROOT, 'js', 'settings.js'), 'utf8');
+  assert.ok(/v>500/.test(settings), 'saveAiLimit refuses above 500');
+  assert.ok(settings.includes('الحد لازم يكون بين 1 و 500'), 'the renderer error message says 1–500');
+  const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.ok(/v < 1 \|\| v > 500/.test(main), 'ai:set-limit refuses outside 1–500');
 });

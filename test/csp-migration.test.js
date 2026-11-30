@@ -86,6 +86,27 @@ test('CSP: the meta tag carries the exact §7.0 policy and is first in <head>', 
     'the CSP meta must be the first tag in <head>');
 });
 
+test('CSP: csp-handlers.js header counts match the actual bind() calls', () => {
+  // The header was hand-updated in 1.1.10 (bind 8: click -> change)
+  // and drifted from the real counts — pin it so it cannot drift
+  // silently again.
+  const src = fs.readFileSync(path.join(ROOT, 'js', 'csp-handlers.js'), 'utf8');
+  const counted = {};
+  for (const m of src.matchAll(/bind\(\d+, '(\w+)'/g)) {
+    counted[m[1]] = (counted[m[1]] || 0) + 1;
+  }
+  const header = src.match(/^\/\/ Counts: (.+)\.$/m);
+  assert.ok(header, 'the Counts header line must exist in js/csp-handlers.js');
+  const claimed = {};
+  for (const part of header[1].split(', ')) {
+    const m = part.match(/^(\d+) (\w+)$/);
+    assert.ok(m, 'header part must be "<n> <event>": ' + part);
+    claimed[m[2]] = Number(m[1]);
+  }
+  assert.deepEqual(claimed, counted,
+    'header counts must match the bind() calls in js/csp-handlers.js');
+});
+
 test('CSP: smoke test is wired (npm script + CI step after node --test)', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.scripts['smoke:csp'], 'electron scripts/ai-csp-smoke.js');

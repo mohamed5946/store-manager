@@ -347,3 +347,73 @@ test('panel: ask payload is redacted + structural, history is last 4 only', () =
   assert.equal(payload.history.length, 4, 'last 4 turns only');
   assert.equal(payload.pageId, 'orders');
 });
+
+test('panel (1.1.10 item 5): all 15 drawer classes are defined in index.html CSS', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const style = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
+  assert.ok(style.length > 0, 'the <style> block must exist');
+  const classes = ['ai-confirm-title', 'ai-confirm-body', 'ai-confirm-btns', 'ai-wa-card', 'ai-wa-text',
+    'ai-ctx', 'ai-ctx-label', 'ai-ctx-row', 'ai-ctx-x', 'ai-ctx-inc',
+    'ai-brief-row', 'ai-brief-label', 'ai-brief-count', 'ai-brief-clear', 'ai-chip-offline'];
+  const missing = classes.filter((c) => !new RegExp('\\.' + c + '[\\s:{]').test(style));
+  assert.deepEqual(missing, [], 'every drawer class must have a CSS rule');
+  // The offline hover must keep the faded text: .ai-chip:hover sets
+  // color:var(--acctx) at the same specificity, so .ai-chip-offline:hover
+  // has to re-assert color:var(--t3) — and come after .ai-chip:hover.
+  assert.ok(/\.ai-chip-offline:hover\{[^}]*color:var\(--t3\)/.test(style),
+    'the offline hover must re-assert the faded text color');
+  assert.ok(style.indexOf('.ai-chip-offline:hover') > style.indexOf('.ai-chip:hover'),
+    'the offline hover rule must come after .ai-chip:hover to win the tie');
+});
+
+test('panel (1.1.10 item 5): context chip has ONE checkbox — the .cbx component', () => {
+  const w = makeWorld();
+  w.AiPanel.openAssistant();
+  w.AiPanel.setAiSelectedRow('order', 'ord-abcdef123456');
+  const chip = w.registry.aiContextChip.children[0];
+  const labels = chip.children.filter((c) => c.tagName === 'label');
+  assert.equal(labels.length, 1, 'one include label');
+  const label = labels[0];
+  assert.ok(label.className.split(' ').includes('cbx'), 'the label is a .cbx, got: ' + label.className);
+  assert.ok(label.className.split(' ').includes('ai-ctx-inc'), 'got: ' + label.className);
+  const inputs = label.children.filter((c) => c.tagName === 'input');
+  assert.equal(inputs.length, 1, 'exactly one native checkbox inside the label');
+  const boxes = label.children.filter((c) => c.className === 'cbx-box');
+  assert.equal(boxes.length, 1, 'one .cbx-box check mark — no double checkbox');
+});
+
+test('panel (1.1.10 item 5): offline chips carry ai-chip-offline + the "needs connection" title', () => {
+  const w = makeWorld();
+  w.AiPanel._setProbeState('offline');
+  w.AiPanel.renderChips();
+  const chips = w.registry.aiChips.children;
+  assert.ok(chips.length > 0, 'chips render');
+  for (const chip of chips) {
+    assert.ok(chip.classList.contains('ai-chip-offline'), 'offline chip is marked');
+    assert.equal(chip.title, 'محتاج اتصال');
+    assert.equal(chip.disabled, false, 'an offline chip is still clickable, never a dead button');
+  }
+});
+
+test('panel (1.1.10 item 5): confirm card uses the styled title/body/buttons classes', async () => {
+  const w = makeWorld();
+  w.ctx.storeOrders = [{ id: 'ord-1', status: 'in_transit' }];
+  w.ctx.setStoreOrderStatus = async () => {};
+  w.ctx.api.aiAsk = async () => ({ ok: true, text: '{"action":"order.setStatus","id":"ord-1","to":"delivered"}' });
+  w.AiPanel.openAssistant();
+  w.AiPanel.setAiSelectedRow('order', 'ord-1');
+  await w.AiPanel.sendQuestion('غيّر حالة الطلب ده لـ تم التوصيل');
+  const card = w.registry.aiConfirmHost.children[0];
+  assert.equal(card.className, 'ai-confirm');
+  assert.equal(card.children[0].className, 'ai-confirm-title');
+  assert.equal(card.children[1].className, 'ai-confirm-body');
+  assert.equal(card.children[2].className, 'ai-confirm-btns');
+});
+
+test('panel (1.1.10 item 7): the settings guide summary states the assistant can change orders/stock', () => {
+  const w = makeWorld();
+  const guide = w.AiPanel.localAnswer('اشرح لي إعدادات التوصيل', 'settings');
+  assert.equal(guide.tag, 'local');
+  assert.ok(guide.text.includes('يقدر يغيّر حالة طلب أو مخزون'), 'got: ' + guide.text);
+  assert.ok(guide.text.includes('مبيغيّرش أي قيمة إعدادات'), 'the settings boundary stays in the summary');
+});

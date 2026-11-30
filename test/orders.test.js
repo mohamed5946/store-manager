@@ -132,7 +132,7 @@ test('showStoreOrderDetail: no cost.view → no cost column and no cost value', 
 // The plain loadModules() world has no $ and no core.js, so these tests
 // use a DOM-backed world (cached stub elements, stubbed timers) that
 // loads the modules in browser order, core.js last.
-const DOM_MODULES_RET = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'returns', 'return-request', 'team', 'settings', 'diagnostics', 'auth', 'core'];
+const DOM_MODULES_RET = ['projection', 'sync', 'order-direction', 'orders', 'products', 'money', 'sales', 'customers', 'returns', 'return-request', 'team', 'settings', 'diagnostics', 'auth', 'core'];
 function loadDomWorldRet() {
   const store = {};
   const localStorage = {

@@ -90,3 +90,37 @@ test('daily brief: all-clear renders the clear line', () => {
   const data = brief.buildDailyBriefData({ tasks, todayOrdersCount: 0 });
   assert.equal(data.allClear, true);
 });
+
+test('daily brief (1.1.10 item 5): rows carry the styled classes; all-clear carries ai-brief-clear', () => {
+  function makeEl(tag) {
+    return {
+      tagName: tag, children: [], textContent: '', disabled: false, type: '',
+      className: '', _attrs: {},
+      setAttribute(k, v) { this._attrs[k] = v; },
+      getAttribute(k) { return this._attrs[k]; },
+      appendChild(c) { this.children.push(c); return c; },
+      removeChild(c) { this.children = this.children.filter((x) => x !== c); },
+      addEventListener() {},
+    };
+  }
+  const doc = { createElement: (t) => makeEl(t) };
+  const container = makeEl('div');
+  Object.defineProperty(container, 'firstChild', { get() { return this.children[0] || null; } });
+  brief.renderDailyBrief(container, brief.buildDailyBriefData({ tasks: fakeTasks(), todayOrdersCount: 3 }),
+    () => {}, doc);
+  assert.equal(container.children.length, 5, 'five rows render');
+  for (const row of container.children) {
+    assert.equal(row.className, 'ai-brief-row', 'each row is a styled button row');
+    assert.equal(row.children[0].className, 'ai-brief-label');
+    assert.equal(row.children[1].className, 'ai-brief-count');
+  }
+  // All-clear: the five rows still render, plus the clear line.
+  const clearTasks = { lowStock: { count: 0 }, debts: { count: 0 }, incomplete: { count: 0, offline: false }, lateCount: 0, allClear: true };
+  const container2 = makeEl('div');
+  Object.defineProperty(container2, 'firstChild', { get() { return this.children[0] || null; } });
+  brief.renderDailyBrief(container2, brief.buildDailyBriefData({ tasks: clearTasks, todayOrdersCount: 0 }),
+    () => {}, doc);
+  const clear = container2.children.find((c) => c.className === 'ai-brief-clear');
+  assert.ok(clear, 'the all-clear line carries ai-brief-clear');
+  assert.equal(clear.textContent, 'كل شيء على ما يرام');
+});

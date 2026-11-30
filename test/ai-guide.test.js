@@ -86,3 +86,15 @@ test('whatsapp templates: the 4 catalog entries with the exact §7.3t texts', ()
       [...t.fields].sort(), id + ': declared fields must match the placeholders in the text');
   }
 });
+
+test('guide settings (1.1.10 item 7): the description states the assistant CAN change orders/stock (with confirmation)', () => {
+  const doc = JSON.parse(fs.readFileSync(path.join(GUIDE_DIR, 'settings.json'), 'utf8'));
+  assert.ok(doc.description.includes('المساعد عمومًا يقدر يغيّر حالة طلب أو مخزون بتأكيدك'),
+    'the guide must not claim the assistant only explains, got: ' + doc.description);
+  assert.ok(doc.description.includes('مبيغيّرش أي قيمة إعدادات'), 'the settings boundary stays');
+  assert.deepEqual(doc.forbidden, [
+    'تغيير أي قيمة إعدادات',
+    'إدخال أو مسح مفتاح Gemini (ده من قسم المساعد الذكي في الإعدادات — المالك بس)',
+    'تغيير صلاحيات أو أدوار',
+  ], 'forbidden is unchanged');
+});

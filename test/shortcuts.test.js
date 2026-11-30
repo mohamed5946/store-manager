@@ -231,3 +231,13 @@ test('open/close overlay is flag-driven, not a class read', () => {
   assert.equal(sc.isKbOverlayOpen(), false);
   assert.equal(els.kbOverlay.classList.contains('hidden'), true, 'the overlay hides');
 });
+
+test('shortcuts page (1.1.10 item 8): footer documents the G-sequence limits; the title no longer overpromises', () => {
+  const { sc, els } = load();
+  sc.renderShortcutsPage();
+  const pageHtml = els['pg-shortcuts'].innerHTML;
+  assert.ok(!pageHtml.includes('في أي وقت'), 'the title must not promise ؟ works any time');
+  assert.ok(pageHtml.includes('تسلسلات G لا تعمل أثناء الكتابة في حقل أو أثناء مودال مفتوح'),
+    'the footer documents the G-sequence limits');
+  assert.ok(pageHtml.includes('تعمل من أي مكان'), 'the footer notes modifier shortcuts work from anywhere');
+});

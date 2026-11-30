@@ -250,3 +250,31 @@ test('App.settings no longer owns the updater (moved to App.updates, item 22)', 
   assert.equal(settings.checkForUpdate, undefined, 'checkForUpdate lives in App.updates now');
   assert.equal(settings.downloadAndInstallUpdate, undefined, 'downloadAndInstallUpdate lives in App.updates now');
 });
+
+// ---- 1.1.10 item 2: setThemeChecked syncs localStorage + data-theme + checkbox ----
+test('setThemeChecked syncs localStorage, data-theme, and the checkbox; toggleTheme still flips', () => {
+  const ctx = loadModules();
+  ctx._els.themeToggle = ctx._makeEl();
+  const seen = {};
+  ctx.document.documentElement.setAttribute = (k, v) => { seen[k] = v; };
+  vm.runInContext('setThemeChecked(true)', ctx);
+  assert.equal(vm.runInContext(`localStorage.getItem('theme')`, ctx), 'dark');
+  assert.equal(seen['data-theme'], 'dark');
+  assert.equal(ctx._els.themeToggle.checked, true);
+  vm.runInContext('setThemeChecked(false)', ctx);
+  assert.equal(vm.runInContext(`localStorage.getItem('theme')`, ctx), 'light');
+  assert.equal(seen['data-theme'], 'light');
+  assert.equal(ctx._els.themeToggle.checked, false);
+  vm.runInContext('toggleTheme()', ctx);
+  assert.equal(vm.runInContext(`localStorage.getItem('theme')`, ctx), 'dark', 'toggleTheme delegates to setThemeChecked');
+});
+
+test('applyTheme at load syncs the checkbox from the saved theme (boot sync, no $)', () => {
+  const ctx = makeWorld();
+  ctx._els.themeToggle = ctx._makeEl();
+  ctx.localStorage.setItem('theme', 'dark');
+  for (const m of MODULES) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', m + '.js'), 'utf8'), ctx, { filename: 'js/' + m + '.js' });
+  }
+  assert.equal(ctx._els.themeToggle.checked, true, 'a saved dark theme checks the box at boot');
+});
