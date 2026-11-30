@@ -40,8 +40,3 @@ jobs:
         with:
           name: windows-installer
           path: dist/*.exe
-
-      - name: Upload exe to release v1.1.9
-        run: gh release upload v1.1.9 dist/*.exe --clobber
-        env:
-          GH_TOKEN: ${{ github.token }}
