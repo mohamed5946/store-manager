@@ -86,6 +86,31 @@ const $=id=>document.getElementById(id);
 const es=(ic,txt)=>`<div class="es"><span class="es-ic">${ic}</span><p>${txt}</p></div>`;
 function escHtml(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 
+// CSP migration (1.1.9 §7.0): print windows used to carry an inline
+// <script>window.onload=()=>{window.print()}</script> in the written
+// document — a print window opened with window.open() inherits the
+// opener's CSP, so the inline script would be blocked and printing
+// would stop. The opener now prints instead: call this after
+// pw.document.close(). The load event is the primary trigger (fonts
+// and the Cairo stylesheet are loaded by then); readyState covers a
+// window that already finished; the 2s fallback covers a load event
+// that never fires (e.g. a hanging subresource) so the user still
+// gets a print dialog instead of a dead window.
+function printWindowAfterLoad(pw){
+  if(!pw) return;
+  var done=false;
+  function go(){
+    if(done) return;
+    done=true;
+    try{ pw.focus(); pw.print(); }catch(e){}
+  }
+  try{
+    if(pw.document && pw.document.readyState==='complete'){ go(); return; }
+    if(pw.addEventListener) pw.addEventListener('load', go);
+    setTimeout(go, 2000);
+  }catch(e){ setTimeout(go, 300); }
+}
+
 // ════════════════════════════════════════
 // LINE ICONS — the whole UI uses these inline SVGs (Feather-style,
 // 24×24, stroke = current text colour). No emoji anywhere.
@@ -213,7 +238,10 @@ function showPage(p){
     });
   }
   const ni=document.querySelector(`[data-p="${p}"]`);if(ni)ni.classList.add('active');
-  ({dashboard:rDash,inventory:rProds,sales:rSales,purchases:rPurchs,customers:rCusts,suppliers:rSups,returns:rRets,profits:()=>{calcPr();},debts:rDebts,expenses:rExps,settings:applyCfg,updates:renderUpdatesPage,orders:()=>{ if(storeOrdersSource==='store'){ rStoreOrders(); runStoreSweep(); } else rOrders(); },activitylog:rFullActLog,shortcuts:renderShortcutsPage,team:rTeam,templates:rStoreTemplates,feedback:rStoreFeedback,incomplete:rIncompleteOrders,'website-products':rWebsiteProducts,'website-categories':rWebsiteCategories,'website-homepage':()=>{ renderWebsiteSettings(true); },'website-preview':()=>{ reloadWebsitePreview(); }})[p]?.();
+  ({dashboard:rDash,inventory:rProductsMerged,sales:rSales,purchases:rPurchs,customers:rCusts,suppliers:rSups,returns:rRets,profits:()=>{calcPr();},debts:rDebts,expenses:rExps,settings:applyCfg,updates:renderUpdatesPage,orders:()=>{ if(storeOrdersSource==='store'){ rStoreOrders(); runStoreSweep(); } else rOrders(); },activitylog:rFullActLog,shortcuts:renderShortcutsPage,team:rTeam,templates:rStoreTemplates,feedback:rStoreFeedback,incomplete:rIncompleteOrders,'website-categories':rWebsiteCategories,'website-homepage':()=>{ renderWebsiteSettings(true); },'website-preview':()=>{ reloadWebsitePreview(); }})[p]?.();
+  // 1.1.9 Item 6: navigating behind an open drawer refreshes its
+  // context chip (page label + quick questions).
+  try{ if(typeof refreshAiContext==='function') refreshAiContext(); }catch(e){}
 }
 
 // ════════════════════════════════════════
@@ -357,14 +385,63 @@ function closeTopLayer(){
     else $('kbOverlay').classList.add('hidden');
     return true;
   }
+  // 1.1.9 Item 6: the AI drawer is the lowest layer — Esc closes it
+  // only when nothing else is open.
+  if(typeof isAiDrawerOpen==='function'&&isAiDrawerOpen()){
+    if(typeof closeAssistant==='function') closeAssistant();
+    return true;
+  }
   return false;
 }
 // 1.1.8 item 7: a backdrop click on the confirm modal rejects the
 // pending confirmAction (same as the Cancel button) — before this fix
 // the modal hid while its promise hung forever.
 document.querySelectorAll('.mo').forEach(el=>el.addEventListener('click',e=>{if(e.target===el){if(el.id==='mConfirm'){ if(typeof rejectConfirm==='function') rejectConfirm(); else if(typeof _confirmReject==='function')_confirmReject(); }if(el.id==='mDeleteConfirm'&&typeof _deleteConfirmReject==='function')_deleteConfirmReject();el.classList.add('hidden');}}));
+// 1.1.9 item 1 (D3): diagnostics for close failures ONLY —
+// never on every keypress, or the log would spam. Payload: the
+// shortcut, the focus at the moment of failure, the result, and
+// the exception message when one was thrown. logActivity is a
+// no-op without a signed-in store identity, so this is safe in
+// stub worlds too.
+function logShortcutDiagnostics(shortcut, result, exceptionMsg){
+  try{
+    if(typeof logActivity!=='function') return;
+    var ae=null;
+    try{ ae=document.activeElement; }catch(e){}
+    var fields={ shortcut: shortcut, activeTag: (ae&&ae.tagName)||'body', activeId: (ae&&ae.id)||'', result: result };
+    if(exceptionMsg) fields.exception=String(exceptionMsg);
+    var detail = shortcut==='Esc' ? 'Esc فشل يقفل طبقة مفتوحة' : (shortcut==='Enter' ? 'Enter فشل يقفل ملخص اليوم' : 'اختصار فشل: '+shortcut);
+    logActivity('shortcut-diagnostics', detail, { fields: fields });
+  }catch(e){}
+}
+// 1.1.9 item 1 (§10.3): how many layers are open, read from the
+// same seven signals closeTopLayer() reads — never by calling it
+// or by reading its return value. One layer closing is a success
+// (2→1 is the correct J5 behaviour), so failure is strictly
+// "something was open and the count did not move at all".
+function countOpenLayers(){
+  var n=0;
+  try{ if(window.Menus&&window.Menus.hasOpenPopup&&window.Menus.hasOpenPopup()) n++; }catch(e){}
+  try{ if(typeof spotlightOpen!=='undefined'&&spotlightOpen) n++; }catch(e){}
+  try{ if(typeof App!=='undefined'&&App.auth&&typeof App.auth.isTourActive==='function'&&App.auth.isTourActive()) n++; }catch(e){}
+  try{ var open=document.querySelectorAll('.mo:not(.hidden)')||[]; n+=open.length; }catch(e){}
+  try{ if(typeof fabOpen!=='undefined'&&fabOpen) n++; }catch(e){}
+  try{ if(typeof App!=='undefined'&&App.diagnostics&&typeof App.diagnostics.isNotifOpen==='function'&&App.diagnostics.isNotifOpen()) n++; }catch(e){}
+  try{ if(typeof isKbOverlayOpen==='function'&&isKbOverlayOpen()) n++; }catch(e){}
+  return n;
+}
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape'){ closeTopLayer(); }
+  // 1.1.9 item 1: the Esc branch itself changed (count before/after
+  // + a diagnostics line on failure only) — closeTopLayer() and its
+  // order did not. An idle Esc (nothing open) is not a failure.
+  if(e.key==='Escape'){
+    var openBefore=countOpenLayers();
+    var escErr=null;
+    try{ closeTopLayer(); }catch(err){ escErr=err; }
+    var openAfter=countOpenLayers();
+    if(escErr) logShortcutDiagnostics('Esc','exception',escErr&&escErr.message);
+    else if(openBefore>0&&openAfter===openBefore) logShortcutDiagnostics('Esc','not-closed');
+  }
   // 1.1.8 item 8: Enter closes the daily summary when its "start"
   // button has the focus (or the focus is on the modal body). A
   // focused task row is left alone: the button's own Enter fires
@@ -379,17 +456,24 @@ document.addEventListener('keydown',e=>{
       var onTask=t&&t.closest?t.closest('[data-task]'):null;
       if(!onTask&&(t===$('dailyStartBtn')||t===document.body)){
         e.preventDefault();
-        if(typeof closeDailySummary==='function') closeDailySummary();
-        else closeM('mDailySummary');
+        try{
+          if(typeof closeDailySummary==='function') closeDailySummary();
+          else closeM('mDailySummary');
+        }catch(err){ logShortcutDiagnostics('Enter','exception',err&&err.message); }
+      } else if(!onTask){
+        // 1.1.9 item 1 (D3): the summary stayed open and the focus
+        // was somewhere else — log the focus so the field check
+        // (U2) is decided by data, not by a verbal report.
+        logShortcutDiagnostics('Enter','not-closed');
       }
     }
   }
-  // Cmd+K or Ctrl+K  spotlight
-  if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();openSpotlight();}
-  // Cmd+P  print current invoice page
-  if((e.metaKey||e.ctrlKey)&&e.key==='p'){
-    const activeNi=document.querySelector('.ni.active');
-    if(activeNi?.dataset.p==='sales'){e.preventDefault();window.print();}
+  // 1.1.9 item 1: Ctrl+K / Ctrl+P match by physical key (e.code)
+  // through the registry, so they work on any keyboard layout.
+  // Scope 'h1': this handler only dispatches its own rows.
+  if(typeof matchShortcut==='function'){
+    var row1=matchShortcut(e,{_gPressed:false});
+    if(row1&&row1.scope==='h1'&&row1.action) dispatchShortcut(row1,e);
   }
 });
 
@@ -409,6 +493,14 @@ function closeSpotlight(){
   $('spotlight').classList.add('hidden');
   spotlightOpen=false;
   spIdx=-1;
+}
+// 1.1.9 item 1: Ctrl+P prints only from the sales page — the old
+// handler's guard, extracted so the dispatcher can call it by
+// name. Returns true when it printed.
+function printSalesPage(){
+  const activeNi=document.querySelector('.ni.active');
+  if(activeNi?.dataset.p==='sales'){ window.print(); return true; }
+  return false;
 }
 $('spotlight').addEventListener('click',e=>{if(e.target.id==='spotlight')closeSpotlight();});
 
@@ -451,7 +543,7 @@ function spSearch(q){
   const pages=[
     {k:'dashboard لوحة التحكم الرئيسية',page:'dashboard',ico:'chart',ar:'لوحة التحكم',en:'Dashboard'},
     {k:'sales مبيعات فواتير بيع',page:'sales',ico:'cart',ar:'فواتير البيع',en:'Sales'},
-    {k:'inventory مخزون منتجات',page:'inventory',ico:'box',ar:'المنتجات',en:'Inventory'},
+    {k:'inventory مخزون منتجات موقع',page:'inventory',ico:'box',ar:'المنتجات',en:'Inventory'},
     {k:'orders طلبات توصيل',page:'orders',ico:'truck',ar:'الطلبات',en:'Orders'},
     {k:'incomplete ناقصة طلبات غير مكتملة مسودات',page:'incomplete',ico:'phone',ar:'طلبات ناقصة',en:'Incomplete orders'},
     {k:'customers عملاء',page:'customers',ico:'user',ar:'العملاء',en:'Customers'},
@@ -463,7 +555,6 @@ function spSearch(q){
     {k:'purchases مشتريات فواتير شراء',page:'purchases',ico:'box',ar:'فواتير الشراء',en:'Purchases'},
     {k:'templates قوالب المتجر',page:'templates',ico:'grid',ar:'قوالب المتجر',en:'Store templates'},
     {k:'feedback شكاوى اقتراحات رسائل',page:'feedback',ico:'chat',ar:'الشكاوى والاقتراحات',en:'Feedback'},
-    {k:'website-products منتجات الموقع',page:'website-products',ico:'box',ar:'منتجات الموقع',en:'Website products'},
     {k:'website-categories فئات الموقع اقسام',page:'website-categories',ico:'grid',ar:'فئات الموقع',en:'Website categories'},
     {k:'website-homepage الرئيسية والتصميم',page:'website-homepage',ico:'grid',ar:'الرئيسية والتصميم',en:'Homepage & design'},
     {k:'website-preview معاينة الموقع',page:'website-preview',ico:'grid',ar:'معاينة الموقع',en:'Website preview'},
@@ -512,12 +603,16 @@ function spSearch(q){
   if(hasQ) customers.filter(c=>normalizeArabic(c.name||'').includes(ql)||(qp&&normalizePhone(c.phone||'').includes(qp))).slice(0,4)
     .forEach(c=>res.push({type:'customer',ico:'user',name:c.name,sub:c.phone||c.email||'',page:'customers'}));
 
-  // products: local + store products, by name or code
+  // products: local + store products, by name or code — deduped by
+  // id (a matched product shows once, with the local subtitle, like
+  // the merged list). Still per-product results, capped 4 + 4
+  // before the dedupe.
   if(hasQ){
+    const seenProdIds = new Set();
     products.filter(p=>normalizeArabic(p.name||'').includes(ql)||String(p.code||'').toLowerCase().includes(ql)).slice(0,4)
-      .forEach(p=>res.push({type:'product',ico:'tag',name:p.name,sub:`${p.stock||0} ${p.unit||'قطعة'} — ${curr(p.price)}`,page:'inventory'}));
+      .forEach(p=>{ seenProdIds.add(String(p.id)); res.push({type:'product',ico:'tag',name:p.name,sub:`${p.stock||0} ${p.unit||'قطعة'} — ${curr(p.price)}`,page:'inventory'}); });
     (typeof storeProducts!=='undefined'?storeProducts:[]).filter(p=>normalizeArabic(p.name||'').includes(ql)||String(p.code||p.sku||'').toLowerCase().includes(ql)).slice(0,4)
-      .forEach(p=>res.push({type:'product',ico:'tag',name:p.name,sub:`${p.stock||0} — ${curr(p.price||0)}`,page:'inventory'}));
+      .forEach(p=>{ if(!seenProdIds.has(String(p.id))) res.push({type:'product',ico:'tag',name:p.name,sub:`${p.stock||0} — ${curr(p.price||0)}`,page:'inventory'}); });
   }
 
   // sales invoices
@@ -538,7 +633,7 @@ function spSearch(q){
     Object.entries(groups).forEach(([type,items])=>{
       html+=`<div class="sp-section">${typeLabel[type]||type}</div>`;
       items.forEach((item,i)=>{
-        html+=`<div class="sp-item" data-page="${item.page}" onclick="spGo('${item.page}')">
+        html+=`<div class="sp-item" data-page="${item.page}" data-eh-click="spGo" data-a0="${item.page}">
           <div class="sp-ico">${ic(item.ico)}</div>
           <div class="sp-info"><div class="sp-name">${item.name}</div>${item.sub?`<div class="sp-sub">${item.sub}</div>`:''}</div>
           <span class="sp-tag">${typeLabel[item.type]||''}</span>
@@ -679,26 +774,65 @@ function addSparklines(){
 // ════════════════════════════════════════
 function enableQuickEdit(tbodyId, fields, saveCallback){
   const tbody=$(tbodyId); if(!tbody) return;
+  // 1.1.9 item 5: one listener per tbody, ever — initQuickEdits runs
+  // on every render, and the tbody itself survives renders (only its
+  // rows are rebuilt), so the guard lives on the tbody.
+  try{
+    if(tbody.dataset&&tbody.dataset.qeBound) return;
+    if(tbody.dataset) tbody.dataset.qeBound='1';
+  }catch(e){}
   tbody.addEventListener('dblclick',e=>{
-    const td=e.target.closest('td[data-field]');
-    if(!td) return;
-    const field=td.dataset.field;
-    const rowId=td.closest('tr')?.dataset.id;
+    // 1.1.9 item 5: the field lives on the element itself — a span
+    // inside a shared merged cell, or the td itself for customers.
+    // Selecting td[data-field] would read the whole shared cell
+    // (both halves) and the commit would wipe the sibling span.
+    // data-field must NOT be on a merged <td> at all.
+    const t=e.target;
+    const el=t&&t.closest?t.closest('[data-field]'):null;
+    if(!el) return;
+    const field=el.dataset&&el.dataset.field;
+    const rowId=el.closest('tr')?.dataset.id;
     if(!field||!rowId) return;
-    const original=td.textContent.trim();
+    // fields is the allowlist of editable fields.
+    if(Array.isArray(fields)&&fields.length&&fields.indexOf(field)===-1) return;
+    const original=el.textContent.trim();
     const inp=document.createElement('input');
     inp.className='qe-input';
     inp.value=original;
-    inp.style.width=Math.max(td.offsetWidth-12,60)+'px';
-    td.textContent='';
-    td.appendChild(inp);
+    inp.style.width=Math.max(el.offsetWidth-12,60)+'px';
+    // The input occupies the element's own box, not the cell's: a
+    // span is replaced in place (its sibling half stays untouched),
+    // while a td IS the cell, so the input goes inside it as before
+    // (customers keep the old behaviour exactly).
+    const isCell=el.tagName==='TD'||el.tagName==='TH';
+    let parent=null, next=null;
+    if(isCell){
+      el.textContent='';
+      el.appendChild(inp);
+    }else{
+      parent=el.parentNode;
+      next=el.nextSibling;
+      if(!parent) return;
+      parent.insertBefore(inp,el);
+      parent.removeChild(el);
+    }
     inp.focus(); inp.select();
-    const commit=()=>{
+    let done=false;
+    const restore=()=>{
+      if(done) return; done=true;
       const val=inp.value.trim();
-      td.textContent=val||original;
+      el.textContent=val||original;
+      if(isCell){
+        if(inp.parentNode) inp.parentNode.removeChild(inp);
+      }else if(inp.parentNode){
+        inp.parentNode.insertBefore(el,next);
+        inp.parentNode.removeChild(inp);
+      }else if(parent){
+        parent.appendChild(el);
+      }
       if(val&&val!==original) saveCallback(rowId,field,val);
     };
-    inp.addEventListener('blur',commit);
+    inp.addEventListener('blur',restore);
     inp.addEventListener('keydown',e2=>{
       if(e2.key==='Enter'){e2.preventDefault();inp.blur();}
       // 1.1.8 item 14: Esc cancels the edit only — it must not
@@ -736,51 +870,71 @@ function initQuickEdits(){
 // ════════════════════════════════════════
 // KEYBOARD SHORTCUTS
 // ════════════════════════════════════════
-let _gPressed=false, _gTimer=null;
-document.addEventListener('keydown',e=>{
-  // skip if typing in input/textarea/select
-  const tag=document.activeElement?.tagName;
-  if(['INPUT','TEXTAREA','SELECT'].includes(tag)) return;
-  // skip if modal open
-  if(document.querySelector('.mo:not(.hidden)')) return;
-
-  const k=e.key.toUpperCase();
-
-  // ?  shortcuts overlay — accepts both the Latin '?' and the
-  // Arabic '؟' (U+061F), with or without Shift: the old condition
-  // (!e.shiftKey) could never fire, since '?' needs Shift on
-  // standard layouts and the Arabic key produces '؟', not '?'.
-  if(e.key==='?'||e.key==='؟'){ if(typeof openKbOverlay==='function') openKbOverlay(); else $('kbOverlay').classList.remove('hidden'); return; }
-
-  // N  new sale
-  if(k==='N'&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey){
-    if(typeof openSaleM==='function') openSaleM();
-    return;
-  }
-  // Shift+P  new product
-  if(k==='P'&&e.shiftKey){
-    if(typeof openProdM==='function') openProdM();
-    return;
-  }
-  // Shift+C  new customer
-  if(k==='C'&&e.shiftKey){
-    if(typeof openCustM==='function') openCustM();
-    return;
-  }
-
-  // G  then letter to navigate
-  if(k==='G'&&!e.ctrlKey&&!e.metaKey){
+// 1.1.9 item 1: run a registry row's action. 'arm' arms the G
+// sequence for 1s; {call} names a global function; {nav} navigates
+// (and disarms). An unknown call name fails loudly — diagnostics
+// plus a throw — never a silent no-op. Esc/Enter rows (action
+// null) are never dispatched; their branches live in the first
+// handler. ev is the key event when one is available: Ctrl+K
+// always prevents the browser default, Ctrl+P only when it
+// actually printed (1.1.8 behaviour outside the sales page was
+// the browser's own print dialog).
+function dispatchShortcut(row, ev){
+  if(!row||!row.action) throw new Error('shortcut has no dispatchable action: '+((row&&row.desc)||'?'));
+  if(row.action==='arm'){
     _gPressed=true;
     clearTimeout(_gTimer);
     _gTimer=setTimeout(()=>{ _gPressed=false; },1000);
     return;
   }
-  if(_gPressed){
+  if(row.action.call){
+    var fn=null;
+    try{ fn=globalThis[row.action.call]; }catch(e){ fn=null; }
+    if(typeof fn!=='function'){
+      logShortcutDiagnostics((row.keys||[]).join('+')||row.action.call,'unknown-action');
+      throw new Error('unknown shortcut action: '+row.action.call);
+    }
+    if(row.action.call==='openSpotlight'&&ev&&typeof ev.preventDefault==='function') ev.preventDefault();
+    var out=fn();
+    if(row.action.call==='printSalesPage'&&out&&ev&&typeof ev.preventDefault==='function') ev.preventDefault();
+    return out;
+  }
+  if(row.action.nav){
+    nav(row.action.nav);
     _gPressed=false; clearTimeout(_gTimer);
-    const gMap={D:'dashboard',S:'sales',I:'inventory',C:'customers',O:'orders',P:'profits',E:'expenses',R:'returns',U:'suppliers'};
-    if(gMap[k]){ nav(gMap[k]); }
     return;
   }
+  throw new Error('unknown shortcut action shape: '+JSON.stringify(row.action));
+}
+
+let _gPressed=false, _gTimer=null;
+document.addEventListener('keydown',e=>{
+  // 1.1.9 item 1: the lookup runs first and the armed-state check
+  // runs BEFORE the overlay guard (B-R9-1) — Ctrl+K opens the
+  // Spotlight in the first handler and sets spotlightOpen
+  // synchronously, so a guard-first order would never reach the
+  // disarm and G would stay armed until the timer. A single 'h2'
+  // row matched while armed (N / Shift+P / Shift+C / ؟) runs and
+  // leaves the arming in place (1.1.8 behaviour, preserved); a
+  // codes row navigates and disarms (in dispatchShortcut); anything
+  // else — including 'h1' rows like Ctrl+K — disarms.
+  var row=(typeof matchShortcut==='function')?matchShortcut(e,{_gPressed:_gPressed}):null;
+  if(_gPressed&&(!row||row.scope!=='h2')){ _gPressed=false; clearTimeout(_gTimer); }
+  if(row&&row.scope!=='h2') row=null;
+  // skip if typing in input/textarea/select
+  const tag=document.activeElement?.tagName;
+  if(['INPUT','TEXTAREA','SELECT'].includes(tag)) return;
+  // skip if modal open
+  if(document.querySelector('.mo:not(.hidden)')) return;
+  // 1.1.9 item 1 (D6): the kbOverlay and the Spotlight are not .mo
+  // elements, so the modal guard above misses them — an action must
+  // not fire underneath an open overlay. Flag reads only, never a
+  // class check (stub-DOM worlds fabricate elements). When the
+  // dispatch is blocked this way the arming stays until the timer.
+  if(typeof spotlightOpen!=='undefined'&&spotlightOpen) return;
+  if(typeof isKbOverlayOpen==='function'&&isKbOverlayOpen()) return;
+  if(!row) return;
+  dispatchShortcut(row,e);
 });
 
 // 1.1.8 item 14: the kbOverlay Esc listener lived on the overlay
@@ -840,6 +994,8 @@ App.core = {
   normalizePhone,
   openSpotlight,
   closeSpotlight,
+  printSalesPage,
+  dispatchShortcut,
   spSearch,
   spKey,
   spGo,

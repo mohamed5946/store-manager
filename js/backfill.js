@@ -71,8 +71,8 @@ function runBackfillDryRun() {
       + '<div style="font-size:12px;color:var(--t3);margin-bottom:10px">تكلفة اليوم، مش تكلفة وقت البيع — الربح بعد الـ backfill هيفضل «تقريبي». الملغية والمنتهية والمرتجعة برّه النطاق دايمًا. متخطي: خارج النافذة ' + plan.skipped.outOfWindow + ' · ملغي/منتهي/مرتجع ' + plan.skipped.excludedStatus + ' · مختم قبل كده ' + plan.skipped.alreadyBackfilled + '.</div>'
       + '<pre style="font-size:11px;background:var(--bg);padding:10px;border-radius:8px;white-space:pre-wrap;max-height:240px;overflow:auto">' + escHtml(rep) + '</pre>'
       + '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">'
-      + '<button class="btn btn-g btn-sm" onclick="writeBackfillSnapshotUI()">حفظ لقطة النسخة الاحتياطية</button>'
-      + '<button class="btn btn-p btn-sm" onclick="runBackfillExecute()">تشغيل الـ backfill</button>'
+      + '<button class="btn btn-g btn-sm" data-eh-click="writeBackfillSnapshotUI">حفظ لقطة النسخة الاحتياطية</button>'
+      + '<button class="btn btn-p btn-sm" data-eh-click="runBackfillExecute">تشغيل الـ backfill</button>'
       + '</div>'
       + '<div style="font-size:11px;color:var(--t3);margin-top:8px">التشغيل مقفول لحد ما محمد يوافق صراحة بعد ما يشوف الـ dry-run ده + نسخة احتياطية شغالة.</div>';
   }
@@ -228,7 +228,7 @@ function renderBackfillCard() {
   var card2 = (typeof $ === 'function') ? $('backfillCard') : null;
   if (card2) card2.style.display = '';
   host.innerHTML = '<div style="font-size:13px;color:var(--t2);margin-bottom:10px">الـ backfill بيختم سعر تكلفة اليوم على سطور طلبات المتجر اللي ملهاش تكلفة (آخر 90 يوم) عشان الربح يتحسب — الملغية والمنتهية والمرتجعة برّه. التشغيل مقفول لحد موافقة صريحة بعد الـ dry-run + نسخة احتياطية شغالة.</div>'
-    + '<button class="btn btn-g btn-sm" onclick="runBackfillDryRun()">عرض تقرير الـ dry-run</button>';
+    + '<button class="btn btn-g btn-sm" data-eh-click="runBackfillDryRun">عرض تقرير الـ dry-run</button>';
 }
 
 App.backfill = {

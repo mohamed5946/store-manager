@@ -187,6 +187,8 @@ function buildCustomerProfile(input, ctx) {
   };
 }
 function openCustomerProfile(input) {
+  // 1.1.9 Item 6: the assistant's row context follows the open customer.
+  try{ if(typeof setAiSelectedRow==='function'){ var _cid=(input&&typeof input==='object')?input.id:input; if(_cid) setAiSelectedRow('customer', _cid); } }catch(e){}
   var ctx = {
     customers: (typeof customers !== 'undefined') ? customers : [],
     sales: (typeof sales !== 'undefined') ? sales : [],
@@ -217,15 +219,15 @@ function openCustomerProfile(input) {
       + '<div>الإيميل: ' + escHtml(p.email || '—') + '</div>'
       + '<div>العنوان: ' + escHtml(p.address || '—') + '</div></div>'
       + '<div style="display:flex;gap:8px;margin-top:10px">'
-      + (p.phone ? '<button class="btn btn-p btn-sm" onclick="customerCall(\'' + escHtml(p.phone) + '\')">اتصال</button><button class="btn btn-g btn-sm" onclick="customerWhatsApp(\'' + escHtml(p.phone) + '\')">واتساب</button>' : '')
+      + (p.phone ? '<button class="btn btn-p btn-sm" data-eh-click="customerCall" data-a0="' + escHtml(p.phone) + '">اتصال</button><button class="btn btn-g btn-sm" data-eh-click="customerWhatsApp" data-a0="' + escHtml(p.phone) + '">واتساب</button>' : '')
       + '</div>';
   }
   var ordersEl = $('custProfOrders');
   if (ordersEl) {
     ordersEl.innerHTML = p.allOrders.length ? p.allOrders.map(function (o) {
       var viewBtn = o.source === 'store'
-        ? '<button class="ra view" onclick="showStoreOrderDetail(\'' + escHtml(o.id) + '\')" title="عرض الطلب">' + (typeof icOrDot === 'function' ? icOrDot('eye') : 'عرض') + '</button>'
-        : '<button class="ra view" onclick="printInvoice(\'' + escHtml(o.id) + '\',\'sale\')" title="طباعة">' + (typeof icOrDot === 'function' ? icOrDot('printer') : 'طباعة') + '</button>';
+        ? '<button class="ra view" data-eh-click="showStoreOrderDetail" data-a0="' + escHtml(o.id) + '" title="عرض الطلب">' + (typeof icOrDot === 'function' ? icOrDot('eye') : 'عرض') + '</button>'
+        : '<button class="ra view" data-eh-click="printInvoice" data-a0="' + escHtml(o.id) + '" data-a1="sale" title="طباعة">' + (typeof icOrDot === 'function' ? icOrDot('printer') : 'طباعة') + '</button>';
       return '<tr><td><span class="ci">' + escHtml(o.label) + '</span> ' + (o.source === 'store' ? '<span class="bx bx-b" style="font-size:9px">متجر</span>' : '') + '</td>'
         + '<td>' + escHtml(String(o.date || '').slice(0, 10)) + '</td>'
         + '<td class="mn-t mg">' + (typeof curr === 'function' ? curr(o.amount) : o.amount) + '</td>'
@@ -236,8 +238,8 @@ function openCustomerProfile(input) {
   if (debtsEl) {
     debtsEl.innerHTML = p.debts.length ? p.debts.map(function (d) {
       var btn = d.kind === 'cod' && d.orderId
-        ? '<button class="btn btn-g btn-sm" onclick="showStoreOrderDetail(\'' + escHtml(d.orderId) + '\')">عرض الطلب</button>'
-        : (d.saleId ? '<button class="btn btn-g btn-sm" onclick="printInvoice(\'' + escHtml(d.saleId) + '\',\'sale\')">عرض الفاتورة</button>' : '');
+        ? '<button class="btn btn-g btn-sm" data-eh-click="showStoreOrderDetail" data-a0="' + escHtml(d.orderId) + '">عرض الطلب</button>'
+        : (d.saleId ? '<button class="btn btn-g btn-sm" data-eh-click="printInvoice" data-a0="' + escHtml(d.saleId) + '" data-a1="sale">عرض الفاتورة</button>' : '');
       return '<tr><td style="font-weight:700">' + escHtml(d.label) + '</td><td class="mn-t mr" style="font-weight:700">' + (typeof curr === 'function' ? curr(d.remaining) : d.remaining) + '</td><td>' + btn + '</td></tr>';
     }).join('') : '<div style="font-size:12px;color:var(--t3)">مفيش ديون مستحقة.</div>';
   }

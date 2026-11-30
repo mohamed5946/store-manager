@@ -33,6 +33,7 @@ function applyCfg(){
   applyBrand();
   try { if (typeof renderBackupSettings === 'function') renderBackupSettings(); } catch (e) {}
   try { if (typeof renderBackfillCard === 'function') renderBackfillCard(); } catch (e) {}
+  try { if (typeof renderAiSettings === 'function') renderAiSettings(); } catch (e) {}
   if($('logoPreview')){
     const logo=localStorage.getItem('sb_logo');
     if(logo){$('logoPreview').innerHTML=`<img src="${logo}" style="width:100%;height:100%;object-fit:contain;border-radius:12px">`;}
@@ -91,7 +92,7 @@ function positionTourStep(st){
   $('tourPrevBtn').style.visibility=tourIdx===0?'hidden':'visible';
   $('tourNextBtn').textContent=tourIdx===steps.length-1?'إنهاء':'التالي';
   $('tourDots').innerHTML=steps.map(function(_,i){
-    return '<span class="dt'+(i===tourIdx?' on':'')+'" onclick="tourGoTo('+i+')"></span>';
+    return '<span class="dt'+(i===tourIdx?' on':'')+'" data-eh-click="tourGoTo" data-a0="' + i + '" data-t0="num"></span>';
   }).join('');
   let el=t.el;
   if(!el||!el.getBoundingClientRect||el.getBoundingClientRect().width===0){
@@ -742,7 +743,7 @@ function showDailySummary(){
       // Task rows are real <button> elements, so Enter/Space on a
       // focused row follows its link instead of closing the modal.
       if(r.task){
-        return `<button type="button" data-task="${r.task}"${r.disabled?' disabled':''} onclick="goTodayTask('${r.task}')" style="display:flex;align-items:center;gap:14px;padding:12px 16px;background:${r.color};border-radius:12px;width:100%;text-align:right;font-family:inherit;cursor:${r.disabled?'default':'pointer'};border:none;${r.urgent?'border:1px solid var(--red)':''};${r.disabled?'opacity:.65':''}">${inner}</button>`;
+        return `<button type="button" data-task="${r.task}"${r.disabled?' disabled':''} data-eh-click="goTodayTask" data-a0="${r.task}" style="display:flex;align-items:center;gap:14px;padding:12px 16px;background:${r.color};border-radius:12px;width:100%;text-align:right;font-family:inherit;cursor:${r.disabled?'default':'pointer'};border:none;${r.urgent?'border:1px solid var(--red)':''};${r.disabled?'opacity:.65':''}">${inner}</button>`;
       }
       return `<div style="display:flex;align-items:center;gap:14px;padding:12px 16px;background:${r.color};border-radius:12px;${r.urgent?'border:1px solid var(--red)':''}">${inner}</div>`;
     }).join('')}

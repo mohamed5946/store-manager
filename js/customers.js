@@ -23,9 +23,18 @@ function rCusts(){
   // data itself lives on the order document, so it is edited there —
   // never copied into the local customers file.
   const storeList=cancelledStoreCustomers().filter(c=>!q||c.name?.toLowerCase().includes(q)||c.phone?.includes(q)||c.email?.toLowerCase().includes(q));
-  const localHtml=list.map((c,i)=>`<tr data-id="${c.id}"><td class="ci">${i+1}</td><td style="font-weight:700;cursor:pointer" onclick="openCustomerProfile('local:${c.id}')" data-field="name" class="qe-cell" title="اضغط لعرض ملف العميل">${c.name}</td><td data-field="phone" class="qe-cell" title="دبل كليك للتعديل">${c.phone||'-'}</td><td data-field="email" class="qe-cell" title="دبل كليك للتعديل">${c.email||'-'}</td><td>${c.address||'-'}</td><td><div class="row-acts"><button class="ra edit" onclick="editCust('${c.id}')">${icOrDot('edit')}</button><button class="ra del" onclick="delCust('${c.id}')">${icOrDot('trash')}</button></div></td></tr>`).join('');
-  const derivedHtml=derived.map((c,i)=>`<tr><td class="ci">${list.length+i+1}</td><td style="font-weight:700;cursor:pointer" onclick="openCustomerProfile('${c.id}')" title="اضغط لعرض ملف العميل">${c.name||'—'} <span class="bx bx-b" style="font-size:9px">متجر</span></td><td>${c.phone||'—'}</td><td>${c.email||'—'}</td><td>${c.address||'—'}</td><td><div class="row-acts"><button class="ra view" onclick="showStoreOrderDetail('${c.orderId}')" title="عرض الطلب">${icOrDot('eye')}</button></div></td></tr>`).join('');
-  const storeHtml=storeList.map((c,i)=>`<tr><td class="ci">${list.length+derived.length+i+1}</td><td style="font-weight:700;cursor:pointer" onclick="openCustomerProfile('${c.orderId?('store:'+storeCustKey(c)):''}')" title="اضغط لعرض ملف العميل">${c.name||'—'} <span class="bx bx-b" style="font-size:9px">متجر · طلب ملغي</span></td><td>${c.phone||'—'}</td><td>${c.email||'—'}</td><td>${c.address||'—'}</td><td><div class="row-acts"><button class="ra view" onclick="showStoreOrderDetail('${c.orderId}')" title="عرض الطلب">${icOrDot('eye')}</button><button class="ra edit" onclick="reopenStoreOrder('${c.orderId}')" title="إعادة فتح الطلب">${icOrDot('undo')}</button></div></td></tr>`).join('');
+  const localHtml=list.map((c,i)=>`<tr data-id="${c.id}"><td class="ci">${i+1}</td><td style="font-weight:700;cursor:pointer" data-eh-click="openCustomerProfile" data-a0="local:${c.id}" data-field="name" class="qe-cell" title="اضغط لعرض ملف العميل">${c.name}</td><td data-field="phone" class="qe-cell" title="دبل كليك للتعديل">${c.phone||'-'}</td><td data-field="email" class="qe-cell" title="دبل كليك للتعديل">${c.email||'-'}</td><td>${c.address||'-'}</td><td><div class="row-acts"><button class="ra edit" data-eh-click="editCust" data-a0="${c.id}">${icOrDot('edit')}</button><button class="ra del" data-eh-click="delCust" data-a0="${c.id}">${icOrDot('trash')}</button></div></td></tr>`).join('');
+  const derivedHtml=derived.map((c,i)=>`<tr><td class="ci">${list.length+i+1}</td><td style="font-weight:700;cursor:pointer" data-eh-click="openCustomerProfile" data-a0="${c.id}" title="اضغط لعرض ملف العميل">${c.name||'—'} <span class="bx bx-b" style="font-size:9px">متجر</span></td><td>${c.phone||'—'}</td><td>${c.email||'—'}</td><td>${c.address||'—'}</td><td><div class="row-acts"><button class="ra view" data-eh-click="showStoreOrderDetail" data-a0="${c.orderId}" title="عرض الطلب">${icOrDot('eye')}</button></div></td></tr>`).join('');
+  const storeHtml=storeList.map((c,i)=>{
+    // 1.1.9 item 2 (J1/M5): the undo button is not drawn at all for
+    // a cancelled-from-returned order — the return is terminal. The
+    // row builder resolves the order from storeOrders and checks it
+    // with the same canReopenOrder helper as the three selects.
+    var _co=null;
+    try{ _co=(typeof storeOrders!=='undefined'?storeOrders.find(function(x){return x&&x.id===c.orderId;}):null)||null; }catch(e){ _co=null; }
+    var _canReopen=_co?((typeof canReopenOrder==='function')?canReopenOrder(_co):!_co.cancelledFromReturned):true;
+    return `<tr><td class="ci">${list.length+derived.length+i+1}</td><td style="font-weight:700;cursor:pointer" data-eh-click="openCustomerProfile" data-a0="${c.orderId?('store:'+storeCustKey(c)):''}" title="اضغط لعرض ملف العميل">${c.name||'—'} <span class="bx bx-b" style="font-size:9px">متجر · طلب ملغي</span></td><td>${c.phone||'—'}</td><td>${c.email||'—'}</td><td>${c.address||'—'}</td><td><div class="row-acts"><button class="ra view" data-eh-click="showStoreOrderDetail" data-a0="${c.orderId}" title="عرض الطلب">${icOrDot('eye')}</button>${_canReopen?`<button class="ra edit" data-eh-click="reopenStoreOrder" data-a0="${c.orderId}" title="إعادة فتح الطلب">${icOrDot('undo')}</button>`:''}</div></td></tr>`;
+  }).join('');
   $('cList').innerHTML=(list.length||derived.length||storeList.length)?(localHtml+derivedHtml+storeHtml):'<tr><td colspan="6">'+es(icOrDot('users'),q?'لا توجد نتائج':'لا يوجد عملاء بعد')+'</td></tr>';
   requestAnimationFrame(initQuickEdits);
 }
@@ -138,7 +147,7 @@ function openCustHistory(custId){
     <td>${s.items?.length||0} صنف</td>
     <td class="mn-t mg">${curr(s.total)}</td>
     <td>${payLbl[s.payStatus||'paid']}</td>
-    <td><button class="ra view" onclick="printInvoice('${s.id}','sale')" title="طباعة">${icOrDot('printer')}</button></td>
+    <td><button class="ra view" data-eh-click="printInvoice" data-a0="${s.id}" data-a1="sale" title="طباعة">${icOrDot('printer')}</button></td>
   </tr>`).join(''):'<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--t3)">لا توجد فواتير</td></tr>';
   $('mCustHis').classList.remove('hidden');
 }

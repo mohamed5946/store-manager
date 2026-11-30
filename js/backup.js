@@ -372,7 +372,7 @@ function renderBackupSettings() {
     + '<div style="font-size:12px;color:var(--t3);margin-bottom:12px">النسخة بتشمل البيانات المحلية + السنابشوت + سجل النشاط + سجل الأسعار. قوالب الموقع والمسودات والشكاوى مش مشمولة — مصدرها السيرفر.</div>'
     + '<div style="font-size:12px;color:var(--red);margin-bottom:12px">تحذير: ملف النسخة فيه بيانات عملاء (تليفونات وعناوين) — احفظه في مكان آمن ومتشاركوش مع حد.</div>'
     + '<div id="lastBackupLine" style="font-size:13px;margin-bottom:12px">آخر نسخة: —</div>'
-    + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p btn-3d" onclick="createBackup()">نسخة احتياطية الآن</button><button class="btn btn-g btn-3d" onclick="openRestorePicker()">استعادة من ملف</button></div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p btn-3d" data-eh-click="createBackup">نسخة احتياطية الآن</button><button class="btn btn-g btn-3d" data-eh-click="openRestorePicker">استعادة من ملف</button></div>'
     + '</div></div>';
   renderLastBackupLine();
 }
