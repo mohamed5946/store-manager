@@ -14,11 +14,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
+const { fireKey } = require('./key-helpers');
+
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'updates', 'core'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'updates', 'shortcuts', 'core'];
 
 function makeWorld() {
   const store = {};
+  const docListeners = {};
   const localStorage = {
     getItem: (k) => (k in store ? store[k] : null),
     setItem: (k, v) => { store[k] = String(v); },
@@ -42,7 +45,11 @@ function makeWorld() {
     getElementById: () => makeEl(),
     querySelector: () => null,
     querySelectorAll: () => [],
-    addEventListener() {}, removeEventListener() {},
+    // 1.1.9 item 1: document listeners are recorded (not a no-op)
+    // and fireDoc dispatches to them — the same shape as the
+    // esc/spotlight worlds — so keydown tests are possible here.
+    addEventListener(type, fn) { (docListeners[type] || (docListeners[type] = [])).push(fn); },
+    removeEventListener() {},
     createElement: () => makeEl(),
     documentElement: { setAttribute() {}, getAttribute() { return null; } },
     head: { appendChild() {} },
@@ -59,6 +66,8 @@ function makeWorld() {
   ctx.window.StoreFB = undefined;
   ctx.window.Tour = undefined;
   ctx.window.api = undefined;
+  ctx._docListeners = docListeners;
+  ctx.fireDoc = (type, ev) => { (docListeners[type] || []).forEach((fn) => fn(ev)); };
   vm.createContext(ctx);
   return ctx;
 }
@@ -297,4 +306,30 @@ test('closeTopLayer (N7): Esc on mDailySummary blurs the focused button', () => 
   ctx._docListeners.keydown.forEach((fn) => fn({ key: 'Escape' }));
   assert.equal(daily.classList.contains('hidden'), true, 'Esc hides the daily summary');
   assert.equal(blurred, 1, 'the focused button is blurred (Enter-path parity)');
+});
+
+// ---- 1.1.9 item 1: the keydown harness records listeners and
+// dispatches, and Ctrl+K works by physical key (e.code).
+test('makeWorld records document listeners and fireDoc dispatches them', () => {
+  const ctx = loadModules();
+  assert.ok(Array.isArray(ctx._docListeners.keydown), 'keydown listeners are recorded');
+  assert.ok(ctx._docListeners.keydown.length >= 2, 'both core keydown handlers are recorded, got ' + ctx._docListeners.keydown.length);
+  assert.doesNotThrow(() => ctx.fireDoc('keydown', { key: 'Escape' }), 'dispatching Esc must not throw');
+});
+
+test('keydown (1.1.9): Ctrl+K opens the Spotlight on the Arabic layout, via fireKey', () => {
+  const ctx = loadConfirmWorld();
+  const core = vm.runInContext('App.core', ctx);
+  const w = { fireDoc: (t, ev) => ctx._docListeners[t].forEach((fn) => fn(ev)) };
+  core.closeSpotlight();
+  assert.equal(ctx._els.spotlight.classList.contains('hidden'), true, 'the Spotlight starts closed');
+  fireKey(w, { code: 'KeyK', key: 'ن', ctrlKey: true, preventDefault() {} });
+  assert.equal(ctx._els.spotlight.classList.contains('hidden'), false, 'Ctrl+K (Arabic ن) opens the Spotlight');
+  // fireKey refuses a letter event without e.code — the handler
+  // would no-op silently, so the helper fails loudly instead.
+  assert.throws(() => fireKey(w, { key: 'k', ctrlKey: true }), /without e\.code/);
+  // …and the D8 fallback delivers the same key by its Latin key.
+  core.closeSpotlight();
+  fireKey(w, { key: 'k', ctrlKey: true, preventDefault() {} }, { fallback: true });
+  assert.equal(ctx._els.spotlight.classList.contains('hidden'), false, 'code-less Ctrl+k opens the Spotlight via the fallback');
 });

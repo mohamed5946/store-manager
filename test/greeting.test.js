@@ -213,9 +213,9 @@ test('showDailySummary renders three actionable task rows with counts (item 15)'
   assert.ok(html.includes('1 فاتورة'), 'debts count in the row');
   assert.ok(html.includes('<button type="button" data-task="incomplete"'), 'incomplete is a real button row');
   assert.ok(html.includes('1 طلب'), 'incomplete count in the row');
-  assert.ok(html.includes("goTodayTask('lowStock')"), 'low-stock row links on');
-  assert.ok(html.includes("goTodayTask('debts')"), 'debts row links on');
-  assert.ok(html.includes("goTodayTask('incomplete')"), 'incomplete row links on');
+  assert.ok(html.includes('data-eh-click="goTodayTask" data-a0="lowStock"'), 'low-stock row links on');
+  assert.ok(html.includes('data-eh-click="goTodayTask" data-a0="debts"'), 'debts row links on');
+  assert.ok(html.includes('data-eh-click="goTodayTask" data-a0="incomplete"'), 'incomplete row links on');
 });
 
 test('offline: the incomplete row shows "—" and stays disabled, never 0 (item 15, M8)', () => {

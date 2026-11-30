@@ -17,10 +17,14 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
   + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'auth.js'), 'utf8');
 const fbSrc = fs.readFileSync(path.join(__dirname, '..', 'firebase-store.js'), 'utf8');
 const StoreFB = require(path.join(__dirname, '..', 'firebase-store.js'));
+// CSP migration (1.1.9 §7.0): index.html handlers moved to
+// js/csp-handlers.js as data-eh-* + addEventListener bindings.
+const csp = require('./csp-helper');
+const cspBindings = csp.loadCspBindings(path.join(__dirname, '..'));
 
 // ---- The chip is clickable and shows name + phone, not email + role ----
 test('chip: clickable, shows display name on line 1 and mobile on line 2', () => {
-  assert.ok(html.includes('id="sbUserChip" onclick="openAccountM()"'),
+  assert.equal(csp.handlerExprForElement(html, cspBindings, 'sbUserChip', 'click'), 'openAccountM()',
     'the sidebar user chip must open the account modal on click');
   assert.ok(html.includes('id="sbUserName"'), 'chip line 1 (display name) must exist');
   assert.ok(html.includes('id="sbUserPhone"'), 'chip line 2 (mobile) must exist');
@@ -35,8 +39,8 @@ test('modal: mAccount with editable name + phone, read-only email + role, live b
   assert.ok(html.includes('id="accPhone"'), 'editable mobile field must exist');
   assert.ok(html.includes('id="accEmail" readonly'), 'email must be read-only');
   assert.ok(html.includes('id="accRole" readonly'), 'role must be read-only');
-  assert.ok(html.includes("onclick=\"closeM('mAccount')\""), 'Cancel must close the modal');
-  assert.ok(html.includes('onclick="saveAccount()"'), 'Save must call saveAccount()');
+  assert.ok(csp.hasBinding(cspBindings, "closeM('mAccount')", 'click'), 'Cancel must close the modal');
+  assert.ok(csp.hasBinding(cspBindings, 'saveAccount()', 'click'), 'Save must call saveAccount()');
 });
 
 // ---- The chip renders from the per-account profile, avatar follows the name ----

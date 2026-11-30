@@ -103,7 +103,7 @@ test('quarantineBadgeHtml is empty with no failures, shows the count after one',
   const html = d.quarantineBadgeHtml();
   assert.ok(html.includes('quarantineBadge'), 'badge carries its id for the update path');
   assert.ok(html.includes('1'), 'badge shows the failure count');
-  assert.ok(html.includes('showQuarantine()'), 'badge opens the quarantine view');
+  assert.ok(html.includes('data-eh-click="showQuarantine"'), 'badge opens the quarantine view');
 });
 
 // ---- Activity log fix (rotation, taxonomy, export-before-clear) ----

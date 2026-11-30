@@ -103,9 +103,9 @@ test('rCusts: the local, derived and cancelled rows all open the unified profile
   const cList = seedRCustsWorld(ctx);
   vm.runInContext('App.customers.render()', ctx);
   const html = cList.innerHTML;
-  assert.ok(html.includes(`openCustomerProfile('local:c1')`), 'the local row opens the profile, got: ' + html);
-  assert.ok(html.includes(`openCustomerProfile('store:ph:201099998888')`), 'the derived store row opens the profile by store key');
-  assert.ok(html.includes(`openCustomerProfile('store:ph:201122223333')`), 'the cancelled row opens the profile too');
+  assert.ok(html.includes(`data-eh-click="openCustomerProfile" data-a0="local:c1"`), 'the local row opens the profile, got: ' + html);
+  assert.ok(html.includes(`data-eh-click="openCustomerProfile" data-a0="store:ph:201099998888"`), 'the derived store row opens the profile by store key');
+  assert.ok(html.includes(`data-eh-click="openCustomerProfile" data-a0="store:ph:201122223333"`), 'the cancelled row opens the profile too');
   assert.ok(!html.includes('openCustHistory'), 'no row routes to the old local-only history any more');
 });
 
@@ -118,5 +118,5 @@ test('rCusts: the derived store row has no edit or delete button', () => {
   assert.ok(derivedRow, 'the derived row exists');
   assert.ok(!derivedRow.includes('editCust'), 'no edit on a derived row');
   assert.ok(!derivedRow.includes('delCust'), 'no delete on a derived row');
-  assert.ok(html.includes(`editCust('c1')`), 'the local row still has its edit button');
+  assert.ok(html.includes(`data-eh-click="editCust" data-a0="c1"`), 'the local row still has its edit button');
 });

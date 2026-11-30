@@ -14,6 +14,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
+const { fireKey } = require('./key-helpers');
+
 const ROOT = path.join(__dirname, '..');
 const MODULES = ['projection', 'today-tasks', 'sync', 'orders', 'products', 'money', 'sales', 'debts', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'shortcuts', 'updates', 'core'];
 
@@ -46,14 +48,18 @@ function makeWorld() {
       removeEventListener() {},
       getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 }; },
       offsetWidth: 0, clientWidth: 0, clientHeight: 0,
-      remove() {}, click() {}, focus() { this._focused = true; }, blur() { this._focused = false; },
+      remove() {}, click() {}, focus() { this._focused = true; document.activeElement = this; }, blur() { this._focused = false; if (document.activeElement === this) document.activeElement = null; },
       select() {}, closest() { return null; }, scrollIntoView() {},
       _listeners: listeners, _classes: classes, _children: [],
     };
   };
   const document = {
     activeElement: null,
-    getElementById: (id) => (els[id] || (els[id] = makeEl('div'))),
+    getElementById: (id) => {
+      const el = els[id] || (els[id] = makeEl('div'));
+      el.id = id;
+      return el;
+    },
     querySelector: (sel) => {
       if (typeof sel === 'string' && sel.indexOf('.mo') !== -1) {
         return modals.find((m) => !m.classList.contains('hidden')) || null;
@@ -197,7 +203,7 @@ test('quick-edit Esc cancels the edit only — it never reaches closeTopLayer', 
   const td = w.ctx.document.createElement('td');
   td.textContent = '50';
   td.offsetWidth = 100;
-  td.closest = (sel) => (sel.indexOf('td') === 0 ? td : (sel === 'tr' ? tr : null));
+  td.closest = (sel) => (sel === '[data-field]' || sel.indexOf('td') === 0 ? td : (sel === 'tr' ? tr : null));
   td.dataset = { field: 'price' };
   (tbody._listeners.dblclick || []).forEach((fn) => fn({ target: td }));
   assert.equal(td._children.length, 1, 'double-click turns the cell into an input');
@@ -219,7 +225,7 @@ test('Enter closes the daily summary from its focused start button (item 8)', ()
   const w = makeWorld();
   const summary = w.openModal('mDailySummary');
   const btn = w.ctx.document.getElementById('dailyStartBtn');
-  w.fireDoc('keydown', { key: 'Enter', target: btn, preventDefault() {} });
+  fireKey(w, { key: 'Enter', target: btn, preventDefault() {} });
   assert.equal(summary.classList.contains('hidden'), true, 'Enter on the start button closes the summary');
 });
 
@@ -228,6 +234,96 @@ test('Enter on a focused task row does NOT close the summary', () => {
   const summary = w.openModal('mDailySummary');
   const row = w.ctx.document.createElement('button');
   row.closest = (sel) => (sel === '[data-task]' ? row : null);
-  w.fireDoc('keydown', { key: 'Enter', target: row, preventDefault() {} });
+  fireKey(w, { key: 'Enter', target: row, preventDefault() {} });
   assert.equal(summary.classList.contains('hidden'), false, 'the row keeps the focus: its own Enter fires the link');
+});
+
+// ---- 1.1.9 item 1 (D3): close-failure diagnostics, on failure
+// only. logActivity returns null without a signed-in store
+// identity, so these tests fake one and read the log back filtered
+// by the 'shortcut-diagnostics' action.
+function fakeIdentity(w) {
+  w.ctx.window.StoreFB = { state: { connected: true, user: { email: 'owner@test' }, role: 'owner' } };
+}
+function shortcutLog(w) {
+  const diag = vm.runInContext('App.diagnostics', w.ctx);
+  return diag.getLog().filter((e) => e.action === 'shortcut-diagnostics');
+}
+
+test('Enter failure diagnostics: focus elsewhere logs the focus (D3)', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const summary = w.openModal('mDailySummary');
+  const other = w.ctx.document.createElement('div');
+  other.id = 'otherField';
+  other.focus();
+  assert.equal(w.ctx.document.activeElement, other, 'the harness tracks activeElement on focus()');
+  fireKey(w, { key: 'Enter', target: other, preventDefault() {} });
+  assert.equal(summary.classList.contains('hidden'), false, 'Enter with the focus elsewhere does not close the summary');
+  const entries = shortcutLog(w);
+  assert.equal(entries.length, 1, 'exactly one diagnostics line, got: ' + JSON.stringify(entries));
+  assert.equal(entries[0].fields.shortcut, 'Enter');
+  assert.equal(entries[0].fields.activeTag, 'DIV');
+  assert.equal(entries[0].fields.activeId, 'otherField');
+  assert.equal(entries[0].fields.result, 'not-closed');
+});
+
+test('Enter success logs nothing (diagnostics on failure only)', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const summary = w.openModal('mDailySummary');
+  const btn = w.ctx.document.getElementById('dailyStartBtn');
+  btn.focus();
+  fireKey(w, { key: 'Enter', target: btn, preventDefault() {} });
+  assert.equal(summary.classList.contains('hidden'), true, 'Enter on the start button closes the summary');
+  assert.equal(shortcutLog(w).length, 0, 'a successful close writes no diagnostics line');
+});
+
+test('Enter on a task row logs nothing (it is not a failure)', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const summary = w.openModal('mDailySummary');
+  const row = w.ctx.document.createElement('button');
+  row.closest = (sel) => (sel === '[data-task]' ? row : null);
+  row.focus();
+  fireKey(w, { key: 'Enter', target: row, preventDefault() {} });
+  assert.equal(summary.classList.contains('hidden'), false, 'the row keeps the summary open');
+  assert.equal(shortcutLog(w).length, 0, 'the row’s own Enter is not a close failure');
+});
+
+test('Esc failure diagnostics: a layer that stays open is logged (§10.3)', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const modal = w.openModal('mSomeModal');
+  // The listener resolves closeTopLayer from the global at call
+  // time, so stubbing it here simulates a close that does nothing.
+  w.ctx.closeTopLayer = () => false;
+  w.pressEscape();
+  assert.equal(modal.classList.contains('hidden'), false, 'the stubbed close leaves the modal open');
+  const entries = shortcutLog(w);
+  assert.equal(entries.length, 1, 'exactly one diagnostics line, got: ' + JSON.stringify(entries));
+  assert.equal(entries[0].fields.shortcut, 'Esc');
+  assert.equal(entries[0].fields.result, 'not-closed');
+});
+
+test('Esc success logs nothing, and one Esc closes one layer only (J5)', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  const core = vm.runInContext('App.core', w.ctx);
+  const modal = w.openModal('mSomeModal');
+  core.openSpotlight();
+  w.pressEscape();
+  assert.equal(w.els.spotlight.classList.contains('hidden'), true, 'the Spotlight goes first');
+  assert.equal(modal.classList.contains('hidden'), false, 'the modal underneath stays open');
+  assert.equal(shortcutLog(w).length, 0, 'closing one of two layers is a success (2→1), not a failure');
+  w.pressEscape();
+  assert.equal(modal.classList.contains('hidden'), true, 'the second Esc closes the modal');
+  assert.equal(shortcutLog(w).length, 0, 'no diagnostics on the happy path');
+});
+
+test('idle Esc (nothing open) logs nothing', () => {
+  const w = makeWorld();
+  fakeIdentity(w);
+  w.pressEscape();
+  assert.equal(shortcutLog(w).length, 0, 'an idle Esc must not spam the log');
 });

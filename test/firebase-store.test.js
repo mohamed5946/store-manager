@@ -798,7 +798,10 @@ test('updateOrderStatus: reopen cancelled -> new re-reserves; cancelled -> in_tr
 });
 
 // ---- 1.1.8 items 5, 7: the returned state (delivered -> returned) ----
-test('order state machine: delivered -> returned is the only way in, and returned never reopens', () => {
+// 1.1.9 items 2 + 4: the direct return is gone (B1) — every return
+// goes through requestStoreReturn -> approveStoreReturn, and a
+// returned order gains one exit: admin cancel (item 2).
+test('order state machine: delivered -> returned is the only way in, returned -> cancelled is the only exit, and returned never reopens', () => {
   assert.equal(StoreFB.isAllowedOrderTransition('delivered', 'returned'), true);
   assert.equal(StoreFB.isAllowedOrderTransition('in_transit', 'returned'), false);
   assert.equal(StoreFB.isAllowedOrderTransition('ready', 'returned'), false);
@@ -806,22 +809,36 @@ test('order state machine: delivered -> returned is the only way in, and returne
   assert.equal(StoreFB.isAllowedOrderTransition('cancelled', 'returned'), false);
   assert.equal(StoreFB.isAllowedOrderTransition('returned', 'new'), false);
   assert.equal(StoreFB.isAllowedOrderTransition('returned', 'delivered'), false);
-  assert.equal(StoreFB.isAllowedOrderTransition('returned', 'cancelled'), false);
+  assert.equal(StoreFB.isAllowedOrderTransition('returned', 'cancelled'), true); // 1.1.9 item 2
   assert.equal(StoreFB.isAllowedOrderTransition('returned', 'returned'), true); // same-state no-op
   assert.deepEqual(StoreFB.ORDER_TRANSITIONS.delivered, ['returned']);
-  assert.deepEqual(StoreFB.ORDER_TRANSITIONS.returned, []);
+  assert.deepEqual(StoreFB.ORDER_TRANSITIONS.returned, ['cancelled']);
 });
 
-test('updateOrderStatus: delivered -> returned is a real push — stock comes back, order_return is written, returnedAt is stamped', async () => {
+test('approveStoreReturn: a requested return in-window is a real push — stock comes back, order_return is written, returnedAt is stamped, the flag is deleted', async () => {
   const { fake, fb } = await signedInFb();
   fake._store['products/p1'] = { name: 'منتج 1', price: 100, inStock: false };
   fake._store['inventory/p1'] = { stock: 8, reserved: 0 };
   const fiveDaysAgo = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString();
   fake._store['orders/o1'] = { status: 'delivered', total: 200, deliveredAt: fiveDaysAgo, items: [{ productId: 'p1', name: 'منتج 1', price: 100, qty: 2 }] };
-  assert.equal(await fb.updateOrderStatus({ id: 'o1', status: 'delivered' }, 'returned'), true);
+  // Request: the flag lands, the status stays delivered, no stock moves.
+  const req = await fb.requestStoreReturn({ id: 'o1', status: 'delivered', deliveredAt: fiveDaysAgo }, { reason: 'عيب مصنع' });
+  assert.deepEqual(req, { ok: true });
+  assert.equal(fake._store['orders/o1'].status, 'delivered');
+  assert.equal(fake._store['orders/o1'].returnRequested.by, 'uid-admin');
+  assert.equal(fake._store['orders/o1'].returnRequested.reason, 'عيب مصنع');
+  assert.equal(fake._store['orders/o1'].returnRequested.late, false);
+  assert.equal(fake._store['inventory/p1'].stock, 8, 'no stock movement at request time');
+  // The server resolves the flag's `at` to a real timestamp; the
+  // test pins it to 1 minute ago (requested in-window).
+  fake._store['orders/o1'].returnRequested.at = new Date(Date.now() - 60 * 1000);
+  const res = await fb.approveStoreReturn({ id: 'o1' });
+  assert.deepEqual(res, { ok: true, late: false });
   assert.equal(fake._store['orders/o1'].status, 'returned');
   assert.ok(fake._store['orders/o1'].returnedAt, 'returnedAt is stamped by the transaction');
   assert.equal(fake._store['orders/o1'].deliveredAt, fiveDaysAgo, 'deliveredAt stays — it is the receipt date');
+  assert.equal(fake._store['orders/o1'].returnRequested, undefined, 'the flag is deleted in the same transaction');
+  assert.equal(fake._store['orders/o1'].returnOverride, undefined, 'in-window approval stamps no override');
   assert.equal(fake._store['inventory/p1'].stock, 10, 'stock is restored by the returned quantity');
   assert.equal(fake._store['inventory/p1'].reserved, 0, 'reserved is untouched — delivery already released it');
   assert.equal(fake._store['products/p1'].inStock, true, 'inStock refreshes from the restored stock');
@@ -829,70 +846,108 @@ test('updateOrderStatus: delivered -> returned is a real push — stock comes ba
   assert.ok(mv, 'an order_return movement exists');
   assert.equal(mv.qty, 2, 'the movement is positive — the goods came back');
   assert.equal(mv.orderId, 'o1');
-  const auditKeys = Object.keys(fake._store).filter((k) => k.startsWith('audit/'));
-  assert.equal(auditKeys.length, 1);
-  const audit = fake._store[auditKeys[0]];
-  assert.equal(audit.operation, 'order_status');
+  const audit = Object.values(fake._store).find((v) => v.operation === 'return_approve');
+  assert.ok(audit, 'the approval has its own audit entry');
   assert.deepEqual(audit.newValuesByDoc['orders/o1'], { status: 'returned' });
   assert.equal(audit.oldValues.status, 'delivered');
   assert.equal(audit.oldValues.deliveredAt, fiveDaysAgo);
   assert.ok(audit.docIds['orders/o1'].includes('returnedAt'));
+  assert.ok(audit.docIds['orders/o1'].includes('returnRequested'), 'the deleted flag is in the audit docIds');
   assert.ok(audit.docIds['orders/o1'].includes('status'));
 });
 
-test('updateOrderStatus: a late return without an override is rejected and writes nothing', async () => {
+test('requestStoreReturn: a late request files as late (never refused) and the approval stamps returnOverride', async () => {
   const { fake, fb } = await signedInFb();
   fake._store['products/p1'] = { name: 'منتج 1', price: 100 };
   fake._store['inventory/p1'] = { stock: 8, reserved: 0 };
   const twentyDaysAgo = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString();
   fake._store['orders/o1'] = { status: 'delivered', total: 200, deliveredAt: twentyDaysAgo, items: [{ productId: 'p1', name: 'منتج 1', price: 100, qty: 2 }] };
-  await assert.rejects(
-    fb.updateOrderStatus({ id: 'o1', status: 'delivered' }, 'returned'),
-    (e) => /14 يوم/.test(e.message));
-  assert.equal(fake._store['orders/o1'].status, 'delivered', 'untouched');
-  assert.equal(fake._store['inventory/p1'].stock, 8, 'no stock movement');
+  const req = await fb.requestStoreReturn({ id: 'o1', status: 'delivered', deliveredAt: twentyDaysAgo });
+  assert.deepEqual(req, { ok: true });
+  assert.equal(fake._store['orders/o1'].status, 'delivered', 'still delivered while pending');
+  assert.equal(fake._store['orders/o1'].returnRequested.late, true, 'late is advisory on the flag');
+  assert.equal(fake._store['inventory/p1'].stock, 8, 'no stock movement at request time');
   assert.equal(fake._store['orders/o1'].returnedAt, undefined);
-  assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('audit/')).length, 0, 'no audit entry for a rejected return');
   assert.equal(Object.values(fake._store).filter((v) => v.type === 'order_return').length, 0);
-});
-
-test('updateOrderStatus: a late return WITH an override succeeds and the override is in the audit values', async () => {
-  const { fake, fb } = await signedInFb();
-  fake._store['products/p1'] = { name: 'منتج 1', price: 100 };
-  fake._store['inventory/p1'] = { stock: 8, reserved: 0 };
-  const twentyDaysAgo = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString();
-  fake._store['orders/o1'] = { status: 'delivered', total: 200, deliveredAt: twentyDaysAgo, items: [{ productId: 'p1', name: 'منتج 1', price: 100, qty: 2 }] };
-  assert.equal(await fb.updateOrderStatus({ id: 'o1', status: 'delivered' }, 'returned', { returnOverride: true, returnReason: 'عيب مصنع' }), true);
+  // Requested 1 minute ago, delivered 20 days ago: late by the
+  // REQUEST date (D7/Q4) — the approval stamps the override.
+  fake._store['orders/o1'].returnRequested.at = new Date(Date.now() - 60 * 1000);
+  const res = await fb.approveStoreReturn({ id: 'o1' });
+  assert.deepEqual(res, { ok: true, late: true });
   assert.equal(fake._store['orders/o1'].status, 'returned');
   assert.equal(fake._store['orders/o1'].returnOverride, true);
-  assert.equal(fake._store['orders/o1'].returnReason, 'عيب مصنع');
   assert.equal(fake._store['inventory/p1'].stock, 10);
-  const audit = fake._store[Object.keys(fake._store).find((k) => k.startsWith('audit/'))];
-  assert.deepEqual(audit.newValuesByDoc['orders/o1'], { status: 'returned', returnReason: 'عيب مصنع', returnOverride: true });
-  assert.ok(audit.docIds['orders/o1'].includes('returnReason'));
+  const audit = Object.values(fake._store).find((v) => v.operation === 'return_approve');
+  assert.deepEqual(audit.newValuesByDoc['orders/o1'], { status: 'returned', returnOverride: true });
   assert.ok(audit.docIds['orders/o1'].includes('returnOverride'));
 });
 
-test('updateOrderStatus: unknown deliveredAt counts as late — rejected without an override, allowed with one', async () => {
+test('approveStoreReturn: requested in-window but approved after 14 days is NOT late (Q4, Goldfish M5)', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['products/p1'] = { name: 'منتج 1', price: 100 };
+  fake._store['inventory/p1'] = { stock: 8, reserved: 0 };
+  const twentyDaysAgo = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString();
+  fake._store['orders/o1'] = { status: 'delivered', total: 200, deliveredAt: twentyDaysAgo, items: [{ productId: 'p1', name: 'منتج 1', price: 100, qty: 2 }] };
+  const req = await fb.requestStoreReturn({ id: 'o1', status: 'delivered', deliveredAt: twentyDaysAgo });
+  assert.deepEqual(req, { ok: true });
+  // Gate 2-d: the window is counted from the REQUEST date, not the
+  // approval date — requested 13 days after delivery (7 days ago),
+  // approved today, 20 days after delivery: still in-window.
+  fake._store['orders/o1'].returnRequested.at = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  const res = await fb.approveStoreReturn({ id: 'o1' });
+  assert.deepEqual(res, { ok: true, late: false });
+  assert.equal(fake._store['orders/o1'].returnOverride, undefined, 'in-window approval stamps no override');
+});
+
+test('approveStoreReturn: the late approval stamps returnOverride and the request reason stays on the request audit, not the order', async () => {
+  const { fake, fb } = await signedInFb();
+  fake._store['products/p1'] = { name: 'منتج 1', price: 100 };
+  fake._store['inventory/p1'] = { stock: 8, reserved: 0 };
+  const twentyDaysAgo = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString();
+  fake._store['orders/o1'] = { status: 'delivered', total: 200, deliveredAt: twentyDaysAgo, items: [{ productId: 'p1', name: 'منتج 1', price: 100, qty: 2 }] };
+  assert.deepEqual(await fb.requestStoreReturn({ id: 'o1', status: 'delivered', deliveredAt: twentyDaysAgo }, { reason: 'عيب مصنع' }), { ok: true });
+  fake._store['orders/o1'].returnRequested.at = new Date(Date.now() - 60 * 1000);
+  assert.deepEqual(await fb.approveStoreReturn({ id: 'o1' }), { ok: true, late: true });
+  assert.equal(fake._store['orders/o1'].status, 'returned');
+  assert.equal(fake._store['orders/o1'].returnOverride, true);
+  assert.equal(fake._store['orders/o1'].returnReason, undefined, 'the order carries no returnReason stamp');
+  assert.equal(fake._store['inventory/p1'].stock, 10);
+  const reqAudit = Object.values(fake._store).find((v) => v.operation === 'return_request');
+  assert.equal(reqAudit.newValuesByDoc['orders/o1'].returnRequested.reason, 'عيب مصنع', 'the reason lives on the request audit');
+  const audit = Object.values(fake._store).find((v) => v.operation === 'return_approve');
+  assert.deepEqual(audit.newValuesByDoc['orders/o1'], { status: 'returned', returnOverride: true });
+  assert.ok(audit.docIds['orders/o1'].includes('returnOverride'));
+});
+
+test('requestStoreReturn: unknown deliveredAt files as late and the approval stamps the override', async () => {
   const { fake, fb } = await signedInFb();
   fake._store['products/p1'] = { name: 'منتج 1', price: 100 };
   fake._store['inventory/p1'] = { stock: 8, reserved: 0 };
   fake._store['orders/o1'] = { status: 'delivered', total: 200, deliveredAt: null, items: [{ productId: 'p1', name: 'منتج 1', price: 100, qty: 2 }] };
-  await assert.rejects(
-    fb.updateOrderStatus({ id: 'o1', status: 'delivered' }, 'returned'),
-    (e) => /14 يوم/.test(e.message));
+  assert.deepEqual(await fb.requestStoreReturn({ id: 'o1', status: 'delivered', deliveredAt: null }), { ok: true });
+  assert.equal(fake._store['orders/o1'].returnRequested.late, true, 'unknown counts as late');
   assert.equal(fake._store['orders/o1'].status, 'delivered');
-  assert.equal(await fb.updateOrderStatus({ id: 'o1', status: 'delivered' }, 'returned', { returnOverride: true }), true);
+  fake._store['orders/o1'].returnRequested.at = new Date(Date.now() - 60 * 1000);
+  assert.deepEqual(await fb.approveStoreReturn({ id: 'o1' }), { ok: true, late: true });
   assert.equal(fake._store['orders/o1'].status, 'returned');
+  assert.equal(fake._store['orders/o1'].returnOverride, true);
 });
 
-test('updateOrderStatus: in_transit -> returned is rejected before any transaction runs', async () => {
+test('updateOrderStatus: any direct move to returned is rejected with the return-request path message', async () => {
   const { fake, fb } = await signedInFb();
   fake._store['orders/o1'] = { status: 'in_transit', total: 100, items: [] };
   await assert.rejects(
     fb.updateOrderStatus({ id: 'o1', status: 'in_transit' }, 'returned'),
-    /ماينفعش/);
+    /استخدم مسار طلب الاسترجاع/);
   assert.equal(fake._store['orders/o1'].status, 'in_transit');
+  // The same guard fires from delivered (the legal table entry) —
+  // the table still lists delivered -> returned; the factory
+  // refuses the direct call so every return goes through approval.
+  fake._store['orders/o2'] = { status: 'delivered', total: 100, items: [] };
+  await assert.rejects(
+    fb.updateOrderStatus({ id: 'o2', status: 'delivered' }, 'returned'),
+    /استخدم مسار طلب الاسترجاع/);
+  assert.equal(fake._store['orders/o2'].status, 'delivered');
 });
 
 test('salesByPeriod and computeStoreProfit exclude returned orders', () => {
@@ -2292,7 +2347,7 @@ test('index.html wires the template surfaces in: pointer box, cards, preview lin
     + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'products.js'), 'utf8')
     + '\n' + fs.readFileSync(path.join(__dirname, '..', 'js', 'sync.js'), 'utf8');
   for (const needle of [
-    'id="tplPointerBox"', 'id="tplActivateSelect"', 'onclick="rollbackStoreTemplate()"',
+    'id="tplPointerBox"', 'id="tplActivateSelect"',
     'function approveStoreTemplate(id)', 'function openTemplatePreview(id)',
     'function openSelectedTemplatePreview()', 'id="tplPreviewSelect"',
     'id="hpHeroNote"', 'controlled by the active template',
@@ -2300,6 +2355,12 @@ test('index.html wires the template surfaces in: pointer box, cards, preview lin
     'function validateStoreTemplate(id)', 'function moveTemplateToPreview(id)',
     'subscribeActiveTemplatePointer', 'TPL_D1_CHECKLIST',
   ]) assert.ok(html.includes(needle), 'missing: ' + needle);
+  // CSP migration (1.1.9 §7.0): the rollback button's click handler
+  // lives in js/csp-handlers.js as a data-eh-click binding now.
+  const csp = require('./csp-helper');
+  const cspBindings = csp.loadCspBindings(path.join(__dirname, '..'));
+  assert.ok(csp.hasBinding(cspBindings, 'rollbackStoreTemplate()', 'click'),
+    'missing: rollbackStoreTemplate() click binding');
 });
 
 // ---- Firestore-call counting wrapper ----

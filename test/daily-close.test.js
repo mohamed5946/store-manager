@@ -16,6 +16,7 @@ const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', '
 
 function makeWorld() {
   const store = {};
+  const printedWindows = [];
   const localStorage = {
     getItem: (k) => (k in store ? store[k] : null),
     setItem: (k, v) => { store[k] = String(v); },
@@ -54,6 +55,11 @@ function makeWorld() {
     toast: () => {},
     logActivity: () => {},
     confirmAction: async () => true,
+    // core.js printWindowAfterLoad (CSP §7.0): the vm world does not
+    // load core.js, so mirror it here — the opener prints at once
+    // (no load event / timer in the stub world) and records the call.
+    printedWindows,
+    printWindowAfterLoad: (pw) => { printedWindows.push(pw); if (pw && typeof pw.print === 'function') pw.print(); },
   };
   ctx.window = ctx;
   ctx.window.addEventListener = () => {};
@@ -61,7 +67,7 @@ function makeWorld() {
   ctx.window.Tour = undefined;
   ctx.window.api = undefined;
   vm.createContext(ctx);
-  return { ctx, registry, store, makeEl };
+  return { ctx, registry, store, makeEl, printedWindows };
 }
 
 function loadModules() {
@@ -174,6 +180,7 @@ test('print: a blocked popup returns false; an open window returns true and the 
   assert.ok(written.includes('5,200.00'), 'the net is on the sheet');
   assert.ok(!written.includes('015'), 'no phone numbers on the sheet');
   assert.ok(!written.includes('منى'), 'no customer names on the sheet');
+  assert.equal(w.printedWindows.length, 1, 'the opener prints the window (CSP §7.0: no inline script in the doc)');
 });
 
 test('reprint: a closed day prints again from the archive; an unknown day refuses', () => {

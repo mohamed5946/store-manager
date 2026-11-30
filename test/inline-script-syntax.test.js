@@ -39,15 +39,22 @@ const SHIPPED_JS = [
   'waybill.js',
   'tour.js',
   'update-download.js',
+  'js/sound-system.js',
+  'js/firebase-project.js',
+  'js/firebase-init.js',
+  'js/csp-handlers.js',
+  'js/csp-delegated.js',
+  'js/ai/redact.js',
+  'js/ai/actions.js',
+  'js/ai/dailyBrief.js',
+  'js/ai/assistantPanel.js',
 ];
-// The two inline blocks index.html is expected to carry:
-//   915  sound system (Web Audio API)
-//   2018 Firebase config (window.STORE_FIREBASE_CONFIG)
-// (1.1.6 Step 0b: the third block — the 566-line inline bootstrap —
-// moved to js/core.js, so the count dropped from 3 to 2.)
-// If a block is ever added, update this count deliberately —
-// a silent drop to zero blocks must never pass.
-const EXPECTED_INLINE_BLOCKS = 2;
+// The inline blocks index.html used to carry (sound system, Firebase
+// config) moved to external files in 1.1.9 (CSP prerequisite §7.0),
+// so the expected count is now ZERO. If an inline block is ever
+// added, update this count deliberately — a silent addition must
+// never pass (an inline <script> would be blocked by the CSP).
+const EXPECTED_INLINE_BLOCKS = 0;
 
 function extractInlineScripts(html) {
   const blocks = [];
