@@ -5,7 +5,8 @@
 //   returned  -> cancelled  (the admin cancels a returned order)
 //
 // The PC side is implemented in this repo. The Dart (Flutter) table and
-// the Firestore rules live in the store repo (/home/store-work fixtures)
+// the Firestore rules live in the store repo (the store-work fixtures,
+// resolved like test/templates.test.js)
 // and are the cross-repo worker's job — as of the fixture commit c6daa2f
 // they are still BEHIND: the Dart table has `delivered: []` and no
 // 'returned' key at all, and the rules' orderTransitionOk() has neither
@@ -27,7 +28,13 @@ const path = require('node:path');
 const test = require('node:test');
 
 const ROOT = path.join(__dirname, '..');
-const FIXTURES = '/home/store-work';
+// Same convention as test/templates.test.js: the store-work tree sits
+// next to this repo under ~/workspace locally, and the CI workflow
+// clones it to D:/store-work on the Windows runner — resolving up
+// five levels from test/ lands on both. (Was a hardcoded
+// '/home/store-work', which resolves to D:\home\store-work on the
+// runner and made the parity tests ENOENT in CI run #23.)
+const FIXTURES = path.resolve(__dirname, '..', '..', '..', '..', '..', 'store-work');
 
 // The expected PC table for 1.1.9 (draft §7.5): the 1.1.8 table plus
 // the two new transitions.
@@ -99,9 +106,9 @@ test('PC ORDER_TRANSITIONS is exactly the 1.1.9 table, with both new transitions
   assert.ok(pc.returned.includes('cancelled'), 'returned -> cancelled must be in the PC table');
 });
 
-test('fixtures exist at /home/store-work (the cross-repo source of truth)', () => {
-  assert.ok(fs.existsSync(path.join(FIXTURES, 'lib', 'services', 'backend.dart')), 'backend.dart missing — re-clone /home/store-work from branch fix-template-preview-rules');
-  assert.ok(fs.existsSync(path.join(FIXTURES, 'firestore.rules')), 'firestore.rules missing — re-clone /home/store-work');
+test('fixtures exist at the store-work tree (the cross-repo source of truth)', () => {
+  assert.ok(fs.existsSync(path.join(FIXTURES, 'lib', 'services', 'backend.dart')), 'backend.dart missing — re-clone the store repo (branch fix-template-preview-rules) next to this repo as store-work');
+  assert.ok(fs.existsSync(path.join(FIXTURES, 'firestore.rules')), 'firestore.rules missing — re-clone the store repo as store-work');
 });
 
 test('Dart orderTransitions: subset of the PC table, covering everything except the two pending transitions', () => {

@@ -13,7 +13,11 @@ const path = require('node:path');
 const HANDLER_EVENTS = ['click', 'change', 'input', 'keydown', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave'];
 
 function loadCspBindings(root) {
-  const src = fs.readFileSync(path.join(root, 'js', 'csp-handlers.js'), 'utf8');
+  // CRLF-tolerant: actions/checkout on the Windows runner converts LF
+  // to CRLF, and the bind() regex below anchors on $ — a trailing \r
+  // would make every line miss and the map come back empty.
+  // (\r\n? covers the lone-\r edge too.)
+  const src = fs.readFileSync(path.join(root, 'js', 'csp-handlers.js'), 'utf8').replace(/\r\n?/g, '\n');
   const map = new Map(); // `${event}:${n}` -> expr
   for (const line of src.split('\n')) {
     const m = line.match(/^  bind\((\d+), '(\w+)', function\(event\)\{ (.*) \}\);$/);
