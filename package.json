@@ -1,12 +1,13 @@
 {
   "name": "erp-system",
-  "version": "1.1.8",
+  "version": "1.1.9",
   "description": "نظام إدارة متكامل",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "build": "electron-builder --win --x64",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "smoke:csp": "electron scripts/ai-csp-smoke.js"
   },
   "build": {
     "appId": "com.erp.system",

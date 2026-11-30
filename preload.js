@@ -75,6 +75,19 @@ contextBridge.exposeInMainWorld('api', {
   appendPriceHistory: (entry) => ipcRenderer.invoke('price-history:append', entry),
   getPriceHistoryPage: (opts) => ipcRenderer.invoke('get-price-history-page', opts),
 
+  // AI assistant (1.1.9 Item 6 — Gemini). No separate verify-key
+  // channel and no id-token channel on purpose: the key is verified
+  // inside the save-key handler, and the ID token is taken in the
+  // renderer and sent with the execute payload.
+  aiAsk: (payload) => ipcRenderer.invoke('ai:ask', payload),
+  aiExecute: (payload) => ipcRenderer.invoke('ai:execute', payload),
+  aiSaveKey: (payload) => ipcRenderer.invoke('ai:save-key', payload),
+  aiClearKey: (payload) => ipcRenderer.invoke('ai:clear-key', payload),
+  aiSetLimit: (payload) => ipcRenderer.invoke('ai:set-limit', payload),
+  aiProbe: () => ipcRenderer.invoke('ai:probe'),
+  aiGetUsage: () => ipcRenderer.invoke('ai:get-usage'),
+  aiHistory: (payload) => ipcRenderer.invoke('ai:history', payload),
+
   // App version (package.json via electron app.getVersion()) — the
   // min-version gate reads it from here, never from a hardcoded
   // string in the renderer.

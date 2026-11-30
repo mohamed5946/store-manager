@@ -64,7 +64,10 @@
     delivered: ['returned'],
     cancelled: ['new'], // reopen only — cancelled -> in_transit stays denied (must go via new)
     expired: [],
-    returned: [] // terminal — a returned order never reopens (1.1.8 item 5, D1)
+    // 1.1.9 item 2: 'returned' is terminal for reopen (D1, 1.1.8) but
+    // NOT terminal for admin cancel — a returned order can be
+    // cancelled (non-stock, §7.3a). The only exit is 'cancelled'.
+    returned: ['cancelled']
   };
 
   // Feedback is one-way cards (no-functions contract §6): a card has
@@ -273,6 +276,26 @@
       var qty = parseInt(it.qty, 10);
       if (isNaN(qty)) qty = 0;
       if (!byId[pid]) { byId[pid] = { productId: pid, qty: 0 }; order.push(byId[pid]); }
+      byId[pid].qty += qty;
+    });
+    return order;
+  }
+
+  // Aggregate order lines by productId (sums quantities) — the
+  // transaction/delete/sweep/approve loops read and write each
+  // product ONCE with the summed qty. A stored old order can carry
+  // the same product on two lines (2+3); writing per line from the
+  // same snapshot lets the second write cover the first, so only
+  // one line's qty is released/returned (1.1.9 item 3, §2.3 (b)).
+  // The first line's name is kept for the reopen short-stock error.
+  function aggregateOrderLines(items) {
+    var byId = {};
+    var order = [];
+    (items || []).forEach(function (it) {
+      if (!it || !it.productId) return;
+      var pid = it.productId;
+      var qty = Number(it.qty) || 0;
+      if (!byId[pid]) { byId[pid] = { productId: pid, qty: 0, name: it.name || '' }; order.push(byId[pid]); }
       byId[pid].qty += qty;
     });
     return order;
@@ -3081,10 +3104,14 @@
           var now = serverTimestamp();
           var writes = {};
           var sensitive = {};
-          var invReads = items.map(function (it) { return tx.get(db().collection('inventory').doc(it.productId)); });
+          // 1.1.9 item 3 (§2.3 (b)): aggregate per product first — a
+          // stored old order with the same product twice must release
+          // the SUM, not one line's qty.
+          var lines0 = aggregateOrderLines(items);
+          var invReads = lines0.map(function (it) { return tx.get(db().collection('inventory').doc(it.productId)); });
           return Promise.all(invReads).then(function (invSnaps) {
             var lines = [];
-            items.forEach(function (it, i) {
+            lines0.forEach(function (it, i) {
               var inv = invSnaps[i].exists ? (invSnaps[i].data() || {}) : {};
               var stock = inv.stock || 0;
               var reserved = inv.reserved || 0;
@@ -3112,9 +3139,14 @@
               writes['movements/' + mvRef.id] = { type: 'reservation_expire', qty: it.qty || 0 };
               sensitive['movements/' + mvRef.id] = {};
             });
-            var orderFields = { status: 'expired', cancelReason: 'reservation_expired', updatedAt: now, operationId: opId };
+            // 1.1.9 item 3 (D10): the sweep stamps cancelledAt next to
+            // cancelReason so the manual-expire path writes exactly
+            // the same fields — and the literal below must carry it
+            // too, or buildAuditEntry derives docIds without it and
+            // hasAudit rejects the whole sweep write.
+            var orderFields = { status: 'expired', cancelReason: 'reservation_expired', cancelledAt: now, updatedAt: now, operationId: opId };
             tx.set(orderRef, orderFields, { merge: true });
-            writes['orders/' + orderId] = { status: 'expired', cancelReason: 'reservation_expired' };
+            writes['orders/' + orderId] = { status: 'expired', cancelReason: 'reservation_expired', cancelledAt: now };
             sensitive['orders/' + orderId] = { status: 'expired' };
             writes = primaryFirst(writes, 'orders/' + orderId);
             var entry = buildAuditEntry({
@@ -3255,7 +3287,14 @@
           var o = snap.data() || {};
           var status = o.status || 'new';
           var pay = o.paymentStatus || 'cod_pending';
-          if (status === 'delivered' || pay === 'cod_paid') {
+          // 1.1.9 item 2 (Q1): a cancelled-from-returned order is
+          // deletable even when cod_paid — cancelling the return
+          // means the refund was settled outside the system. The
+          // check uses the EXPLICIT cancelledFromReturned flag
+          // stamped at cancel time, never returnedAt (which lives
+          // forever and would open delete for a later lifecycle).
+          var cancelledFromReturned = !!o.cancelledFromReturned;
+          if (status === 'delivered' || (pay === 'cod_paid' && !(status === 'cancelled' && cancelledFromReturned))) {
             logDiag('order delete refused: order ' + id + ' is ' + status + '/' + pay);
             throw new Error('ممنوع حذف طلب اتسلّم أو اتدفع — استخدم الإلغاء أو المرتجع');
           }
@@ -3265,7 +3304,11 @@
           // put the goods back.
           var release = ['new', 'accepted', 'preparing', 'ready', 'in_transit'].indexOf(status) !== -1;
           var items = o.items || [];
-          var invReads = release ? items.map(function (it) { return tx.get(db().collection('inventory').doc(it.productId)); }) : [];
+          // 1.1.9 item 3 (§2.3 (b)): aggregate per product first —
+          // a stored old order with the same product twice releases
+          // the SUM (2+3 → 5), one movement per product.
+          var lines = aggregateOrderLines(items);
+          var invReads = release ? lines.map(function (it) { return tx.get(db().collection('inventory').doc(it.productId)); }) : [];
           return Promise.all(invReads).then(function (invSnaps) {
             var auditId = 'del_orders_' + id;
             var opId = auditId;
@@ -3273,7 +3316,7 @@
             var writes = {};
             var sensitive = {};
             var releasedStock = false;
-            items.forEach(function (it, i) {
+            lines.forEach(function (it, i) {
               if (!release) return;
               var inv = invSnaps[i].exists ? (invSnaps[i].data() || {}) : {};
               var stock = inv.stock || 0;
@@ -3317,6 +3360,12 @@
               oldValues: snapshot, newValues: {}
             }];
             entry.deletedFromStatus = status;
+            // 1.1.9 item 2 (§7.3b, M-N9): wasReturned is true for a
+            // directly deleted 'returned' order AND for a
+            // cancelled-from-returned one — the explicit flag, or the
+            // status itself. The flag alone would miss a direct
+            // returned delete (allowed today for cod_pending).
+            entry.wasReturned = (status === 'returned' || cancelledFromReturned);
             entry.releasedStock = releasedStock;
             entry.source = 'store_manager';
             tx.delete(orderRef);
@@ -3332,34 +3381,72 @@
     // in_transit) stay one audited write. Stock-moving transitions
     // run in a transaction that re-reads the order + inventory:
     // - cancel: release the reservation (reserved -= qty, min 0),
-    //   movement 'order_cancel', cancelledAt stamped.
+    //   movement 'order_cancel', cancelledAt stamped. EXCEPT from
+    //   'returned' (1.1.9 item 2): a returned order holds nothing,
+    //   so its cancel is a NON-STOCK audited write — no reservation
+    //   touch, no order_cancel movement — with the explicit
+    //   cancelledFromReturned flag stamped (owner/admin only).
     // - deliver: deduct stock AND reserved, movement 'order_deliver',
     //   deliveredAt stamped.
+    // - expire (manual, 1.1.9 item 3 D10): release the reservation
+    //   like the sweep, movement 'reservation_expire', cancelReason
+    //   'reservation_expired' + cancelledAt stamped.
     // - reopen (cancelled -> new): re-reserve (reserved += qty);
     //   if ANY line is short, throw with the product id + available
     //   count and write nothing; movements 'reopen_reserve', and the
     //   cancel stamp is DELETED (cancelledAt + cancelReason via
     //   FieldValue.delete() — both listed in the audit docIds).
+    //   Reopen of a cancelled-from-returned order is REFUSED.
+    // - return: REMOVED in 1.1.9 (B1) — every return goes through
+    //   requestStoreReturn -> approveStoreReturn. updateOrderStatus
+    //   with to === 'returned' rejects outright (see the guard).
     // Every stock-moving transition also refreshes products.inStock
     // for its lines inside the same transaction.
-    var STOCK_MOVING_TO = { cancelled: 'cancel', delivered: 'deliver', new: 'reopen', returned: 'return' };
+    var STOCK_MOVING_TO = { cancelled: 'cancel', delivered: 'deliver', new: 'reopen', expired: 'expire' };
     function updateOrderStatus(order, to, opts) {
       var from = (order && order.status) || 'new';
       if (from === to) return Promise.resolve(false);
+      // 1.1.9 item 4 (B1): the direct-return branch is gone — every
+      // return goes through the request -> approve path. The guard
+      // sits AFTER the no-op above on purpose: a 'returned' ->
+      // 'returned' call is a legal no-op (false), not an error.
+      // It rejects (never {ok:false}) — pushOutbox treats any
+      // resolve as success and would swallow a soft failure.
+      if (to === 'returned') {
+        return Promise.reject(new Error('استخدم مسار طلب الاسترجاع'));
+      }
       if (!isAllowedOrderTransition(from, to)) {
         return Promise.reject(new Error('ماينفعش تنقل الطلب من ' + from + ' لـ ' + to));
       }
       var kind = STOCK_MOVING_TO[to];
       var isStockMove = !!kind && (
-        (kind === 'cancel' && from !== 'cancelled' && from !== 'expired') ||
+        (kind === 'cancel' && from !== 'cancelled' && from !== 'expired' && from !== 'returned') ||
         (kind === 'deliver' && from === 'in_transit') ||
         (kind === 'reopen' && from === 'cancelled') ||
-        (kind === 'return' && from === 'delivered')
+        (kind === 'expire' && from === 'new')
       );
       if (!isStockMove) {
+        // 1.1.9 item 2 (B3): cancelling a returned order is
+        // owner/admin only — it opens delete for a cod_paid order
+        // (Q1), so a manager must never do it. The rules are the
+        // real boundary; this is the UX check before the push.
+        if (to === 'cancelled' && from === 'returned') {
+          var _role = null;
+          try { _role = normalizeRole(state.role); } catch (e) { _role = null; }
+          if (_role !== 'owner' && _role !== 'admin') {
+            return Promise.reject(new Error('إلغاء المرتجع للمالك/الأدمن بس'));
+          }
+        }
         var fields = { status: to };
         if (to === 'accepted') fields.acceptedAt = serverTimestamp();
-        if (to === 'cancelled') fields.cancelledAt = serverTimestamp();
+        if (to === 'cancelled') {
+          fields.cancelledAt = serverTimestamp();
+          // 1.1.9 item 2: the explicit flag, stamped in this
+          // auditedWrite (the cancel-from-returned path never
+          // reaches the stock transaction below).
+          if (from === 'returned') fields.cancelledFromReturned = true;
+          if ((opts && opts.cancelReason) && from === 'returned') fields.cancelReason = opts.cancelReason;
+        }
         return auditedWrite({
           writes: { ['orders/' + order.id]: fields },
           sensitive: { ['orders/' + order.id]: { status: to } },
@@ -3373,8 +3460,6 @@
       var actorUid = state.user.uid;
       var actorName = state.user.email || '';
       var cancelReason = (opts && opts.cancelReason) || null;
-      var returnReason = (opts && opts.returnReason) || null;
-      var returnOverride = !!(opts && opts.returnOverride);
       return db().runTransaction(function (tx) {
         return tx.get(orderRef).then(function (snap) {
           if (!snap.exists) throw new Error('الطلب مش موجود');
@@ -3384,24 +3469,20 @@
           if (!isAllowedOrderTransition(curFrom, to)) {
             throw new Error('ماينفعش تنقل الطلب من ' + curFrom + ' لـ ' + to);
           }
-          if (kind === 'return') {
-            // Deadline re-check at push time, from the fresh deliveredAt
-            // in this snapshot against the client clock (the transaction's
-            // serverTimestamp sentinel cannot be compared in here; the
-            // server-clock guarantee lives in the rules — draft §10).
-            // Unknown deliveredAt counts as late (Q1 applied).
-            var deliveredAt = orderDateValue(o.deliveredAt);
-            var late = !deliveredAt || (Date.now() - deliveredAt.getTime() > RETURN_WINDOW_MS);
-            if (late && !returnOverride) {
-              var msg = 'المنتج عدّى 14 يوم على استلامه والعميل مش من حقه يرجعه — الاسترجاع بعد المهلة للمالك/الأدمن بس';
-              logDiag('return rejected: order ' + order.id + ' past 14-day window, no override');
-              throw new Error(msg);
-            }
-            if (late) logDiag('return override: order ' + order.id + ' past 14-day window, approved by ' + actorName);
+          // 1.1.9 item 2 (J1): a cancelled-from-returned order never
+          // reopens — the return is terminal (D1). The flag check
+          // reads the FRESH snapshot, so a stale row cannot reopen
+          // an order another client just cancelled from returned.
+          if (kind === 'reopen' && o.cancelledFromReturned) {
+            logDiag('reopen refused: order ' + order.id + ' was cancelled from returned');
+            throw new Error('الطلب الملغي من مرتجع مينفعش يتفتح تاني');
           }
-          var items = o.items || [];
-          var invReads = items.map(function (it) { return tx.get(db().collection('inventory').doc(it.productId)); });
-          var prodReads = items.map(function (it) { return tx.get(db().collection('products').doc(it.productId)); });
+          // 1.1.9 item 3 (§2.3 (b)): aggregate per product first —
+          // the loop below reads/writes each product ONCE with the
+          // summed qty (a stored old order can repeat a product).
+          var lines = aggregateOrderLines(o.items || []);
+          var invReads = lines.map(function (it) { return tx.get(db().collection('inventory').doc(it.productId)); });
+          var prodReads = lines.map(function (it) { return tx.get(db().collection('products').doc(it.productId)); });
           return Promise.all(invReads.concat(prodReads)).then(function (snaps) {
             var auditId = newUuid();
             var auditRef = db().collection('audit').doc(auditId);
@@ -3418,13 +3499,15 @@
               oldOrderValues.cancelledAt = o.cancelledAt || null;
             } else if (kind === 'deliver') {
               orderFields.deliveredAt = now;
-            } else if (kind === 'return') {
-              orderFields.returnedAt = now;
-              if (returnReason) orderFields.returnReason = returnReason;
-              if (returnOverride) orderFields.returnOverride = true;
-              // deliveredAt stays: it is the receipt date the badge and
-              // the reports still need after the return.
-              oldOrderValues.deliveredAt = o.deliveredAt || null;
+            } else if (kind === 'expire') {
+              // 1.1.9 item 3 (D10): manual expire stamps exactly
+              // what the sweep stamps — cancelReason +
+              // cancelledAt — so the backfill can tell a manual
+              // expire (no stamp, leaked) from a swept one.
+              orderFields.cancelledAt = now;
+              orderFields.cancelReason = 'reservation_expired';
+              oldOrderValues.cancelledAt = o.cancelledAt || null;
+              oldOrderValues.cancelReason = o.cancelReason || null;
             } else if (kind === 'reopen') {
               // Deletes must be real FieldValue.delete() sentinels so
               // the fields leave the document (and the audit docIds
@@ -3433,9 +3516,9 @@
               oldOrderValues.cancelledAt = o.cancelledAt || null;
               oldOrderValues.cancelReason = o.cancelReason || null;
             }
-            items.forEach(function (it, i) {
+            lines.forEach(function (it, i) {
               var invSnap = snaps[i];
-              var prodSnap = snaps[items.length + i];
+              var prodSnap = snaps[lines.length + i];
               var inv = invSnap.exists ? (invSnap.data() || {}) : {};
               var stock = inv.stock || 0;
               var reserved = inv.reserved || 0;
@@ -3451,12 +3534,12 @@
                 newReserved = Math.max(0, reserved - qty);
                 newStock = Math.max(0, stock - qty);
                 mvType = 'order_deliver'; mvQty = -qty;
-              } else if (kind === 'return') {
-                // The goods came back: stock goes up, reserved is
-                // untouched (delivery already released it).
-                newStock = stock + qty;
-                mvType = 'order_return'; mvQty = qty;
-              } else { // reopen: re-reserve, throw with the available count when short
+              } else if (kind === 'expire') {
+                // Manual expire releases the reservation exactly
+                // like the sweep — positive qty, same movement type.
+                newReserved = Math.max(0, reserved - qty);
+                mvType = 'reservation_expire'; mvQty = qty;
+              } else if (kind === 'reopen') { // re-reserve, throw with the available count when short
                 var available = stock - reserved;
                 if (qty > available) {
                   var prodData = prodSnap.exists ? (prodSnap.data() || {}) : {};
@@ -3470,7 +3553,7 @@
               tx.set(db().collection('inventory').doc(it.productId), { reserved: newReserved, operationId: opId, updatedAt: now }, { merge: true });
               writes['inventory/' + it.productId] = { reserved: newReserved };
               sensitive['inventory/' + it.productId] = { reserved: newReserved };
-              if (kind === 'deliver' || kind === 'return') {
+              if (kind === 'deliver') {
                 tx.set(db().collection('inventory').doc(it.productId), { stock: newStock }, { merge: true });
                 writes['inventory/' + it.productId].stock = newStock;
                 sensitive['inventory/' + it.productId].stock = newStock;
@@ -3497,10 +3580,6 @@
             }
             writes['orders/' + order.id] = auditOrderFields;
             sensitive['orders/' + order.id] = { status: to };
-            if (kind === 'return') {
-              if (returnReason) sensitive['orders/' + order.id].returnReason = returnReason;
-              if (returnOverride) sensitive['orders/' + order.id].returnOverride = true;
-            }
             writes = primaryFirst(writes, 'orders/' + order.id);
             var entry = buildAuditEntry({
               opId: opId, actor: actorUid, actorName: actorName, timestamp: now,
@@ -3522,6 +3601,228 @@
           });
         });
       });
+    }
+
+    // ---- Return requests (1.1.9 item 4) ----
+    // Every return goes through request -> approve. The order stays
+    // 'delivered' while the request is pending (the flag is one
+    // object: {by, byName, at, atLocal, reason?, late} — §7.3c), so
+    // revenue, COD debt and reports keep treating it as delivered
+    // until approval (gate 2-z). The real enforcement lives in the
+    // rules (§7.4 branch a/b/c); the checks here are UX-level on
+    // the cached order pushOne passes in, and the approve check
+    // reads a FRESH snapshot inside its transaction (D5).
+    //
+    // Role checks (UX only — the rules are the boundary):
+    // request: any order-status changer (owner/admin/manager/
+    // sales-manager — state.role, normalized); approve/reject:
+    // owner/admin only; withdraw: the requester or owner/admin.
+    function _factoryRole() {
+      try { return normalizeRole(state.role); } catch (e) { return null; }
+    }
+    function _isOwnerOrAdminRole() {
+      var r = _factoryRole();
+      return r === 'owner' || r === 'admin';
+    }
+    function _isOrderStatusChangerRole() {
+      var r = _factoryRole();
+      return r === 'owner' || r === 'admin' || r === 'manager' || r === 'sales-manager';
+    }
+    // Lateness is advisory here (client clock): the approval
+    // decision reads returnRequested.at (server time) — D7/Q4.
+    function _requestIsLate(order) {
+      var deliveredAt = orderDateValue(order && order.deliveredAt);
+      if (!deliveredAt) return true;
+      return (Date.now() - deliveredAt.getTime() > RETURN_WINDOW_MS);
+    }
+
+    // Stamp the pending flag on a delivered order (auditedWrite —
+    // no stock moves, no status change). Idempotent: a second
+    // request for the same order resolves {ok:false} with no write.
+    // The duplicate check here sees ONLY a synced flag (at != null);
+    // an optimistic flag (at == null) is THIS request still waiting
+    // for its push and must never count as a duplicate (B3) — the
+    // outbox-level dedup in pushOutbox covers that case.
+    function requestStoreReturn(order, opts) {
+      var o = order || {};
+      if ((o.status || 'new') !== 'delivered') {
+        return Promise.reject(new Error('طلب الاسترجاع للطلبات المسلَّمة بس'));
+      }
+      if (!_isOrderStatusChangerRole()) {
+        return Promise.reject(new Error('طلب الاسترجاع للي بيقدر يغيّر حالة الطلب بس'));
+      }
+      if (o.returnRequested && o.returnRequested.at != null) {
+        logDiag('return request duplicate: order ' + o.id + ' already has a pending request');
+        return Promise.resolve({ ok: false, reason: 'already-pending' });
+      }
+      var by = (opts && opts.by) || (state.user && state.user.uid) || '';
+      var byName = (opts && opts.byName) || (state.user && state.user.email) || '';
+      var atLocal = (opts && opts.atLocal) || new Date().toISOString();
+      var reason = (opts && opts.reason) || '';
+      var flag = { by: by, byName: byName, at: serverTimestamp(), atLocal: atLocal, late: _requestIsLate(o) };
+      if (reason) flag.reason = reason;
+      return auditedWrite({
+        writes: { ['orders/' + o.id]: { returnRequested: flag } },
+        sensitive: { ['orders/' + o.id]: { returnRequested: flag } },
+        operation: 'return_request',
+        oldValues: { ['orders/' + o.id]: { returnRequested: o.returnRequested || null } },
+        topNewValues: { returnRequested: flag }
+      }).then(function () { return { ok: true }; });
+    }
+
+    // Approve a pending return (D5): ONE merged transaction — read
+    // a fresh snapshot, require the flag (no flag → explicit
+    // 'no-pending-request' failure, never a silent return), compute
+    // lateness from returnRequested.at (D7 — the request date, not
+    // the approval date), run the return stock moves (aggregated per
+    // product, B2), stamp returnedAt (+ returnOverride when late,
+    // B4) and delete the flag in the same transaction.
+    function approveStoreReturn(order) {
+      var id = String((order && order.id) || '');
+      if (!id) return Promise.reject(new Error('الطلب مش موجود'));
+      if (!_isOwnerOrAdminRole()) {
+        return Promise.reject(new Error('الموافقة على الاسترجاع للمالك/الأدمن بس'));
+      }
+      requireAdmin();
+      var orderRef = db().collection('orders').doc(id);
+      var actorUid = state.user.uid;
+      var actorName = state.user.email || '';
+      return db().runTransaction(function (tx) {
+        return tx.get(orderRef).then(function (snap) {
+          if (!snap.exists) throw new Error('الطلب مش موجود');
+          var o = snap.data() || {};
+          if ((o.status || 'new') === 'returned') {
+            throw new Error('الطلب اترجّع أصلًا (already-approved)');
+          }
+          if ((o.status || 'new') !== 'delivered' || !o.returnRequested) {
+            throw new Error('مفيش طلب استرجاع معلّق للطلب ده (no-pending-request)');
+          }
+          var flag = o.returnRequested || {};
+          var deliveredAt = orderDateValue(o.deliveredAt);
+          var at = orderDateValue(flag.at);
+          // Unknown at (unparseable) counts as late — the override
+          // stamp is the safe side; a request made in-window with a
+          // readable server timestamp never stamps it.
+          var late = !deliveredAt || !at || (at.getTime() - deliveredAt.getTime() > RETURN_WINDOW_MS);
+          if (late) logDiag('return approve override: order ' + id + ' requested past the 14-day window, approved by ' + actorName);
+          var lines = aggregateOrderLines(o.items || []);
+          var invReads = lines.map(function (it) { return tx.get(db().collection('inventory').doc(it.productId)); });
+          return Promise.all(invReads).then(function (invSnaps) {
+            var auditId = newUuid();
+            var auditRef = db().collection('audit').doc(auditId);
+            var opId = auditId;
+            var now = serverTimestamp();
+            var writes = {};
+            var sensitive = {};
+            var oldOrderValues = { status: 'delivered', deliveredAt: o.deliveredAt || null };
+            var orderFields = { status: 'returned', returnedAt: now, updatedAt: now, operationId: opId };
+            if (late) orderFields.returnOverride = true;
+            var deleteFields = { returnRequested: firebaseNs.firestore.FieldValue.delete() };
+            lines.forEach(function (it, i) {
+              var invSnap = invSnaps[i];
+              var inv = invSnap.exists ? (invSnap.data() || {}) : {};
+              var stock = inv.stock || 0;
+              var reserved = inv.reserved || 0;
+              var qty = it.qty || 0;
+              // The goods came back: stock goes up, reserved is
+              // untouched (delivery already released it).
+              var newStock = stock + qty;
+              tx.set(db().collection('inventory').doc(it.productId), { stock: newStock, operationId: opId, updatedAt: now }, { merge: true });
+              writes['inventory/' + it.productId] = { stock: newStock };
+              sensitive['inventory/' + it.productId] = { stock: newStock };
+              var inStock = computeInStock(newStock, reserved);
+              tx.set(db().collection('products').doc(it.productId), { inStock: inStock, operationId: opId, updatedAt: now }, { merge: true });
+              writes['products/' + it.productId] = { inStock: inStock };
+              sensitive['products/' + it.productId] = { inStock: inStock };
+              var mvRef = db().collection('movements').doc();
+              tx.set(mvRef, {
+                productId: it.productId, type: 'order_return', qty: qty,
+                orderId: id, source: 'store_manager',
+                actorUid: actorUid, createdAt: now, operationId: opId, updatedAt: now
+              });
+              writes['movements/' + mvRef.id] = { type: 'order_return', qty: qty };
+              sensitive['movements/' + mvRef.id] = {};
+            });
+            var auditOrderFields = {};
+            Object.keys(orderFields).forEach(function (k) { auditOrderFields[k] = orderFields[k]; });
+            Object.keys(deleteFields).forEach(function (k) { auditOrderFields[k] = deleteFields[k]; });
+            writes['orders/' + id] = auditOrderFields;
+            sensitive['orders/' + id] = { status: 'returned' };
+            if (late) sensitive['orders/' + id].returnOverride = true;
+            writes = primaryFirst(writes, 'orders/' + id);
+            var entry = buildAuditEntry({
+              opId: opId, actor: actorUid, actorName: actorName, timestamp: now,
+              operation: 'return_approve', writes: writes, sensitive: sensitive,
+              oldValues: { ['orders/' + id]: oldOrderValues },
+              topNewValues: { status: 'returned' }
+            });
+            entry.source = 'store_manager';
+            tx.set(auditRef, entry);
+            var upd = {};
+            Object.keys(orderFields).forEach(function (k) { upd[k] = orderFields[k]; });
+            Object.keys(deleteFields).forEach(function (k) { upd[k] = deleteFields[k]; });
+            tx.update(orderRef, upd);
+            return { ok: true, late: late };
+          });
+        });
+      });
+    }
+
+    // Reject a pending return (auditedWrite — deletes the flag, no
+    // stock, no status change). Reject after approve is an explicit
+    // no-op ({ok:false, reason:'already-approved'}, no write, no
+    // audit — N-N5); reject with no flag at all is
+    // {ok:false, reason:'no-pending-request'}. The distinction is
+    // the status: 'returned' means it was already approved.
+    function rejectStoreReturn(order, opts) {
+      var o = order || {};
+      if ((o.status || 'new') === 'returned') {
+        logDiag('return reject no-op: order ' + o.id + ' already returned (already-approved)');
+        return Promise.resolve({ ok: false, reason: 'already-approved' });
+      }
+      if (!o.returnRequested) {
+        logDiag('return reject no-op: order ' + o.id + ' has no pending request');
+        return Promise.resolve({ ok: false, reason: 'no-pending-request' });
+      }
+      if (!_isOwnerOrAdminRole()) {
+        return Promise.reject(new Error('رفض الاسترجاع للمالك/الأدمن بس'));
+      }
+      var reason = (opts && opts.reason) || '';
+      return auditedWrite({
+        writes: { ['orders/' + o.id]: { returnRequested: firebaseNs.firestore.FieldValue.delete() } },
+        sensitive: { ['orders/' + o.id]: { returnRequested: null } },
+        operation: 'return_reject',
+        oldValues: { ['orders/' + o.id]: { returnRequested: o.returnRequested } },
+        topNewValues: { returnRejectedReason: reason || null }
+      }).then(function () { return { ok: true }; });
+    }
+
+    // Withdraw a pending return (auditedWrite — deletes the flag).
+    // The requester or owner/admin only. Same explicit no-ops as
+    // reject: already-approved when the order is 'returned',
+    // no-pending-request when there is no flag.
+    function withdrawStoreReturn(order) {
+      var o = order || {};
+      if ((o.status || 'new') === 'returned') {
+        logDiag('return withdraw no-op: order ' + o.id + ' already returned (already-approved)');
+        return Promise.resolve({ ok: false, reason: 'already-approved' });
+      }
+      if (!o.returnRequested) {
+        logDiag('return withdraw no-op: order ' + o.id + ' has no pending request');
+        return Promise.resolve({ ok: false, reason: 'no-pending-request' });
+      }
+      var by = (o.returnRequested && o.returnRequested.by) || null;
+      var myUid = (state.user && state.user.uid) || null;
+      if (by !== myUid && !_isOwnerOrAdminRole()) {
+        return Promise.reject(new Error('سحب طلب الاسترجاع للي طلبه أو للمالك/الأدمن بس'));
+      }
+      return auditedWrite({
+        writes: { ['orders/' + o.id]: { returnRequested: firebaseNs.firestore.FieldValue.delete() } },
+        sensitive: { ['orders/' + o.id]: { returnRequested: null } },
+        operation: 'return_withdraw',
+        oldValues: { ['orders/' + o.id]: { returnRequested: o.returnRequested } },
+        topNewValues: {}
+      }).then(function () { return { ok: true }; });
     }
 
     // Attach the ERP-side metadata the order transaction does not
@@ -4220,6 +4521,10 @@
       auditedWrite: auditedWrite,
       auditedDelete: auditedDelete,
       updateOrderStatus: updateOrderStatus,
+      requestStoreReturn: requestStoreReturn,
+      approveStoreReturn: approveStoreReturn,
+      rejectStoreReturn: rejectStoreReturn,
+      withdrawStoreReturn: withdrawStoreReturn,
       RETURN_WINDOW_MS: RETURN_WINDOW_MS,
       updateOrderPaymentStatus: updateOrderPaymentStatus,
       attachOrderMeta: attachOrderMeta,
@@ -4290,6 +4595,7 @@
     findDuplicateOrder: findDuplicateOrder,
     DUPLICATE_WINDOW_MS: DUPLICATE_WINDOW_MS,
     dedupeOrderLines: dedupeOrderLines,
+    aggregateOrderLines: aggregateOrderLines,
     computeOrderTotals: computeOrderTotals,
     computePricingCounters: computePricingCounters,
     roundHalfUp: roundHalfUp,

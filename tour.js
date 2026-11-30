@@ -41,8 +41,6 @@
       text: 'اختار القالب اللي يظهر على الموقع. التفعيل فوري، والرجوع لقالب تاني بضغطة واحدة.' },
     { page: 'feedback', sel: '#pg-feedback .pg-hd', title: 'الشكاوى والاقتراحات', gated: true,
       text: 'رسائل العملاء من الموقع — بطاقات للقراءة فقط، واحذف اللي سبام.' },
-    { page: 'website-products', sel: '#pg-website-products .pg-hd', title: 'منتجات الموقع',
-      text: 'المنتجات اللي بتظهر على الموقع: السعر والصور والمنتجات المميزة — كلها من هنا.' },
     { page: 'website-categories', sel: '#pg-website-categories .pg-hd', title: 'فئات الموقع',
       text: 'الفئات اللي بتظهر في الموقع وبتستخدم في فلترة المنتجات للعميل.' },
     { page: 'website-homepage', sel: '#pg-website-homepage .pg-hd', title: 'الرئيسية والتصميم',

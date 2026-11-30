@@ -272,7 +272,7 @@
       '<title>بوليصة شحن #' + escHtml(d.orderNo) + '</title>' +
       '<style>body{margin:0;background:#fff}@media print{body{margin:0}}</style>' +
       '</head><body>' + waybillSheetHtml(d, false) +
-      '<script>window.onload=()=>{window.print()}<\/script></body></html>';
+      '</body></html>';
   }
 
   var api = {
