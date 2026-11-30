@@ -54,9 +54,9 @@ function rOrders(){
       <td class="mn-t mo2">${curr(o.value)}</td>
       <td style="color:var(--t2);font-size:12px">${o.notes||'-'}</td>
       <td><div class="row-acts">
-        <button class="ra edit" onclick="editOrder('${o.id}')" title="تعديل">${icOrDot('edit')}</button>
-        <button class="ra del" onclick="delOrder('${o.id}')" title="حذف">${icOrDot('trash')}</button>
-        ${st!=='delivered'?`<button class="ra view" onclick="markDelivered('${o.id}')" title="تأكيد الاستلام" style="font-size:12px">${icOrDot('check')}</button>`:''}
+        <button class="ra edit" data-eh-click="editOrder" data-a0="${o.id}" title="تعديل">${icOrDot('edit')}</button>
+        <button class="ra del" data-eh-click="delOrder" data-a0="${o.id}" title="حذف">${icOrDot('trash')}</button>
+        ${st!=='delivered'?`<button class="ra view" data-eh-click="markDelivered" data-a0="${o.id}" title="تأكيد الاستلام" style="font-size:12px">${icOrDot('check')}</button>`:''}
       </div></td>
     </tr>`;
   }).join(''):'<tr><td colspan="9">'+es(icOrDot('truck'),t('no_orders'))+'</td></tr>';
@@ -130,7 +130,7 @@ function addOrderItemRow(item){
     const avTxt=avail==null?'':('— متاح'+avail);
     return `<option value="${p.id}" data-price="${p.price||0}">${p.name}${avTxt}</option>`;
   }).join('');
-  d.innerHTML=`<select class="rp" onchange="updOrderItemPrice(this)">${opts}</select><input type="number" class="rq" value="${item?.qty||1}" min="1" oninput="updOrderItemsTotal()"><input type="number" class="rpr" step="0.01" readonly><div class="iv-tot rt">0.00</div><button class="ra del" style="width:30px;height:30px" onclick="this.parentElement.remove();updOrderItemsTotal()">${icOrDot('x')}</button>`;
+  d.innerHTML=`<select class="rp" data-eh-change="updOrderItemPrice" data-a0="__THIS__">${opts}</select><input type="number" class="rq" value="${item?.qty||1}" min="1" data-eh-input="updOrderItemsTotal"><input type="number" class="rpr" step="0.01" readonly><div class="iv-tot rt">0.00</div><button class="ra del" style="width:30px;height:30px" data-eh-click="updOrderItemsTotal" data-rm-parent="1">${icOrDot('x')}</button>`;
   $('ordItems').appendChild(d);
   if(item) d.querySelector('.rp').value=item.productId||'';
   updOrderItemPrice(d.querySelector('.rp'));
@@ -418,7 +418,6 @@ function rStoreOrders(){
       var btn=document.createElement('button');
       btn.className='btn btn-g btn-sm';
       btn.textContent='عرض المطابقة';
-      btn.setAttribute('onclick','showReconciliation()');
       if(btn.addEventListener) btn.addEventListener('click',showReconciliation);
       strip.appendChild(btn);
       $('storeOrdReport').appendChild(strip);
@@ -426,7 +425,11 @@ function rStoreOrders(){
   }catch(e){}
   listEl.innerHTML=l.length?l.map(function(o){
     const st=o.status||'new';
-    const next=(window.StoreFBFactory?window.StoreFBFactory.ORDER_TRANSITIONS[st]:[])||[];
+    const nextRaw=(window.StoreFBFactory?window.StoreFBFactory.ORDER_TRANSITIONS[st]:[])||[];
+    // 1.1.9 item 2 (J1/M5): hide 'new' (reopen) for a
+    // cancelled-from-returned order — the return is terminal. The
+    // select itself stays (the other options are untouched).
+    const next=nextRaw.filter(function(n){ return n!=='new'||(typeof canReopenOrder==='function'?canReopenOrder(o):!o.cancelledFromReturned); });
     const items=(o.items||[]).map(function(it){return (it.name||it.productId)+' ×'+(it.qty||0);}).join('<br>');
     const pay=o.paymentStatus||'cod_pending';
     return`<tr>
@@ -434,17 +437,17 @@ function rStoreOrders(){
       <td style="font-weight:700">${storeCust(o).name||'-'}<br><span style="font-weight:400;font-size:11px;color:var(--t3)">${storeCust(o).phone||''}</span>${storeCust(o).email?`<br><span style="font-weight:400;font-size:11px;color:var(--t3)">${storeCust(o).email}</span>`:''}</td>
       <td style="font-size:12px">${items||'-'}</td>
       <td class="mn-t mo2">${curr(o.amountDue!=null?o.amountDue:(o.total||0))}</td>
-      <td><span class="ds ${STORE_STATUS_CLASS[st]||'ds-pend'}"><span class="ds-dot"></span>${STORE_STATUS_LABEL[st]||st}</span>${st==='delivered'&&typeof returnBadgeHtml==='function'?'<br>'+returnBadgeHtml(o):''}
-        ${next.length?`<br><select style="margin-top:6px;padding:4px 8px;font-size:11px" onchange="setStoreOrderStatus('${o.id}','${st}',this.value)"><option value="">نقل إلى…</option>${next.map(function(n){return `<option value="${n}">${STORE_STATUS_LABEL[n]||n}</option>`;}).join('')}</select>`:''}
+      <td><span class="ds ${STORE_STATUS_CLASS[st]||'ds-pend'}"><span class="ds-dot"></span>${STORE_STATUS_LABEL[st]||st}</span>${(typeof isReturnPending==='function'&&isReturnPending(o)&&typeof returnPendingBadgeHtml==='function')?'<br>'+returnPendingBadgeHtml(o):(st==='delivered'&&typeof returnBadgeHtml==='function'?'<br>'+returnBadgeHtml(o):'')}
+        ${next.length?`<br><select style="margin-top:6px;padding:4px 8px;font-size:11px" data-eh-change="setStoreOrderStatus" data-a0="${o.id}" data-a1="${st}" data-a2="__THIS_VALUE__"><option value="">نقل إلى…</option>${next.map(function(n){return `<option value="${n}">${STORE_STATUS_LABEL[n]||n}</option>`;}).join('')}</select>`:''}
       </td>
-      <td><select style="padding:4px 8px;font-size:11px" onchange="setStoreOrderPayment('${o.id}','${pay}',this.value)">${['cod_pending','cod_paid','cod_refused','cod_failed'].map(function(p){return `<option value="${p}"${p===pay?' selected':''}>${STORE_PAY_LABEL[p]}</option>`;}).join('')}</select></td>
+      <td><select style="padding:4px 8px;font-size:11px" data-eh-change="setStoreOrderPayment" data-a0="${o.id}" data-a1="${pay}" data-a2="__THIS_VALUE__">${['cod_pending','cod_paid','cod_refused','cod_failed'].map(function(p){return `<option value="${p}"${p===pay?' selected':''}>${STORE_PAY_LABEL[p]}</option>`;}).join('')}</select></td>
       <td style="font-size:12px">${storeShipName(o.shippingCompanyId)}</td>
       <td style="font-size:12px">${o.dueDate?fdt(o.dueDate):'-'}</td>
       <td style="color:var(--t2);font-size:12px">${o.notes||'-'}</td>
       <td><div class="row-acts">
-        <button class="ra view" onclick="showStoreOrderDetail('${o.id}')" title="التفاصيل">${icOrDot('eye')}</button>
-        <button class="ra view" onclick="printStoreOrder('${o.id}')" title="طباعة الفاتورة">${icOrDot('printer')}</button>
-        <button class="ra view" onclick="printWaybill('${o.id}')" title="بوليصة شحن">${icOrDot('truck')}</button>
+        <button class="ra view" data-eh-click="showStoreOrderDetail" data-a0="${o.id}" title="التفاصيل">${icOrDot('eye')}</button>
+        <button class="ra view" data-eh-click="printStoreOrder" data-a0="${o.id}" title="طباعة الفاتورة">${icOrDot('printer')}</button>
+        <button class="ra view" data-eh-click="printWaybill" data-a0="${o.id}" title="بوليصة شحن">${icOrDot('truck')}</button>
         ${typeof orderWhatsAppButtonHtml==='function'?orderWhatsAppButtonHtml(o):''}
         ${typeof orderDeleteButtonHtml==='function'?orderDeleteButtonHtml(o):''}
       </div></td>
@@ -473,43 +476,93 @@ async function setStoreOrderStatus(id,from,to){
   if(!o) return;
   const prevStatus=o.status||'new';
   if(prevStatus===to) return;
-  // 1.1.8 items 5/7: the return gate runs BEFORE the optimistic edit —
-  // a refused late return must leave the cache untouched, and a late
-  // return that is approved rides the outbox with returnOverride set.
-  var returnOverride=false;
-  var returnReason='';
+  // 1.1.9 Item 6 (D10): fail-closed guards — the UI select only
+  // offers allowed transitions, but this is the single chokepoint:
+  // refuse when permissions are unresolved, when the member lacks
+  // orders.changeStatus, or when the transition is not allowed.
+  // (can() fails open while myPermissions === null, so the null
+  // check must come first.)
+  var _permsOk=false;
+  try{
+    if(typeof myPermissions!=='undefined'&&myPermissions!==null&&typeof can==='function') _permsOk=can('orders.changeStatus');
+  }catch(e){ _permsOk=false; }
+  if(!_permsOk){
+    try{ if(typeof logActivity==='function') logActivity('order-status-denied', id+' no permission or unresolved', {category:'orders', entityId:id, fields:{from:prevStatus, to:to}}); }catch(e){}
+    toast('مش مسموح لك تغيّر حالة الطلبات','err');
+    rStoreOrders();
+    return;
+  }
+  var _trans=(window.StoreFBFactory&&window.StoreFBFactory.ORDER_TRANSITIONS)||null;
+  if(_trans&&(_trans[prevStatus]||[]).indexOf(to)===-1){
+    try{ if(typeof logActivity==='function') logActivity('order-status-denied', id+' transition '+prevStatus+' -> '+to+' not allowed', {category:'orders', entityId:id, fields:{from:prevStatus, to:to}}); }catch(e){}
+    toast('الانتقال ده مش مسموح من الحالة الحالية','err');
+    rStoreOrders();
+    return;
+  }
+  // 1.1.8 items 5/7 (replaced in 1.1.9 item 4, B1): choosing
+  // "مرتجع" files a RETURN REQUEST — it does not return the order
+  // directly. The order stays 'delivered' and shows in the returns
+  // page "pending approval" section until an owner/admin approves
+  // it (requestStoreReturn -> approveStoreReturn). The window is
+  // information only now: a late request is filed as late
+  // (late:true on the flag) and the approval stamps the override —
+  // the request itself is never refused for being late (gate 2-h:
+  // every return waits for approval, even the owner's).
   if(to==='returned'){
-    if(typeof returnWindow!=='function'){
-      // returns.js failed to load: fail closed, never a blind return.
+    if(typeof returnWindow!=='function'||typeof isReturnPending!=='function'){
+      // returns.js / return-request.js failed to load: fail closed,
+      // never a blind request.
       try{ if(typeof logActivity==='function') logActivity('return-blocked', id+' returns.js missing'); }catch(e){}
       toast('تعذر التحقق من مهلة الاسترجاع','err');
       rStoreOrders();
       return;
     }
-    var win=returnWindow(o);
-    if(win.state!=='within'){
-      if(typeof canOverrideReturn==='function'&&canOverrideReturn()){
-        var ok=false;
-        try{ ok=await confirmAction(RETURN_LATE_WARNING,{title:'انتهت مهلة الاسترجاع',ok:'أوافق على الاسترجاع',reason:'سبب الاسترجاع (اختياري)'}); }catch(e){ ok=false; }
-        if(!ok){ rStoreOrders(); return; }
-        returnOverride=true;
-        if(typeof confirmActionReason==='function') returnReason=confirmActionReason();
-      }else{
-        try{ if(typeof logActivity==='function') logActivity('return-denied', id+' late return denied (not owner/admin)', {category:'orders', entityId:id, fields:{from:prevStatus, to:to}}); }catch(e){}
-        if(typeof showInfoModal==='function') showInfoModal('انتهت مهلة الاسترجاع','<div style="font-size:13px;line-height:1.9">'+RETURN_LATE_WARNING+'<br>'+RETURN_OVERRIDE_DENIED+'</div><div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn btn-p" onclick="closeM(\'mInfo\')">فهمت</button></div>');
-        else toast(RETURN_OVERRIDE_DENIED,'err');
-        rStoreOrders();
-        return;
-      }
-    }else{
-      // M4 (C4/Q7): a within-window return asks for an optional
-      // free-text reason — empty means no reason, and the return
-      // still goes through.
-      var okIn=false;
-      try{ okIn=await confirmAction('تأكيد استرجاع الطلب؟ المخزون هيرجع والطلب هيتقفل كمرتجع.',{title:'استرجاع الطلب',ok:'استرجاع',reason:'سبب الاسترجاع (اختياري)'}); }catch(e){ okIn=false; }
-      if(!okIn){ rStoreOrders(); return; }
-      if(typeof confirmActionReason==='function') returnReason=confirmActionReason();
+    if(isReturnPending(o)){
+      toast('فيه طلب استرجاع معلّق للطلب ده أصلًا','err');
+      rStoreOrders();
+      return;
     }
+    var win=returnWindow(o);
+    var late=win.state!=='within';
+    var confirmMsg=late
+      ? 'الطلب عدّى مهلة الـ 14 يوم — هيروح لقايمة المرتجع بانتظار موافقة المالك/الأدمن، والموافقة عليه هتتسجّل تجاوز للمهلة.'
+      : 'تأكيد طلب استرجاع الطلب؟ هيروح لقايمة المرتجع بانتظار موافقة المالك/الأدمن، والطلب هيفضل "تم التوصيل" لحد الموافقة.';
+    var okReq=false;
+    try{ okReq=await confirmAction(confirmMsg,{title:'طلب استرجاع',ok:'اطلب الاسترجاع',reason:'سبب الاسترجاع (اختياري)'}); }catch(e){ okReq=false; }
+    if(!okReq){ rStoreOrders(); return; }
+    var returnReason='';
+    if(typeof confirmActionReason==='function') returnReason=confirmActionReason();
+    // Optimistic flag: at is null until the push resolves it to
+    // the server time (M6 — the flag is re-applied from the outbox
+    // after every sync load, so it never vanishes silently).
+    var myUid=null, myName='';
+    try{
+      if(typeof window!=='undefined'&&window.StoreFB&&window.StoreFB.state&&window.StoreFB.state.user){
+        myUid=window.StoreFB.state.user.uid||null;
+        myName=window.StoreFB.state.user.email||'';
+      }
+    }catch(e){}
+    var flag={ by:myUid, byName:myName, at:null, atLocal:new Date().toISOString(), late:late };
+    if(returnReason) flag.reason=returnReason;
+    o.returnRequested=flag;
+    o.updatedAt=new Date().toISOString();
+    try{
+      if(typeof updateCachedOrder==='function') updateCachedOrder(id,{returnRequested:flag});
+      if(typeof enqueueOutbox==='function'){
+        const entry={ kind:'return-request', orderId:id, by:myUid, byName:myName, atLocal:flag.atLocal };
+        if(returnReason) entry.reason=returnReason;
+        const r=await enqueueOutbox(entry);
+        if(!r.ok) throw new Error('تعذر تسجيل طلب الاسترجاع');
+      }
+      toast('تم تسجيل طلب الاسترجاع — هيتبعت لما المزامنة تنجح');
+      rStoreOrders(); rRets(); rCusts();
+    }catch(e){
+      delete o.returnRequested;
+      if(typeof updateCachedOrder==='function') updateCachedOrder(id,{returnRequested:null});
+      toast(e.message||'تعذر تسجيل طلب الاسترجاع','err');
+      rStoreOrders();
+    }
+    return;
   }
   // No direct Firestore write — the change is recorded
   // optimistically in the cache and enqueued in the outbox; the sync
@@ -521,8 +574,6 @@ async function setStoreOrderStatus(id,from,to){
     if(typeof updateCachedOrder==='function') updateCachedOrder(id,{status:to});
     if(typeof enqueueOutbox==='function'){
       const entry={ kind:'order-status', orderId:id, from:from||prevStatus, to:to };
-      if(returnOverride) entry.returnOverride=true;
-      if(returnReason) entry.returnReason=returnReason;
       const r=await enqueueOutbox(entry);
       if(!r.ok) throw new Error('تعذر تسجيل التغيير');
     }
@@ -567,10 +618,13 @@ async function reopenStoreOrder(orderId){
   const o=storeOrders.find(function(x){return x.id===orderId;});
   if(!o) return;
   const prevStatus=o.status||'new';
-  // 1.1.8 item 5 (D1): only a cancelled order reopens — a returned
-  // order is terminal and never comes back, so the guard is here in
-  // the function, not only in the UI that shows the button.
+  // 1.1.8 item 5 (D1) + 1.1.9 item 2 (J1/M5): only a cancelled
+  // order reopens — a returned order is terminal and never comes
+  // back, and neither does a cancelled-from-returned one (the
+  // return is terminal). The guard is here in the function, not
+  // only in the UI that shows the button.
   if(prevStatus!=='cancelled') return;
+  if(typeof canReopenOrder==='function' ? !canReopenOrder(o) : !!o.cancelledFromReturned) return;
   o.status='new';
   o.updatedAt=new Date().toISOString();
   try{
@@ -585,6 +639,75 @@ async function reopenStoreOrder(orderId){
     o.status=prevStatus;
     if(typeof updateCachedOrder==='function') updateCachedOrder(orderId,{status:prevStatus});
     toast(e.message||'تعذر إعادة فتح الطلب','err');
+  }
+}
+
+// ---- Return-request decisions (1.1.9 item 4) ----
+// Approve / reject / withdraw enqueue ONLY (M3) — no optimistic
+// edit: the flag clears from the cache after the push succeeds and
+// the sync pull lands (manualSync ends in applySnapshotToState).
+// An optimistic clear would hide the flag for good if the push
+// failed (the local cache is newer than the server, so every later
+// pull drops the server version — the opposite of the J9 guarantee).
+async function approveReturnRequestUI(orderId){
+  const o=storeOrders.find(function(x){return x.id===orderId;});
+  if(!o) return;
+  if(typeof canApproveReturn==='function'&&!canApproveReturn()){
+    toast('الموافقة على الاسترجاع للمالك/الأدمن بس','err');
+    return;
+  }
+  try{
+    if(typeof enqueueOutbox==='function'){
+      const r=await enqueueOutbox({ kind:'return-approve', orderId:orderId });
+      if(!r.ok) throw new Error('تعذر تسجيل الموافقة');
+    }
+    toast('تم تسجيل الموافقة — هيتبعت لما المزامنة تنجح');
+    if(typeof rRets==='function') rRets();
+  }catch(e){
+    toast(e.message||'تعذر تسجيل الموافقة','err');
+  }
+}
+async function rejectReturnRequestUI(orderId){
+  const o=storeOrders.find(function(x){return x.id===orderId;});
+  if(!o) return;
+  if(typeof canApproveReturn==='function'&&!canApproveReturn()){
+    toast('رفض الاسترجاع للمالك/الأدمن بس','err');
+    return;
+  }
+  var ok=false;
+  try{ ok=await confirmAction('رفض طلب استرجاع الطلب؟ الطلب هيفضل "تم التوصيل".',{title:'رفض طلب الاسترجاع',ok:'رفض الطلب',reason:'سبب الرفض (اختياري)'}); }catch(e){ ok=false; }
+  if(!ok) return;
+  var reason='';
+  if(typeof confirmActionReason==='function') reason=confirmActionReason();
+  try{
+    if(typeof enqueueOutbox==='function'){
+      const entry={ kind:'return-reject', orderId:orderId };
+      if(reason) entry.reason=reason;
+      const r=await enqueueOutbox(entry);
+      if(!r.ok) throw new Error('تعذر تسجيل الرفض');
+    }
+    toast('تم تسجيل الرفض — هيتبعت لما المزامنة تنجح');
+    if(typeof rRets==='function') rRets();
+  }catch(e){
+    toast(e.message||'تعذر تسجيل الرفض','err');
+  }
+}
+async function withdrawReturnRequestUI(orderId){
+  const o=storeOrders.find(function(x){return x.id===orderId;});
+  if(!o) return;
+  if(typeof canWithdrawReturn==='function'&&!canWithdrawReturn(o)){
+    toast('سحب طلب الاسترجاع للي طلبه أو للمالك/الأدمن بس','err');
+    return;
+  }
+  try{
+    if(typeof enqueueOutbox==='function'){
+      const r=await enqueueOutbox({ kind:'return-withdraw', orderId:orderId });
+      if(!r.ok) throw new Error('تعذر تسجيل السحب');
+    }
+    toast('تم تسجيل سحب الطلب — هيتبعت لما المزامنة تنجح');
+    if(typeof rRets==='function') rRets();
+  }catch(e){
+    toast(e.message||'تعذر تسجيل سحب الطلب','err');
   }
 }
 
@@ -606,8 +729,12 @@ async function setStoreOrderPaymentFromDetail(id,from,to){
 function showStoreOrderDetail(id){
   const o=storeOrders.find(function(x){return x.id===id;});
   if(!o) return;
+  // 1.1.9 Item 6: the assistant's row context follows the open order.
+  try{ if(typeof setAiSelectedRow==='function') setAiSelectedRow('order', id); }catch(e){}
   const st=o.status||'new';
-  const next=(window.StoreFBFactory?window.StoreFBFactory.ORDER_TRANSITIONS[st]:[])||[];
+  const nextRaw=(window.StoreFBFactory?window.StoreFBFactory.ORDER_TRANSITIONS[st]:[])||[];
+  // 1.1.9 item 2 (J1/M5): same reopen filter as the table select.
+  const next=nextRaw.filter(function(n){ return n!=='new'||(typeof canReopenOrder==='function'?canReopenOrder(o):!o.cancelledFromReturned); });
   const pay=o.paymentStatus||'cod_pending';
   // The per-line cost column is gated by cost.view —
   // it shows the stamped unitCost only (never a substituted local
@@ -632,7 +759,7 @@ function showStoreOrderDetail(id){
   const due=o.amountDue!=null?o.amountDue:(o.total||0);
   showInfoModal('طلب #'+String(o.id||'').slice(-6),
     `<div style="font-size:13px;line-height:1.9">
-      <div>الحالة: <span class="ds ${STORE_STATUS_CLASS[o.status||'new']||'ds-pend'}"><span class="ds-dot"></span>${STORE_STATUS_LABEL[o.status||'new']||o.status}</span>${(o.status||'new')==='cancelled'?'· طلب ملغي — يُحسب مرتجع':''}${(o.status||'new')==='returned'?'· طلب مرتجع — تاريخ الاستلام '+fbDateStr(o.deliveredAt):''}${(o.status||'new')==='delivered'&&typeof returnBadgeHtml==='function'?'<br>'+returnBadgeHtml(o):''}</div>
+      <div>الحالة: <span class="ds ${STORE_STATUS_CLASS[o.status||'new']||'ds-pend'}"><span class="ds-dot"></span>${STORE_STATUS_LABEL[o.status||'new']||o.status}</span>${(o.status||'new')==='cancelled'?'· طلب ملغي'+(o.cancelledFromReturned?' (كان مرتجع)':'')+' — يُحسب مرتجع':''}${(o.status||'new')==='returned'?'· طلب مرتجع — تاريخ الاستلام '+fbDateStr(o.deliveredAt):''}${(typeof isReturnPending==='function'&&isReturnPending(o)&&typeof returnPendingBadgeHtml==='function')?'<br>'+returnPendingBadgeHtml(o):((o.status||'new')==='delivered'&&typeof returnBadgeHtml==='function'?'<br>'+returnBadgeHtml(o):'')}</div>
       <div>${icOrDot('user')} ${storeCust(o).name||'-'} — ${storeCust(o).phone||''}${o.customerPhone2?' · تليفون تاني: '+o.customerPhone2:''}${storeCust(o).email?' — '+storeCust(o).email:''}</div>
       <div>${icOrDot('pin')} ${o.governorate?draftGovName(o.governorate)+' — ':''}${o.detailedAddress||storeCust(o).address||'-'}</div>
       <div>${icOrDot('truck')} ${storeShipName(o.shippingCompanyId)} · ${o.dueDate?('موعد التسليم'+fdt(o.dueDate)):'بدون موعد'}</div>
@@ -643,12 +770,12 @@ function showStoreOrderDetail(id){
       <div>${icOrDot('money')} المبلغ المستحق: <b>${curr(due)}</b> · الدفع: ${STORE_PAY_LABEL[o.paymentStatus||'cod_pending']}</div>
       <div>${icOrDot('calendar')} ${fbDateStr(o.createdAt)}</div>
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-        ${next.length?`<select style="padding:6px 10px;font-size:12px" onchange="setStoreOrderStatusFromDetail('${o.id}','${st}',this.value)"><option value="">نقل الحالة إلى…</option>${next.map(function(n){return `<option value="${n}">${STORE_STATUS_LABEL[n]||n}</option>`;}).join('')}</select>`:''}
-        <select style="padding:6px 10px;font-size:12px" onchange="setStoreOrderPaymentFromDetail('${o.id}','${pay}',this.value)">${['cod_pending','cod_paid','cod_refused','cod_failed'].map(function(p){return `<option value="${p}"${p===pay?' selected':''}>${STORE_PAY_LABEL[p]}</option>`;}).join('')}</select>
-        <button class="btn btn-g btn-sm" onclick="printStoreOrder('${o.id}')">${icOrDot('printer')} طباعة الفاتورة</button>
-        <button class="btn btn-g btn-sm" onclick="printWaybill('${o.id}')">${icOrDot('truck')} بوليصة شحن</button>
-        ${(typeof whatsappUrlFor==='function'&&whatsappUrlFor(o))?`<button class="btn btn-g btn-sm" onclick="orderWhatsApp('${o.id}')">${icOrDot('chat')} ${whatsappButtonLabel(o)}</button>`:''}
-        ${(typeof orderDeleteButtonHtml==='function'&&orderDeleteButtonHtml(o))?`<button class="btn btn-g btn-sm" style="color:var(--red)" onclick="deleteStoreOrderUI('${o.id}')">${icOrDot('trash')} حذف الطلب</button>`:''}
+        ${next.length?`<select style="padding:6px 10px;font-size:12px" data-eh-change="setStoreOrderStatusFromDetail" data-a0="${o.id}" data-a1="${st}" data-a2="__THIS_VALUE__"><option value="">نقل الحالة إلى…</option>${next.map(function(n){return `<option value="${n}">${STORE_STATUS_LABEL[n]||n}</option>`;}).join('')}</select>`:''}
+        <select style="padding:6px 10px;font-size:12px" data-eh-change="setStoreOrderPaymentFromDetail" data-a0="${o.id}" data-a1="${pay}" data-a2="__THIS_VALUE__">${['cod_pending','cod_paid','cod_refused','cod_failed'].map(function(p){return `<option value="${p}"${p===pay?' selected':''}>${STORE_PAY_LABEL[p]}</option>`;}).join('')}</select>
+        <button class="btn btn-g btn-sm" data-eh-click="printStoreOrder" data-a0="${o.id}">${icOrDot('printer')} طباعة الفاتورة</button>
+        <button class="btn btn-g btn-sm" data-eh-click="printWaybill" data-a0="${o.id}">${icOrDot('truck')} بوليصة شحن</button>
+        ${(typeof whatsappUrlFor==='function'&&whatsappUrlFor(o))?`<button class="btn btn-g btn-sm" data-eh-click="orderWhatsApp" data-a0="${o.id}">${icOrDot('chat')} ${whatsappButtonLabel(o)}</button>`:''}
+        ${(typeof orderDeleteButtonHtml==='function'&&orderDeleteButtonHtml(o))?`<button class="btn btn-g btn-sm" style="color:var(--red)" data-eh-click="deleteStoreOrderUI" data-a0="${o.id}">${icOrDot('trash')} حذف الطلب</button>`:''}
       </div>
     </div>
     <table style="margin-top:12px"><thead><tr><th>المنتج</th><th>الكمية</th><th>السعر</th>${showCost?'<th>التكلفة</th>':''}<th>الإجمالي</th></tr></thead><tbody>${items||'<tr><td colspan="'+(showCost?5:4)+'">—</td></tr>'}</tbody></table>`);
@@ -683,7 +810,7 @@ function rStoreFeedback(){
       <div style="font-size:12px;color:var(--t3);margin:6px 0">${escHtml(f.email||'—')}${(f.phone||f.address)?' · '+escHtml(f.phone||f.address):''}${srcLbl}</div>
       <div style="font-size:13px;line-height:1.8;white-space:pre-wrap">${escHtml(f.message||'')}</div>
       <div style="display:flex;gap:8px;margin-top:12px">
-        <button class="btn btn-g btn-sm" onclick="deleteFeedbackCard('${f.id}')">${icOrDot('trash')} حذف (سبام)</button>
+        <button class="btn btn-g btn-sm" data-eh-click="deleteFeedbackCard" data-a0="${f.id}">${icOrDot('trash')} حذف (سبام)</button>
       </div>
     </div>`;
   }).join(''):es(icOrDot('chat'),'لا توجد رسائل');
@@ -796,12 +923,12 @@ function rIncompleteOrders(){
     const moot=draftMootByPhone[d.phone||''];
     const stt=d.status||'new';
     return`<tr>
-      <td style="font-weight:700">${escHtml(d.name||'(بدون اسم)')}<br><span style="font-weight:400;font-size:11px;color:var(--t3)" dir="ltr">${escHtml(d.phone||'')}</span>${d.phone2?`<br><span style="font-weight:400;font-size:11px;color:var(--t3)" dir="ltr">${escHtml(d.phone2)}</span>`:''}${moot?`<br><button class="btn btn-g btn-sm" style="font-size:10px;padding:2px 8px;margin-top:3px" onclick="showStoreOrderDetail('${moot}')" title="فتح الطلب">طلب قبل كده</button>`:''}</td>
+      <td style="font-weight:700">${escHtml(d.name||'(بدون اسم)')}<br><span style="font-weight:400;font-size:11px;color:var(--t3)" dir="ltr">${escHtml(d.phone||'')}</span>${d.phone2?`<br><span style="font-weight:400;font-size:11px;color:var(--t3)" dir="ltr">${escHtml(d.phone2)}</span>`:''}${moot?`<br><button class="btn btn-g btn-sm" style="font-size:10px;padding:2px 8px;margin-top:3px" data-eh-click="showStoreOrderDetail" data-a0="${moot}" title="فتح الطلب">طلب قبل كده</button>`:''}</td>
       <td style="font-size:12px">${cart}</td>
       <td><div style="font-size:12px;font-weight:700">${sc}٪</div><div style="height:6px;background:var(--bg3);border-radius:3px;overflow:hidden;margin-top:4px"><div style="height:100%;width:${sc}%;background:${sc>=75?'var(--grn)':(sc>=50?'var(--gold)':'var(--red)')}"></div></div></td>
       <td style="font-size:12px;color:var(--t3)">${fbDateStr(d.lastSyncAt||d.createdAt)}</td>
       <td><span class="ds ${stt==='converted'?'ds-ok':(stt==='dead'?'ds-bad':'ds-pend')}"><span class="ds-dot"></span>${DRAFT_STATUS_LABEL[stt]||stt}</span></td>
-      <td><div class="row-acts"><button class="ra view" onclick="showDraftDetail('${d.id}')" title="التفاصيل">${icOrDot('eye')}</button></div></td>
+      <td><div class="row-acts"><button class="ra view" data-eh-click="showDraftDetail" data-a0="${d.id}" title="التفاصيل">${icOrDot('eye')}</button></div></td>
     </tr>`;
   }).join(''):'<tr><td colspan="6">'+es(icOrDot('phone'),'لا توجد طلبات ناقصة')+'</td></tr>';
   // Moot badges: one query over the visible phones — did this customer
@@ -848,13 +975,13 @@ function showDraftDetail(id){
   const sc=draftScore(d);
   showInfoModal('طلب ناقص — '+(d.name||'(بدون اسم)'),
    `<div style="font-size:13px;line-height:1.9">
-      <div>الحالة: <span class="ds ${stt==='converted'?'ds-ok':(stt==='dead'?'ds-bad':'ds-pend')}"><span class="ds-dot"></span>${DRAFT_STATUS_LABEL[stt]||stt}</span>${d.orderId?` · طلب محوّل #${String(d.orderId).slice(-6)}`:''}${mootId?` · العميل طلب قبل كده من الموقع <button class="btn btn-g btn-sm" onclick="showStoreOrderDetail('${mootId}')" title="فتح الطلب">طلب #${String(mootId).slice(-6)}</button>`:''}</div>
+      <div>الحالة: <span class="ds ${stt==='converted'?'ds-ok':(stt==='dead'?'ds-bad':'ds-pend')}"><span class="ds-dot"></span>${DRAFT_STATUS_LABEL[stt]||stt}</span>${d.orderId?` · طلب محوّل #${String(d.orderId).slice(-6)}`:''}${mootId?` · العميل طلب قبل كده من الموقع <button class="btn btn-g btn-sm" data-eh-click="showStoreOrderDetail" data-a0="${mootId}" title="فتح الطلب">طلب #${String(mootId).slice(-6)}</button>`:''}</div>
       <div>اكتمال البيانات: <b>${sc}٪</b> · آخر تحديث: ${fbDateStr(d.lastSyncAt||d.createdAt)}</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
-        <button class="btn btn-g btn-sm" onclick="draftCall('${escHtml(d.phone||'')}')">اتصال</button>
-        <button class="btn btn-g btn-sm" onclick="draftWhatsApp('${escHtml(d.phone||'')}')">واتساب</button>
-        ${d.phone2?`<button class="btn btn-g btn-sm" onclick="draftCall('${escHtml(d.phone2)}')">اتصال (تاني)</button><button class="btn btn-g btn-sm" onclick="draftWhatsApp('${escHtml(d.phone2)}')">واتساب (تاني)</button>`:''}
-        <button class="btn btn-g btn-sm" onclick="showJourneyDialog('${d.sessionId||d.id}')">رحلة العميل في المتجر</button>
+        <button class="btn btn-g btn-sm" data-eh-click="draftCall" data-a0="${escHtml(d.phone||'')}">اتصال</button>
+        <button class="btn btn-g btn-sm" data-eh-click="draftWhatsApp" data-a0="${escHtml(d.phone||'')}">واتساب</button>
+        ${d.phone2?`<button class="btn btn-g btn-sm" data-eh-click="draftCall" data-a0="${escHtml(d.phone2)}">اتصال (تاني)</button><button class="btn btn-g btn-sm" data-eh-click="draftWhatsApp" data-a0="${escHtml(d.phone2)}">واتساب (تاني)</button>`:''}
+        <button class="btn btn-g btn-sm" data-eh-click="showJourneyDialog" data-a0="${d.sessionId||d.id}">رحلة العميل في المتجر</button>
       </div>
       <div class="fg">
         <div class="fgr"><label>الاسم</label><input id="drName" value="${escHtml(d.name||'')}"></div>
@@ -867,11 +994,11 @@ function showDraftDetail(id){
       <table style="margin-top:12px"><thead><tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr></thead><tbody>${lines||'<tr><td colspan="4">—</td></tr>'}</tbody></table>
       <div style="margin-top:8px">إجمالي السلة: <b>${curr(total)}</b> (السعر النهائي بيتأكد وقت التحويل — سعر الموقع وقتها + رسوم التوصيل)</div>
       <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
-        ${terminal?'':`<button class="btn btn-p" onclick="convertDraftFromDetail('${d.id}')">تحويل لطلب حقيقي</button>
-        <button class="btn btn-g" onclick="setDraftStatus('${d.id}','contacted')">تم الاتصال</button>
-        <button class="btn btn-g" onclick="setDraftStatus('${d.id}','no-answer')">مردش</button>
-        <button class="btn btn-g" onclick="markDraftDead('${d.id}')" style="color:var(--red)">إغلاق كملغاة</button>`}
-        <button class="btn btn-g" onclick="deleteDraftCard('${d.id}')" style="color:var(--red)">حذف</button>
+        ${terminal?'':`<button class="btn btn-p" data-eh-click="convertDraftFromDetail" data-a0="${d.id}">تحويل لطلب حقيقي</button>
+        <button class="btn btn-g" data-eh-click="setDraftStatus" data-a0="${d.id}" data-a1="contacted">تم الاتصال</button>
+        <button class="btn btn-g" data-eh-click="setDraftStatus" data-a0="${d.id}" data-a1="no-answer">مردش</button>
+        <button class="btn btn-g" data-eh-click="markDraftDead" data-a0="${d.id}" style="color:var(--red)">إغلاق كملغاة</button>`}
+        <button class="btn btn-g" data-eh-click="deleteDraftCard" data-a0="${d.id}" style="color:var(--red)">حذف</button>
       </div>
       ${terminal?'<div style="font-size:12px;color:var(--t3);margin-top:8px">الطلب ده اتقفل — مينفعش يتعدّل أو يتحوّل تاني.</div>':''}
     </div>`);
@@ -1074,8 +1201,9 @@ function printStoreOrder(id){
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
     <title>فاتورة طلب #${String(o.id||'').slice(-8)}</title>
     <style>body{margin:0;background:#fff}@media print{body{margin:0}}</style>
-    </head><body>${html}<script>window.onload=()=>{window.print()}<\/script></body></html>`);
+    </head><body>${html}</body></html>`);
   pw.document.close();
+  printWindowAfterLoad(pw);
 }
 
 // ════════════════════════════════════════
@@ -1098,7 +1226,7 @@ function printWaybill(id){
   showInfoModal('بوليصة شحن #'+d.orderNo,
     Waybill.waybillSheetHtml(d, true) +
     `<div style="display:flex;gap:8px;margin-top:6px;justify-content:center;flex-wrap:wrap">
-      <button class="btn btn-p" onclick="doPrintWaybill('${o.id}')">${icOrDot('printer')} طباعة البوليصة</button>
+      <button class="btn btn-p" data-eh-click="doPrintWaybill" data-a0="${o.id}">${icOrDot('printer')} طباعة البوليصة</button>
     </div>
     <div style="text-align:center;font-size:11px;color:var(--t3);margin-top:8px">اضغط على أي خانة بخط برتقالي متقطع عشان تعدّلها قبل الطباعة — العنوان والأرقام وشركة الشحن والملاحظات.</div>`);
 }
@@ -1132,6 +1260,7 @@ function doPrintWaybill(id){
   if(!pw){ toast('المتصفح منع نافذة الطباعة','err'); return; }
   pw.document.write(Waybill.waybillPrintDoc(d));
   pw.document.close();
+  printWindowAfterLoad(pw);
   $('mInfo').classList.add('hidden');
 }
 // ════════════════════════════════════════
@@ -1181,6 +1310,9 @@ App.orders = {
   setStoreOrderStatus,
   setStoreOrderPayment,
   reopenStoreOrder,
+  approveReturnRequestUI,
+  rejectReturnRequestUI,
+  withdrawReturnRequestUI,
   setStoreOrderStatusFromDetail,
   setStoreOrderPaymentFromDetail,
   showStoreOrderDetail,

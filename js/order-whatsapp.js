@@ -108,7 +108,7 @@ function orderWhatsAppButtonHtml(order) {
   var url = whatsappUrlFor(order);
   if (!url) return '';
   var id = String((order && order.id) || '');
-  return '<button class="ra view" onclick="orderWhatsApp(\'' + id + '\')" title="' + whatsappButtonLabel(order) + '">' + (typeof icOrDot === 'function' ? icOrDot('chat') : 'واتساب') + '</button>';
+  return '<button class="ra view" data-eh-click="orderWhatsApp" data-a0="' + id + '" title="' + whatsappButtonLabel(order) + '">' + (typeof icOrDot === 'function' ? icOrDot('chat') : 'واتساب') + '</button>';
 }
 
 function logWhatsappDiag(message) {

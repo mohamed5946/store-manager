@@ -329,8 +329,12 @@ function filterActLog(){
   renderActLogPage();
 }
 
-function renderActLogPage(){
-  const icons={'تسجيل دخول':'dot-g','تسجيل خروج':'dot-r','حفظ بيع':'cart','حذف بيع':'trash','حفظ شراء':'box','حذف شراء':'trash','حفظ منتج':'tag','حذف منتج':'trash','حفظ عميل':'user','حذف عميل':'trash','حفظ طلب':'truck','حفظ مرتجع':'undo','حفظ مصروف':'wallet','تغيير كلمة مرور':'key','إدارة مستخدمين':'users','تعديل سريع':'edit','إعادة تعيين كلمة مرور':'unlock'};
+// CSP migration (1.1.9 §7.0): the pager button used to assign
+// actLogPage inline — now a named function behind the delegated
+// dispatcher (data-eh-click="gotoActLogPage").
+function gotoActLogPage(i) { actLogPage = i; renderActLogPage(); }
+
+function renderActLogPage(){  const icons={'تسجيل دخول':'dot-g','تسجيل خروج':'dot-r','حفظ بيع':'cart','حذف بيع':'trash','حفظ شراء':'box','حذف شراء':'trash','حفظ منتج':'tag','حذف منتج':'trash','حفظ عميل':'user','حذف عميل':'trash','حفظ طلب':'truck','حفظ مرتجع':'undo','حفظ مصروف':'wallet','تغيير كلمة مرور':'key','إدارة مستخدمين':'users','تعديل سريع':'edit','إعادة تعيين كلمة مرور':'unlock'};
   const start=actLogPage*actLogPageSize;
   const page=actLogFiltered.slice(start,start+actLogPageSize);
   const tbl=$('actLogTable');
@@ -358,7 +362,7 @@ function renderActLogPage(){
   if(totalPages>1){
     pager+=`<span style="color:var(--t3);font-size:12px;align-self:center">${actLogFiltered.length} سجل</span>`;
     for(let i=0;i<totalPages;i++){
-      pager+=`<button class="btn ${i===actLogPage?'btn-p':'btn-g'} btn-sm" onclick="actLogPage=${i};renderActLogPage()">${i+1}</button>`;
+      pager+=`<button class="btn ${i===actLogPage?'btn-p':'btn-g'} btn-sm" data-eh-click="gotoActLogPage" data-a0="${i}" data-t0="num">${i+1}</button>`;
     }
   }
   $('actLogPager').innerHTML=pager;
@@ -443,7 +447,7 @@ function patchLoggers(){
 function quarantineBadgeHtml(){
   var n=(typeof getQuarantine==='function')?getQuarantine().length:0;
   if(!n) return '';
-  return '<button id="quarantineBadge" class="btn btn-g btn-sm" onclick="showQuarantine()" title="طلبات فاشلة في الإسقاط — اضغط للعرض">أخطاء الإسقاط: '+n+'</button>';
+  return '<button id="quarantineBadge" class="btn btn-g btn-sm" data-eh-click="showQuarantine" title="طلبات فاشلة في الإسقاط — اضغط للعرض">أخطاء الإسقاط: '+n+'</button>';
 }
 function renderQuarantineBadge(){
   var host=document.querySelector('#pg-dashboard .pg-hd');
@@ -456,7 +460,6 @@ function renderQuarantineBadge(){
   btn.className='btn btn-g btn-sm';
   btn.textContent='أخطاء الإسقاط: '+getQuarantine().length;
   btn.setAttribute('title','طلبات فاشلة في الإسقاط — اضغط للعرض');
-  btn.setAttribute('onclick','showQuarantine()');
   if(btn.addEventListener) btn.addEventListener('click',showQuarantine);
   host.appendChild(btn);
 }

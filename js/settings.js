@@ -25,7 +25,7 @@ const TRANSLATIONS={
     nav_admin_grp:'الإدارة',nav_settings:'الإعدادات',
     pg_dashboard:'لوحة التحكم',dash_sales7:'مبيعات آخر 7 أيام',dash_lowstock:'مخزون منخفض',
     dash_delivery_today:'حالة التوصيل اليوم',dash_delivery_rate:'نسبة التسليم الإجمالية',dash_recent_sales:'آخر المبيعات',
-    pg_inventory:'إدارة المنتجات',pg_inventory_sub:'المستودع وإدارة المخزون',
+    pg_inventory:'المنتجات',pg_inventory_sub:'المخزون ومنتجات الموقع في قايمة واحدة',
     pg_sales:'فواتير البيع',pg_sales_sub:'إدارة مبيعاتك اليومية',
     pg_purchases:'فواتير الشراء',pg_purchases_sub:'تتبع مشترياتك من الموردين',
     pg_customers:'إدارة العملاء',pg_suppliers:'إدارة الموردين',
@@ -35,7 +35,7 @@ const TRANSLATIONS={
     pg_expenses:'المصروفات',pg_settings:'الإعدادات',
     th_invoice:'رقم الفاتورة',th_customer:'العميل',th_date:'التاريخ',th_total:'الإجمالي',th_status:'الحالة',
     th_product:'المنتج',th_code:'الكود',th_category:'الفئة',th_buy_price:'سعر الشراء',th_sell_price:'سعر البيع',
-    th_stock:'المخزون',th_unit:'الوحدة',th_items:'الأصناف',th_notes:'ملاحظات',th_supplier:'المورد',
+    th_stock:'المخزون',th_unit:'الوحدة',th_avail:'المتاح',th_featured:'مميز',th_items:'الأصناف',th_notes:'ملاحظات',th_supplier:'المورد',
     th_name:'الاسم',th_phone:'الهاتف',th_email:'البريد',th_address:'العنوان',
     th_order_num:'رقم الطلب',th_ship_date:'تاريخ الشحن',th_due_date:'موعد التسليم',th_recv_date:'تاريخ الاستلام',
     th_value:'القيمة',th_reason:'السبب',th_delayed_to:'مؤجل إلى',th_num:'رقم',th_type:'النوع',th_party:'الجهة',
@@ -71,7 +71,7 @@ const TRANSLATIONS={
     nav_admin_grp:'Administration',nav_settings:'Settings',
     pg_dashboard:'Dashboard ',dash_sales7:'Sales – Last 7 Days',dash_lowstock:'Low Stock',
     dash_delivery_today:"Today's Deliveries",dash_delivery_rate:'Overall Delivery Rate',dash_recent_sales:'Recent Sales',
-    pg_inventory:' Product Management',pg_inventory_sub:'Warehouse & inventory control',
+    pg_inventory:'Products',pg_inventory_sub:'Local stock and website products in one list',
     pg_sales:' Sales Invoices',pg_sales_sub:'Manage your daily sales',
     pg_purchases:' Purchase Invoices',pg_purchases_sub:'Track purchases from suppliers',
     pg_customers:' Customer Management',pg_suppliers:' Supplier Management',
@@ -81,7 +81,7 @@ const TRANSLATIONS={
     pg_expenses:' Expenses',pg_settings:' Settings',
     th_invoice:'Invoice #',th_customer:'Customer',th_date:'Date',th_total:'Total',th_status:'Status',
     th_product:'Product',th_code:'Code',th_category:'Category',th_buy_price:'Buy Price',th_sell_price:'Sell Price',
-    th_stock:'Stock',th_unit:'Unit',th_items:'Items',th_notes:'Notes',th_supplier:'Supplier',
+    th_stock:'Stock',th_unit:'Unit',th_avail:'Available',th_featured:'Featured',th_items:'Items',th_notes:'Notes',th_supplier:'Supplier',
     th_name:'Name',th_phone:'Phone',th_email:'Email',th_address:'Address',
     th_order_num:'Order #',th_ship_date:'Ship Date',th_due_date:'Due Date',th_recv_date:'Received Date',
     th_value:'Value',th_reason:'Reason',th_delayed_to:'Delayed To',th_num:'#',th_type:'Type',th_party:'Party',
@@ -235,6 +235,139 @@ async function saveDeletionSettings(){
   }catch(e){ toast(e.message||'تعذر الحفظ','err'); }
 }
 
+// ── AI assistant settings (1.1.9 Item 6) ──
+// Owner-only key entry (D14): the key field + buttons are disabled
+// for non-owners. Everything goes through the main-process ipc
+// handlers — the key is never read back into the renderer, and the
+// usage line shows a last-4 fingerprint only.
+var aiSettingsWired = false;
+async function renderAiSettings(){
+  var card=$('aiSettingsCard'); if(!card) return;
+  var owner=false;
+  try{ owner=(typeof isOwner==='function')?isOwner():false; }catch(e){}
+  var lock=$('aiSettingsLocked');
+  if(lock) lock.style.display=owner?'none':'';
+  var keyInput=$('aiKeyInput');
+  if(keyInput) keyInput.disabled=!owner;
+  var verifyBtn=$('aiVerifyBtn');
+  if(verifyBtn) verifyBtn.disabled=!owner;
+  var clearBtn=$('aiClearBtn');
+  if(clearBtn) clearBtn.disabled=!owner;
+  // Goldfish M5: the enable/limit/persist controls are owner-only too.
+  // A non-owner toggling them used to flip the local mirror before the
+  // main verdict, and history could reach the disk in-session.
+  var enCtl=$('aiEnabled'); if(enCtl) enCtl.disabled=!owner;
+  var phCtl=$('aiPersistHistory'); if(phCtl) phCtl.disabled=!owner;
+  var liCtl=$('aiLimitInput'); if(liCtl) liCtl.disabled=!owner;
+  var lsCtl=$('aiLimitSave'); if(lsCtl) lsCtl.disabled=!owner;
+  if(!aiSettingsWired){
+    aiSettingsWired=true;
+    if(verifyBtn) verifyBtn.addEventListener('click',saveAiKey);
+    if(clearBtn) clearBtn.addEventListener('click',clearAiKey);
+    var limitSave=$('aiLimitSave');
+    if(limitSave) limitSave.addEventListener('click',saveAiLimit);
+    var en=$('aiEnabled');
+    if(en) en.addEventListener('change',saveAiFlags);
+    var ph=$('aiPersistHistory');
+    if(ph) ph.addEventListener('change',saveAiFlags);
+  }
+  try{
+    if(window.api&&typeof window.api.aiGetUsage==='function'){
+      var u=await window.api.aiGetUsage();
+      if(u&&u.ok!==false){
+        var en2=$('aiEnabled'); if(en2) en2.checked=!!u.enabled;
+        var ph2=$('aiPersistHistory'); if(ph2) ph2.checked=!!u.persistHistory;
+        var li=$('aiLimitInput'); if(li&&u.limit!=null) li.value=u.limit;
+        var ul=$('aiUsageLine');
+        if(ul) ul.textContent='الاستخدام النهاردة: '+(u.today||0)+' / '+(u.limit||50)
+          +(u.hasKey?' — المفتاح محفوظ'+(u.fingerprint?' (…'+u.fingerprint+')':''):' — مفيش مفتاح محفوظ');
+      }
+    }
+  }catch(e){}
+}
+function setAiSettingsStatus(msg){
+  var el=$('aiSettingsStatusLine');
+  if(el) el.textContent=msg||'';
+}
+async function aiIdToken(){
+  try{
+    if(typeof firebase!=='undefined'&&firebase.auth&&firebase.auth().currentUser){
+      return await firebase.auth().currentUser.getIdToken();
+    }
+  }catch(e){}
+  return null;
+}
+async function saveAiKey(){
+  var key=String((($('aiKeyInput')||{}).value||'')).trim();
+  if(!key){ setAiSettingsStatus('اكتب المفتاح الأول.'); return; }
+  setAiSettingsStatus('بيتحقق من المفتاح…');
+  try{
+    var idToken=await aiIdToken();
+    if(!idToken){ setAiSettingsStatus('لازم تكون مسجّل دخول الأول.'); return; }
+    var res=await window.api.aiSaveKey({candidateKey:key,idToken:idToken});
+    if(res&&res.ok){
+      $('aiKeyInput').value='';
+      await renderAiSettings();
+      setAiSettingsStatus('المفتاح اتحفظ واتحقق منه ✓');
+      if(typeof toast==='function') toast('مفتاح Gemini اتحفظ');
+    }else{
+      setAiSettingsStatus((res&&res.error)||'المفتاح مرفوض — اتأكد منه في AI Studio.');
+    }
+  }catch(e){ setAiSettingsStatus('تعذر التحقق — جرّب تاني.'); }
+}
+async function clearAiKey(){
+  try{
+    var idToken=await aiIdToken();
+    var payload={};
+    if(idToken) payload.idToken=idToken;
+    else if(window.StoreFB&&window.StoreFB.state&&window.StoreFB.state.user) payload.uid=window.StoreFB.state.user.uid;
+    var res=await window.api.aiClearKey(payload);
+    if(res&&res.ok){
+      await renderAiSettings();
+      setAiSettingsStatus('المفتاح اتمسح.');
+    }else{
+      setAiSettingsStatus((res&&res.error)||'تعذر مسح المفتاح.');
+    }
+  }catch(e){ setAiSettingsStatus('تعذر مسح المفتاح.'); }
+}
+async function saveAiFlags(){
+  var enabled=!!(($('aiEnabled')||{}).checked);
+  var persist=!!(($('aiPersistHistory')||{}).checked);
+  try{
+    var idToken=await aiIdToken();
+    if(!idToken){ setAiSettingsStatus('لازم تكون مسجّل دخول الأول.'); return; }
+    var res=await window.api.aiSetLimit({enabled:enabled,persistHistory:persist,idToken:idToken});
+    if(res&&res.ok){
+      // Goldfish M5: the renderer mirror flips ONLY after the main
+      // verdict — a non-owner refusal must not flip local state.
+      try{
+        localStorage.setItem('sb_ai_enabled',enabled?'1':'0');
+        localStorage.setItem('sb_ai_persist_history',persist?'1':'0');
+      }catch(e){}
+      setAiSettingsStatus('اتحفظ.');
+    }else{
+      setAiSettingsStatus((res&&res.error)||'تعذر الحفظ.');
+      // Revert the toggles to the main's persisted flags.
+      await renderAiSettings();
+    }
+  }catch(e){ setAiSettingsStatus('تعذر الحفظ.'); }
+}
+async function saveAiLimit(){
+  var v=parseInt((($('aiLimitInput')||{}).value||'50'),10);
+  if(isNaN(v)||v<1||v>500){ setAiSettingsStatus('الحد لازم يكون بين 1 و 500.'); return; }
+  try{
+    var idToken=await aiIdToken();
+    if(!idToken){ setAiSettingsStatus('لازم تكون مسجّل دخول الأول.'); return; }
+    var res=await window.api.aiSetLimit({dailyLimit:v,idToken:idToken});
+    if(res&&res.ok){
+      await renderAiSettings();
+      setAiSettingsStatus('الحد اتحفظ: '+v+' طلب في اليوم.');
+    }else{
+      setAiSettingsStatus((res&&res.error)||'تعذر الحفظ.');
+    }
+  }catch(e){ setAiSettingsStatus('تعذر الحفظ.'); }
+}
+
 // ── Owner quota view ──
 // Spark limits: 50,000 reads/day, 20,000 writes/day, 1 GiB storage.
 // Reads/writes are this device's client-observed counts (the
@@ -344,7 +477,7 @@ function renderDraftFunnel(){
     return dt&&dt.toISOString().split('T')[0]===today&&o.status!=='cancelled';
   }).length;
   const newDrafts=(storeDrafts||[]).filter(function(d){return (d.status||'new')==='new';}).length;
-  el.innerHTML=`<span>طلبات ناقصة جديدة: <b>${newDrafts}</b></span><span>ببيانات تواصل النهارده: <b>${withPhone}</b></span><span>طلبات حقيقية النهارده: <b>${ordersToday}</b></span><span style="color:var(--t3)">عدد زيارات الموقع بيظهر من Google Analytics بس — لازم محمد ينشئ خاصية GA4 ويلصق الـ ID في إعدادات الموقع الأول.</span><button class="btn btn-g btn-sm" onclick="openExternalOrCopy('https://analytics.google.com','رابط GA4')">افتح Google Analytics</button>`;
+  el.innerHTML=`<span>طلبات ناقصة جديدة: <b>${newDrafts}</b></span><span>ببيانات تواصل النهارده: <b>${withPhone}</b></span><span>طلبات حقيقية النهارده: <b>${ordersToday}</b></span><span style="color:var(--t3)">عدد زيارات الموقع بيظهر من Google Analytics بس — لازم محمد ينشئ خاصية GA4 ويلصق الـ ID في إعدادات الموقع الأول.</span><button class="btn btn-g btn-sm" data-eh-click="openExternalOrCopy" data-a0="https://analytics.google.com" data-a1="رابط GA4">افتح Google Analytics</button>`;
 }
 async function saveWhatsAppSettings(){
   const fb=window.StoreFB; if(!fb||!fb.state.connected){ toast('سجّل دخول المتجر الأول','err'); return; }
@@ -528,7 +661,7 @@ function renderMigrationSettings() {
     '<div style="font-size:12px;color:var(--t3);margin-bottom:12px">بندمج منتجات البرنامج المحلية في منتجات المتجر عشان صفحة المنتجات الموحدة يبقى ليها مصدر واحد. الأول بنعمل نسخة احتياطية من المخزنين المحليين، وبعدين بنفحص التعارضات (نفس المنتج بسعر أو مخزون مختلف) وتختار لكل واحد القيمة اللي تكمل.</div>' +
     '<div id="migrationStatus" style="font-size:13px;margin-bottom:12px">' + escHtml(status) + '</div>' +
     '<div id="migrationPlan"></div>' +
-    '<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p" onclick="runMigrationDryRun()">فحص الترحيل</button></div>' +
+    '<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p" data-eh-click="runMigrationDryRun">فحص الترحيل</button></div>' +
     '</div></div>';
 }
 
@@ -568,7 +701,7 @@ async function runMigrationDryRun() {
       'متطابقين أصلًا: <b>' + plan.alreadyInSync.length + '</b> · ' +
       'محلي بس: <b>' + plan.localOnly.length + '</b> · متجر بس: <b>' + plan.storeOnly.length + '</b></div>' +
       (plan.conflicts.length ? rows +
-        '<div style="margin-top:12px"><button class="btn btn-p" onclick="confirmMigrationChoices(readMigrationChoices())">تأكيد الاختيارات</button></div>'
+        '<div style="margin-top:12px"><button class="btn btn-p" data-eh-click="confirmMigrationChoices" data-a0="__CALL__:readMigrationChoices">تأكيد الاختيارات</button></div>'
         : '<div style="font-size:12px;color:var(--t3);margin-top:8px">مفيش تعارضات — كل المنتجات متطابقة أو موجودة في مخزن واحد بس.</div>');
   }
   try { window.__migrationPlan = plan; } catch (e) {}

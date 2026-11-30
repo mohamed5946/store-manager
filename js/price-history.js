@@ -134,6 +134,11 @@ function canSeeCostForHistory() {
   try { if (typeof canSeeCost === 'function') return canSeeCost(); } catch (e) {}
   return true;
 }
+// CSP migration (1.1.9 §7.0): the pager button used to assign
+// priceHistPage inline — now a named function behind the delegated
+// dispatcher (data-eh-click="gotoPriceHistoryPage").
+function gotoPriceHistoryPage(i) { priceHistPage = i; renderPriceHistoryPage(); }
+
 async function renderPriceHistoryPage() {
   var tbl = $('priceHistTable');
   if (!tbl) return;
@@ -187,7 +192,7 @@ async function renderPriceHistoryPage() {
     if (totalPages > 1) {
       html += '<span style="color:var(--t3);font-size:12px;align-self:center">' + priceHistTotal + ' سطر</span>';
       for (var i = 0; i < totalPages; i++) {
-        html += '<button class="btn ' + (i === priceHistPage ? 'btn-p' : 'btn-g') + ' btn-sm" onclick="priceHistPage=' + i + ';renderPriceHistoryPage()">' + (i + 1) + '</button>';
+        html += '<button class="btn ' + (i === priceHistPage ? 'btn-p' : 'btn-g') + ' btn-sm" data-eh-click="gotoPriceHistoryPage" data-a0="' + i + '" data-t0="num">' + (i + 1) + '</button>';
       }
     } else if (priceHistTotal) {
       html = '<span style="color:var(--t3);font-size:12px;align-self:center">' + priceHistTotal + ' سطر</span>';

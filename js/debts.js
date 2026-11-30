@@ -151,11 +151,22 @@ async function payDebtInvoice(kind, id, orderId) {
 
 function debtCallBtn(phone) {
   if (!phone) return '<button class="btn btn-g btn-sm" disabled title="مفيش تليفون مسجّل">اتصال</button>';
-  return '<button class="btn btn-g btn-sm" onclick="draftCall(\'' + String(phone).replace(/'/g, '') + '\')">اتصال</button>';
+  return '<button class="btn btn-g btn-sm" data-eh-click="draftCall" data-a0="' + String(phone).replace(/'/g, '') + '">اتصال</button>';
 }
 function debtWaBtn(phone) {
   if (!phone) return '<button class="btn btn-g btn-sm" disabled title="مفيش تليفون مسجّل">واتساب</button>';
-  return '<button class="btn btn-g btn-sm" onclick="draftWhatsApp(\'' + String(phone).replace(/'/g, '') + '\')">واتساب</button>';
+  return '<button class="btn btn-g btn-sm" data-eh-click="draftWhatsApp" data-a0="' + String(phone).replace(/'/g, '') + '">واتساب</button>';
+}
+
+// CSP migration (1.1.9 §7.0): the "view invoice" button used to run
+// nav('sales') + a setTimeout that filled the sales customer filter
+// from an inline onclick — now a named function behind the delegated
+// dispatcher (data-eh-click="showSaleInvoiceForCustomer").
+function showSaleInvoiceForCustomer(customerId) {
+  nav('sales');
+  setTimeout(function () {
+    if ($('sCustFilter')) { $('sCustFilter').value = customerId; rSales(); }
+  }, 100);
 }
 
 function rDebts() {
@@ -191,13 +202,13 @@ function rDebts() {
       var invRows = open ? g.invoices.map(function (inv) {
         var pend = inv.source === 'store' ? hasPendingPayment(inv.orderId) : null;
         var payCell = canCollect
-          ? '<div style="display:flex;gap:6px;align-items:center"><input type="number" id="debtPay_' + (inv.source === 'local' ? inv.id : inv.orderId) + '" value="' + inv.remaining + '" min="1" style="width:90px;padding:6px 8px"><button class="btn btn-p btn-sm" onclick="payDebtInvoice(\'' + inv.source + '\',\'' + inv.id + '\',\'' + inv.orderId + '\')">تم الدفع</button></div>'
+          ? '<div style="display:flex;gap:6px;align-items:center"><input type="number" id="debtPay_' + (inv.source === 'local' ? inv.id : inv.orderId) + '" value="' + inv.remaining + '" min="1" style="width:90px;padding:6px 8px"><button class="btn btn-p btn-sm" data-eh-click="payDebtInvoice" data-a0="' + inv.source + '" data-a1="' + inv.id + '" data-a2="' + inv.orderId + '">تم الدفع</button></div>'
           : '<span style="font-size:12px;color:var(--t3)" title="محتاج صلاحية تحصيل الديون">الدفع مقفول</span>';
         var viewCell = inv.source === 'store'
-          ? '<button class="btn btn-g btn-sm" onclick="showStoreOrderDetail(\'' + inv.sourceOrderId + '\')">عرض الطلب</button>'
-          : '<button class="btn btn-g btn-sm" onclick="nav(\'sales\');setTimeout(()=>{if($(\'sCustFilter\')){$(\'sCustFilter\').value=\'' + inv.customerId + '\';rSales();}},100)">عرض الفاتورة</button>';
+          ? '<button class="btn btn-g btn-sm" data-eh-click="showStoreOrderDetail" data-a0="' + inv.sourceOrderId + '">عرض الطلب</button>'
+          : '<button class="btn btn-g btn-sm" data-eh-click="showSaleInvoiceForCustomer" data-a0="' + inv.customerId + '">عرض الفاتورة</button>';
         var woCell = (inv.source === 'store' && isOwn)
-          ? '<div style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="text" id="woReason_' + inv.orderId + '" placeholder="سبب الشطب" style="width:110px;padding:6px 8px"><button class="btn btn-g btn-sm" onclick="writeOffDebtFromPage(\'' + inv.orderId + '\')">شطب</button></div>'
+          ? '<div style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="text" id="woReason_' + inv.orderId + '" placeholder="سبب الشطب" style="width:110px;padding:6px 8px"><button class="btn btn-g btn-sm" data-eh-click="writeOffDebtFromPage" data-a0="' + inv.orderId + '">شطب</button></div>'
           : '';
         return '<tr><td><span class="ci">#' + escHtml(String(inv.id || '').slice(-6)) + '</span>' + (inv.source === 'store' ? ' <span class="bx bx-b" style="font-size:9px">متجر</span>' : '') + '</td>'
           + '<td>' + (inv.date ? inv.date.slice(0, 10) : '—') + '</td>'
@@ -215,7 +226,7 @@ function rDebts() {
           + '<td class="mn-t mg">' + curr(w.total) + '</td><td class="mn-t mo2">' + curr(w.paid || 0) + '</td>'
           + '<td class="mn-t mr">' + curr(w.writtenOffAmount || 0) + '</td><td colspan="4" style="font-size:12px;color:var(--t3)">مشطوب — ' + (w.state === 'voided' ? 'ملغي' : 'شطب محلي، مش دين') + '</td></tr>';
       }).join('') : '';
-      return '<div class="cd" style="margin-bottom:12px"><div class="cd-hd" style="cursor:pointer" onclick="toggleDebtGroup(\'' + g.key.replace(/'/g, '') + '\')">'
+      return '<div class="cd" style="margin-bottom:12px"><div class="cd-hd" style="cursor:pointer" data-eh-click="toggleDebtGroup" data-a0="' + g.key.replace(/'/g, '') + '">'
         + '<div class="cd-t"><span style="font-weight:700">' + escHtml(g.name || 'نقدي') + '</span>'
         + (g.phone ? '<span style="font-size:12px;color:var(--t3);font-weight:400" dir="ltr">' + escHtml(g.phone) + '</span>' : '<span style="font-size:11px;color:var(--t3)">مفيش تليفون مسجّل</span>')
         + '</div>'
@@ -223,7 +234,7 @@ function rDebts() {
         + (g.overdueDays > 0 ? '<span class="bx bx-r">متأخر ' + g.overdueDays + ' يوم</span>' : '')
         + '<span class="mn-t mr" style="font-weight:700">' + curr(g.total) + '</span>'
         + '<span style="font-size:12px;color:var(--t3)">' + g.count + ' فاتورة</span>'
-        + '<span style="display:flex;gap:8px" onclick="event.stopPropagation()">' + debtCallBtn(g.phone) + debtWaBtn(g.phone) + '</span>'
+        + '<span style="display:flex;gap:8px" data-eh-click="__stopPropagation">' + debtCallBtn(g.phone) + debtWaBtn(g.phone) + '</span>'
         + '<span style="font-size:12px;color:var(--t3)">' + (open ? '▲' : '▼') + '</span>'
         + '</div></div>'
         + (open ? '<table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الإجمالي</th><th>المدفوع</th><th>المتبقي</th><th>التأخير</th><th>المزامنة</th><th>دفع</th><th></th></tr></thead><tbody>' + invRows + woRows + '</tbody></table>' : '')
@@ -242,7 +253,7 @@ function rDebts() {
       + pendRows.map(function (d) {
         var st = hasPendingPayment(d.orderId);
         return '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--br)"><span>#' + escHtml(String(d.orderId || '').slice(-6)) + ' — ' + escHtml(d.customerName || '') + ' · ' + curr(d.amountDue || 0) + '</span><span>'
-          + (st === 'failed' ? '<span class="bx bx-r">فشل المزامنة — ' + (typeof manualSync === 'function' ? '<button class="btn btn-g btn-sm" onclick="manualSync()">إعادة المحاولة</button>' : 'اضغط مزامنة') + '</span>' : '<span class="bx bx-o">بانتظار المزامنة</span>')
+          + (st === 'failed' ? '<span class="bx bx-r">فشل المزامنة — ' + (typeof manualSync === 'function' ? '<button class="btn btn-g btn-sm" data-eh-click="manualSync">إعادة المحاولة</button>' : 'اضغط مزامنة') + '</span>' : '<span class="bx bx-o">بانتظار المزامنة</span>')
           + '</span></div>';
       }).join('') + '</div></div>' : '';
   }

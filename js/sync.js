@@ -63,7 +63,10 @@ const OUTBOX_MAX_ATTEMPTS=3;        // push attempts per entry, then failed (kep
 const SETTINGS_DOC_IDS=['governorates','deletion','quota','activeTemplate','settings','homepage','design','waybill'];
 // D2: the outbox pushes order-status changes and role edits ONLY.
 // Manual sales stay local-only in 1.1.6 — no inventory-decrement push.
-const OUTBOX_KINDS=['order-status','order-payment','role-edit'];
+// 1.1.9 item 4: the four return-request kinds join the whitelist
+// (M7) — enqueueOutbox refuses any kind not listed here, so a
+// missing kind fails the request with a silent 'not-allowed'.
+const OUTBOX_KINDS=['order-status','order-payment','role-edit','return-request','return-approve','return-reject','return-withdraw'];
 
 let storeCache=null; // the in-memory snapshot (schema v1)
 let syncStatus={ lastSyncAt:null, lastError:null, partial:false, guardrailHit:false, readsToday:0, readsUsed:0, perCollection:{}, outbox:{pending:0,retrying:0,failed:0,total:0}, stale:true };
@@ -374,7 +377,7 @@ function syncBadgeHtml(st){
     lines.push('<span style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">آخر خطأ: '+syncEscHtml(msg)+'</span>');
   }
   if(!lines.length) return '';
-  return '<button id="syncBadge" class="btn btn-g btn-sm" onclick="manualSync()" title="اضغط للمزامنة">'+lines.join('<br>')+'</button>';
+  return '<button id="syncBadge" class="btn btn-g btn-sm" data-eh-click="manualSync" title="اضغط للمزامنة">'+lines.join('<br>')+'</button>';
 }
 function canRender(){ return (typeof $==='function')&&typeof document!=='undefined'&&!!document.querySelector; }
 // ---- Per-collection sync times ----
@@ -425,7 +428,6 @@ function renderSyncBadge(){
     btn.className='btn btn-g btn-sm';
     btn.textContent=html.replace(/<br\s*\/?>/gi,' · ').replace(/<[^>]*>/g,'');
     btn.setAttribute('title','اضغط للمزامنة');
-    btn.setAttribute('onclick','manualSync()');
     if(btn.addEventListener) btn.addEventListener('click',function(){ manualSync(); });
     host.appendChild(btn);
   }catch(e){}
@@ -443,7 +445,6 @@ function renderSyncButton(){
     btn.textContent='مزامنة';
     btn.disabled=syncInProgress;
     btn.setAttribute('title','مزامنة مع المتجر: إرسال التغييرات المعلقة ثم سحب أحدث البيانات');
-    btn.setAttribute('onclick','manualSync()');
     if(btn.addEventListener) btn.addEventListener('click',function(){ manualSync(); });
     host.appendChild(btn);
   }catch(e){}
@@ -533,6 +534,15 @@ async function loadCacheIntoState(){
   }
   snap=evictSnapshot(snap, Date.now()).snapshot;
   storeCache=snap;
+  // 1.1.9 item 4 (B1/N6/N7): drop stale direct-return entries —
+  // order-status entries with to === 'returned' in 'pending' state
+  // can never push any more (the factory rejects them outright),
+  // so they are cleaned idempotently at every boot / sign-in,
+  // BEFORE the first push. 'failed' entries stay: they may be real
+  // requests that failed for another reason (J11 — the rules were
+  // not deployed yet) and are retried by hand with retryOutbox.
+  // The cleanup is persisted so the entries never come back.
+  var _cleanedReturnEntries=cleanStaleReturnEntries();
   applySnapshotToState(snap);
   syncStatus.lastSyncAt=snap.lastSyncAt||null;
   syncStatus.lastError=snap.lastSyncError||null;
@@ -543,11 +553,45 @@ async function loadCacheIntoState(){
   renderSyncBadge();
   renderSyncButton();
   rerenderFromCache();
+  if(_cleanedReturnEntries.length){
+    try{ await persistCache(); }catch(e){}
+  }
   return snap;
+}
+// 1.1.9 item 4 (B1/N6): the stale-entry cleanup for loadCacheIntoState.
+// Returns the removed order ids (empty when nothing was stale).
+// Drops pending AND failed direct-return entries: updateOrderStatus
+// rejects to==='returned' unconditionally, so a failed entry's retry
+// can never succeed (Goldfish M1, re-review) — it would re-fail on
+// every retryOutbox and linger forever. The N6 retry rationale only
+// applies to the new return-request kind, which this never touches.
+function cleanStaleReturnEntries(){
+  if(!storeCache||!Array.isArray(storeCache.outbox)) return [];
+  var removed=[];
+  storeCache.outbox=storeCache.outbox.filter(function(e){
+    if(e&&e.kind==='order-status'&&e.to==='returned'&&(e.state==='pending'||e.state==='failed')){
+      removed.push(e.orderId||'');
+      return false;
+    }
+    return true;
+  });
+  if(removed.length){
+    var ids=removed.map(function(id){ return '#'+String(id||'').slice(-6); }).join('، ');
+    syncLog('outbox-cleanup','مسار الاسترجاع المباشر اتلغى — أعد الطلب من قايمة المرتجع ('+ids+')');
+    try{ if(typeof toast==='function') toast('مسار الاسترجاع المباشر اتلغى — أعد الطلب من قايمة المرتجع ('+ids+')'); }catch(e){}
+  }
+  return removed;
 }
 function applySnapshotToState(snap){
   var c=snap.collections||{};
   storeOrders=c.orders||[];
+  // 1.1.9 item 4 (M6): re-apply optimistic return-request flags
+  // from the outbox after every sync load. applySnapshotToState
+  // replaces storeOrders wholesale, which would silently drop the
+  // optimistic flag (at == null) of a request still waiting for
+  // its push — the J9 guarantee ("the pending order stays visible
+  // until a manual retry") needs this step, in this function.
+  reapplyOptimisticReturnFlags(snap);
   storeProducts=c.products||[];
   storeInventoryMap={};
   (c.inventory||[]).forEach(function(inv){
@@ -563,6 +607,32 @@ function applySnapshotToState(snap){
   storePointer=st.activeTemplate||{};
   if(st.activeTemplate&&st.activeTemplate.templateId) window._storeLiveTemplateId=st.activeTemplate.templateId;
   storeWebsiteSettings={ settings:st.settings||{}, homepage:st.homepage||{}, design:st.design||{} };
+}
+// 1.1.9 item 4 (M6): re-apply optimistic return-request flags
+// onto the freshly loaded orders, from return-request outbox
+// entries (pending, retrying or failed). The flag is rebuilt from
+// the entry itself ({by, byName, at: null, atLocal}) — the entry
+// carries the requester's identity and the local request date for
+// exactly this. State guard: an order that is no longer
+// 'delivered' never gets a pending badge (e.g. returned later by
+// a 1.1.8 client); a synced flag already on the order wins.
+function reapplyOptimisticReturnFlags(snap){
+  var outbox=(snap&&snap.outbox)||[];
+  if(!outbox.length||!storeOrders||!storeOrders.length) return;
+  outbox.forEach(function(entry){
+    if(!entry||entry.kind!=='return-request') return;
+    if(entry.state!=='pending'&&entry.state!=='retrying'&&entry.state!=='failed') return;
+    var o=null;
+    for(var i=0;i<storeOrders.length;i++){ if(storeOrders[i]&&storeOrders[i].id===entry.orderId){ o=storeOrders[i]; break; } }
+    if(!o) return;
+    if((o.status||'new')!=='delivered') return;
+    if(o.returnRequested) return;
+    o.returnRequested={ by:entry.by||null, byName:entry.byName||'', at:null, atLocal:entry.atLocal||entry.createdAt||null };
+    // Goldfish M6 (re-review): the entry carries the reason (orders.js
+    // stamps it when the user gave one) — copy it, or the pending row
+    // loses its reason text after any sync load until the push lands.
+    if(entry.reason) o.returnRequested.reason=entry.reason;
+  });
 }
 function rerenderFromCache(){
   if(!canRender()) return;
@@ -634,10 +704,11 @@ function pushOne(fb, entry){
   if(entry.kind==='order-status'){
     // The factory reads `from` off the passed order and no-ops when
     // from === to — so the push carries the PRE-change status recorded
-    // at enqueue time, never the optimistic cached value. Return
-    // fields ride along when present; old entries without them push
-    // exactly as before.
-    return fb.updateOrderStatus({ id:entry.orderId, status:entry.from||'new' }, entry.to, { returnReason: entry.returnReason, returnOverride: entry.returnOverride });
+    // at enqueue time, never the optimistic cached value. No opts:
+    // updateOrderStatus only reads opts.cancelReason, and these
+    // entries never carry it (Goldfish N3 — the old returnReason /
+    // returnOverride forwards were dead).
+    return fb.updateOrderStatus({ id:entry.orderId, status:entry.from||'new' }, entry.to);
   }
   if(entry.kind==='order-payment'){
     return fb.updateOrderPaymentStatus({ id:entry.orderId, paymentStatus:entry.from||'cod_pending' }, entry.to);
@@ -650,6 +721,41 @@ function pushOne(fb, entry){
     // write — name/email travel with role + picks, never separately.
     return fb.updateAdminRole(entry.uid, entry.role, entry.pages, entry.actions, { name: entry.name, email: entry.email });
   }
+  // 1.1.9 item 4: the return-request kinds. The factory functions
+  // take the FULL cached order (M3) — the factory never reads the
+  // outbox or storeOrders itself. Approve is the exception: it
+  // reads a FRESH snapshot inside its transaction and ignores
+  // everything but the id (D5), so a stale cache can never decide
+  // it. Approve must never ride kind 'order-status' (B-N1): that
+  // path has no pending-flag check and computes lateness from
+  // deliveredAt — exactly the race D7 exists to close.
+  if(entry.kind==='return-request'||entry.kind==='return-reject'||entry.kind==='return-withdraw'){
+    var cached=null;
+    (storeOrders||[]).forEach(function(x){ if(x&&x.id===entry.orderId) cached=x; });
+    if(!cached) return Promise.reject(new Error('الطلب مش موجود في النسخة المحفوظة'));
+    if(entry.kind==='return-request'){
+      if(typeof fb.requestStoreReturn!=='function'){
+        return Promise.reject(new Error('return-request has no pusher yet'));
+      }
+      return fb.requestStoreReturn(cached, { reason: entry.reason, by: entry.by, byName: entry.byName, atLocal: entry.atLocal });
+    }
+    if(entry.kind==='return-reject'){
+      if(typeof fb.rejectStoreReturn!=='function'){
+        return Promise.reject(new Error('return-reject has no pusher yet'));
+      }
+      return fb.rejectStoreReturn(cached, { reason: entry.reason });
+    }
+    if(typeof fb.withdrawStoreReturn!=='function'){
+      return Promise.reject(new Error('return-withdraw has no pusher yet'));
+    }
+    return fb.withdrawStoreReturn(cached);
+  }
+  if(entry.kind==='return-approve'){
+    if(typeof fb.approveStoreReturn!=='function'){
+      return Promise.reject(new Error('return-approve has no pusher yet'));
+    }
+    return fb.approveStoreReturn({ id: entry.orderId });
+  }
   return Promise.reject(new Error('unknown outbox kind: '+entry.kind));
 }
 function defaultSleep(ms){
@@ -661,6 +767,25 @@ async function pushOutbox(fb, snap, opts){
   var pushed=0, failed=0;
   for(var i=0;i<queue.length;i++){
     var entry=queue[i];
+    // 1.1.9 item 4 (§7.3d): one pending request per order — a
+    // second return-request for the same order, queued behind an
+    // earlier pending/retrying one, is a duplicate: drop it from
+    // the outbox and log it (never a push, never a failure). The
+    // "behind the current entry" order is load-bearing: without
+    // it the FIRST entry would see the second one behind it and
+    // drop itself.
+    if(entry.kind==='return-request'){
+      var _dup=false;
+      for(var j=0;j<i;j++){
+        var _e=queue[j];
+        if(_e&&_e.kind==='return-request'&&_e.orderId===entry.orderId&&(_e.state==='pending'||_e.state==='retrying')){ _dup=true; break; }
+      }
+      if(_dup){
+        snap.outbox=snap.outbox.filter(function(e){ return e!==entry; });
+        syncLog('outbox-duplicate','return-request '+(entry.orderId||'')+' dropped as a duplicate of an earlier pending request');
+        continue;
+      }
+    }
     var ok=false, lastErr=null;
     while(entry.attempts<OUTBOX_MAX_ATTEMPTS&&!ok){
       try{ await pushOne(fb, entry); ok=true; }
@@ -1105,12 +1230,18 @@ function initStoreFirebase(){
   // Offline-first: the cache loads even before (or without) sign-in,
   // so the app serves the last snapshot with a stale badge instead of
   // an empty screen. The cache load issues zero Firestore reads.
-  loadCacheIntoState();
-  if(!window.StoreFB){ renderStoreConnection(); return null; }
+  // 1.1.9 item 4 (N7): the load is AWAITED before the first sync
+  // can run — the stale-entry cleanup inside loadCacheIntoState
+  // must finish before any push, or a very fast sync press could
+  // push a stale direct-return entry first. A load failure never
+  // blocks the StoreFB init (the old fire-and-forget behavior).
+  var loadP=loadCacheIntoState();
+  loadP=loadP.catch(function(e){ try{ console.warn('cache load failed', e); }catch(_){} return null; });
+  if(!window.StoreFB){ renderStoreConnection(); return loadP.then(function(){ return null; }); }
   if(storeFbStarted) return storeFbInitPromise;
   storeFbStarted=true;
   window.StoreFB.onStateChange(onStoreStateChange);
-  storeFbInitPromise=window.StoreFB.init().catch(function(e){ console.warn('store init failed', e); });
+  storeFbInitPromise=loadP.then(function(){ return window.StoreFB.init(); }).catch(function(e){ console.warn('store init failed', e); });
   return storeFbInitPromise;
 }
 
@@ -1317,7 +1448,7 @@ async function checkOrphanOrders(){
           <div style="font-weight:700">#${escHtml(String(o.id||'').slice(-6))} — ${escHtml(c.name||'-')}</div>
           <div style="font-size:12px;color:var(--t3)">${curr(o.amountDue!=null?o.amountDue:(o.total||0))} · ${fbDateStr(o.createdAt)}</div>
         </div>
-        <button class="btn btn-p btn-sm" onclick="repairOrphanOrderRow('${escHtml(o.id)}',this)">إصلاح القيد</button>
+        <button class="btn btn-p btn-sm" data-eh-click="repairOrphanOrderRow" data-a0="${escHtml(o.id)}" data-a1="__THIS__">إصلاح القيد</button>
       </div>`;
     }).join(''):'';
   }catch(e){

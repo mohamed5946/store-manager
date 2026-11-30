@@ -72,16 +72,16 @@ function rDash(){
   // the same way, so it is not a dead button.
   const showCost = canSeeCost();
   const _netCard = showCost
-    ? `<div class="sc ${pr>=0?'co':'cr'}" onclick="nav('profits')" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v ${pr>=0?'mo2':'mr'}" data-count="${Math.abs(pr)}" data-prefix="${pr<0?'-':''}" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_net_profit')}</div><div class="sc-bar"></div></div>`
-    : `<div class="sc" onclick="nav('profits')" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v">—</div><div class="sc-l">${t('stat_net_profit')}</div><div class="sc-bar"></div></div>`;
+    ? `<div class="sc ${pr>=0?'co':'cr'}" data-eh-click="nav" data-a0="profits" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v ${pr>=0?'mo2':'mr'}" data-count="${Math.abs(pr)}" data-prefix="${pr<0?'-':''}" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_net_profit')}</div><div class="sc-bar"></div></div>`
+    : `<div class="sc" data-eh-click="nav" data-a0="profits" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v">—</div><div class="sc-l">${t('stat_net_profit')}</div><div class="sc-bar"></div></div>`;
   $('dStats').innerHTML=`
-    <div class="sc cb" onclick="nav('sales')" style="cursor:pointer"><div class="sc-iw">${icOrDot('cart')}</div><div class="sc-v" data-count="${ts}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_collected_today')}</div>${creditToday>0?`<div class="sc-cmp dn">آجل اليوم: ${curr(creditToday)}</div>`:''}<div class="sc-bar"></div></div>
-    <div class="sc cg" onclick="nav('sales')" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v" data-count="${rev}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_total_rev')}</div><div class="sc-cmp ${cRev.cls}">${cRev.arrow} ${cRev.pct}% vs 30 ${isArabic?'يوم سابق':'days ago'}</div><div class="sc-bar"></div></div>
+    <div class="sc cb" data-eh-click="nav" data-a0="sales" style="cursor:pointer"><div class="sc-iw">${icOrDot('cart')}</div><div class="sc-v" data-count="${ts}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_collected_today')}</div>${creditToday>0?`<div class="sc-cmp dn">آجل اليوم: ${curr(creditToday)}</div>`:''}<div class="sc-bar"></div></div>
+    <div class="sc cg" data-eh-click="nav" data-a0="sales" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v" data-count="${rev}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_total_rev')}</div><div class="sc-cmp ${cRev.cls}">${cRev.arrow} ${cRev.pct}% vs 30 ${isArabic?'يوم سابق':'days ago'}</div><div class="sc-bar"></div></div>
     ${_netCard}
-    <div class="sc ${totalDebt>0?'cr':'cg'}" onclick="nav('debts')" style="cursor:pointer"><div class="sc-iw">${icOrDot('dot-r')}</div><div class="sc-v ${totalDebt>0?'mr':'mg'}" data-count="${totalDebt}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">الديون المستحقة</div>${totalDebt>0?`<div class="sc-cmp dn">${debtCount} فاتورة آجلة</div>`:''}<div class="sc-bar"></div></div>
-    <div class="sc cp" onclick="nav('inventory')" style="cursor:pointer"><div class="sc-iw">${icOrDot('box')}</div><div class="sc-v" data-count="${feed.products.length}" data-prefix="" data-suffix="">0</div><div class="sc-l">${t('stat_products')}</div><div class="sc-bar"></div></div>
-    <div class="sc ${late>0?'cr':'cg'}" onclick="nav('orders')" style="cursor:pointer"><div class="sc-iw">${icOrDot('truck')}</div><div class="sc-v ${late>0?'mr':'mg'}" data-count="${late}" data-prefix="" data-suffix="${late>0?' '+t('stat_late'):' '+t('stat_updated')}">0</div><div class="sc-l">${t('stat_delivery')}</div><div class="sc-bar"></div></div>
-    <div class="sc cn" onclick="nav('customers')" style="cursor:pointer"><div class="sc-iw">${icOrDot('users')}</div><div class="sc-v" data-count="${feed.customers.length+cancelledStoreCustomers().length}" data-prefix="" data-suffix="">0</div><div class="sc-l">${t('stat_customers')}</div><div class="sc-bar"></div></div>`;
+    <div class="sc ${totalDebt>0?'cr':'cg'}" data-eh-click="nav" data-a0="debts" style="cursor:pointer"><div class="sc-iw">${icOrDot('dot-r')}</div><div class="sc-v ${totalDebt>0?'mr':'mg'}" data-count="${totalDebt}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">الديون المستحقة</div>${totalDebt>0?`<div class="sc-cmp dn">${debtCount} فاتورة آجلة</div>`:''}<div class="sc-bar"></div></div>
+    <div class="sc cp" data-eh-click="nav" data-a0="inventory" style="cursor:pointer"><div class="sc-iw">${icOrDot('box')}</div><div class="sc-v" data-count="${feed.products.length}" data-prefix="" data-suffix="">0</div><div class="sc-l">${t('stat_products')}</div><div class="sc-bar"></div></div>
+    <div class="sc ${late>0?'cr':'cg'}" data-eh-click="nav" data-a0="orders" style="cursor:pointer"><div class="sc-iw">${icOrDot('truck')}</div><div class="sc-v ${late>0?'mr':'mg'}" data-count="${late}" data-prefix="" data-suffix="${late>0?' '+t('stat_late'):' '+t('stat_updated')}">0</div><div class="sc-l">${t('stat_delivery')}</div><div class="sc-bar"></div></div>
+    <div class="sc cn" data-eh-click="nav" data-a0="customers" style="cursor:pointer"><div class="sc-iw">${icOrDot('users')}</div><div class="sc-v" data-count="${feed.customers.length+cancelledStoreCustomers().length}" data-prefix="" data-suffix="">0</div><div class="sc-l">${t('stat_customers')}</div><div class="sc-bar"></div></div>`;
   // animate counters
   animateCounters();
   $('lsList').innerHTML=ls.length?ls.map(p=>`<div class="ls-i"><div class="ls-n"><span class="sd sd-r"></span>${p.name}</div><span class="bx bx-r">${p.stock||0} ${p.unit||t('unit_piece')}</span></div>`).join(''):es(icOrDot('check'),t('stock_ok'));
@@ -256,17 +256,17 @@ function rSales(){
         <td class="mn-t mg">${curr(s.total)}</td>
         <td>${payLbl[ps]||payLbl.pending}</td>
         <td style="color:var(--t2)">طلب متجر ${s.status||''}</td>
-        <td><div class="row-acts"><button class="ra view" onclick="showStoreOrderDetail('${s.sourceOrderId}')" title="عرض الطلب">${icOrDot('eye')}</button><button class="ra view" onclick="printStoreOrder('${s.sourceOrderId}')" title="طباعة">${icOrDot('printer')}</button></div></td>
+        <td><div class="row-acts"><button class="ra view" data-eh-click="showStoreOrderDetail" data-a0="${s.sourceOrderId}" title="عرض الطلب">${icOrDot('eye')}</button><button class="ra view" data-eh-click="printStoreOrder" data-a0="${s.sourceOrderId}" title="طباعة">${icOrDot('printer')}</button></div></td>
       </tr>`;
     }
     const c=customers.find(x=>x.id===s.customerId);const ps=s.payStatus||'paid';return`<tr>
     <td><span class="ci">${getInvDisplay(s.id,s.invNum)}</span></td>
-    <td style="font-weight:600;cursor:pointer" onclick="openCustHistory('${s.customerId}')" title="تاريخ العميل">${c?.name||s.customerName||'نقدي'}</td>
+    <td style="font-weight:600;cursor:pointer" data-eh-click="openCustHistory" data-a0="${s.customerId}" title="تاريخ العميل">${c?.name||s.customerName||'نقدي'}</td>
     <td>${fdt(s.date)}</td><td>${s.items?.length||0} صنف</td>
     <td class="mn-t mg">${curr(s.total)}${ps==='partial'?'<div style="font-size:10px;color:var(--t3)">مدفوع:'+curr(s.partialAmt||0)+'</div>':''}</td>
     <td>${payLbl[ps]||payLbl.paid}</td>
     <td style="color:var(--t2)">${s.notes||'-'}</td>
-    <td><div class="row-acts"><button class="ra edit" onclick="editSale('${s.id}')" title="تعديل">${icOrDot('edit')}</button><button class="ra del" onclick="delSale('${s.id}')" title="حذف">${icOrDot('trash')}</button><button class="ra view" onclick="printInvoice('${s.id}','sale')" title="طباعة">${icOrDot('printer')}</button></div></td>
+    <td><div class="row-acts"><button class="ra edit" data-eh-click="editSale" data-a0="${s.id}" title="تعديل">${icOrDot('edit')}</button><button class="ra del" data-eh-click="delSale" data-a0="${s.id}" title="حذف">${icOrDot('trash')}</button><button class="ra view" data-eh-click="printInvoice" data-a0="${s.id}" data-a1="sale" title="طباعة">${icOrDot('printer')}</button></div></td>
   </tr>`;}).join(''):'<tr><td colspan="8">'+es(icOrDot('cart'),'لا توجد مبيعات')+'</td></tr>')
   +`<tr style="background:var(--bg2);font-weight:700"><td colspan="4" style="padding:10px 14px;color:var(--t2)">الإجمالي (${l.length} فاتورة)</td><td class="mn-t mg" style="padding:10px 14px">${curr(grandTotal)}</td><td colspan="3"></td></tr>`;
 }
@@ -294,13 +294,13 @@ function editSale(id){
 function addSI(item=null){
   const d=document.createElement('div');d.className='iv-row';
   d.innerHTML=`<div style="position:relative;flex:2">
-    <select class="sp" onchange="fSP(this)" style="width:100%">${products.map(p=>`<option value="${p.id}" data-pr="${p.price}" data-stock="${p.stock||0}" data-unit="${p.unit||''}">${p.name}</option>`).join('')}</select>
+    <select class="sp" data-eh-change="fSP" data-a0="__THIS__" style="width:100%">${products.map(p=>`<option value="${p.id}" data-pr="${p.price}" data-stock="${p.stock||0}" data-unit="${p.unit||''}">${p.name}</option>`).join('')}</select>
     <span class="stock-badge" style="position:absolute;left:4px;top:50%;transform:translateY(-50%);font-size:10px;padding:1px 5px;border-radius:6px;pointer-events:none;background:var(--bg3);color:var(--t2)"></span>
   </div>
-  <input type="number" class="sq" value="${item?.qty||1}" min="1" oninput="updST();chkStock(this)">
-  <input type="number" class="spr" step="0.01" oninput="updST()" value="${item?.unitPrice||products[0]?.price||0}">
+  <input type="number" class="sq" value="${item?.qty||1}" min="1" data-eh-input="updST" data-also="chkStock" data-also-a0="__THIS__">
+  <input type="number" class="spr" step="0.01" data-eh-input="updST" value="${item?.unitPrice||products[0]?.price||0}">
   <div class="iv-tot st">0.00</div>
-  <button class="ra del" style="width:30px;height:30px" onclick="this.parentElement.remove();updST()">${icOrDot('x')}</button>`;
+  <button class="ra del" style="width:30px;height:30px" data-eh-click="updST" data-rm-parent="1">${icOrDot('x')}</button>`;
   $('sItems').appendChild(d);
   if(item){d.querySelector('.sp').value=item.productId||'';}
   updStockBadge(d.querySelector('.sp'));
@@ -415,7 +415,7 @@ function rPurchs(){
     <td>${fdt(p.date)}</td><td>${p.items?.length||0} صنف</td>
     <td class="mn-t mr">${curr(p.total)}</td>
     <td style="color:var(--t2)">${p.notes||'-'}</td>
-    <td><div class="row-acts"><button class="ra edit" onclick="editPurch('${p.id}')" title="تعديل">${icOrDot('edit')}</button><button class="ra del" onclick="delPurch('${p.id}')" title="حذف">${icOrDot('trash')}</button><button class="ra view" onclick="printPurchInvoice('${p.id}')" title="طباعة">${icOrDot('printer')}</button></div></td>
+    <td><div class="row-acts"><button class="ra edit" data-eh-click="editPurch" data-a0="${p.id}" title="تعديل">${icOrDot('edit')}</button><button class="ra del" data-eh-click="delPurch" data-a0="${p.id}" title="حذف">${icOrDot('trash')}</button><button class="ra view" data-eh-click="printPurchInvoice" data-a0="${p.id}" title="طباعة">${icOrDot('printer')}</button></div></td>
   </tr>`;}).join(''):'<tr><td colspan="7">'+es(icOrDot('box'),'لا توجد مشتريات')+'</td></tr>')
   +`<tr style="background:var(--bg2);font-weight:700"><td colspan="4" style="padding:10px 14px;color:var(--t2)">الإجمالي (${l.length} فاتورة)</td><td class="mn-t mr" style="padding:10px 14px">${curr(pGrandTotal)}</td><td colspan="2"></td></tr>`;
 }
@@ -453,7 +453,7 @@ function addPI(item=null){
   const prod=products.find(p=>p.id===pid);
   const lastCost=(typeof lastUnitCostForProduct==='function')?lastUnitCostForProduct(pid,purchases):null;
   const unitCost=item?.unitCost??(lastCost!=null?lastCost:(prod?.costPrice||0));
-  const d=document.createElement('div');d.className='iv-row';d.innerHTML=`<select class="pp" onchange="updPIPrice(this)">${products.map(p=>`<option value="${p.id}">${p.name}</option>`).join('')}</select><input type="number" class="pq" value="${item?.qty||1}" min="1" oninput="updPT()"><input type="number" class="pcs" step="0.01" oninput="updPT()" value="${unitCost}"><div class="iv-tot pt">0.00</div><button class="ra del" style="width:30px;height:30px" onclick="this.parentElement.remove();updPT()">${icOrDot('x')}</button>`;$('puItems').appendChild(d);if(item)d.querySelector('.pp').value=item.productId||'';updPT();if(window.Menus&&window.Menus.enhanceSelect)window.Menus.enhanceSelect(d.querySelector('.pp'));}
+  const d=document.createElement('div');d.className='iv-row';d.innerHTML=`<select class="pp" data-eh-change="updPIPrice" data-a0="__THIS__">${products.map(p=>`<option value="${p.id}">${p.name}</option>`).join('')}</select><input type="number" class="pq" value="${item?.qty||1}" min="1" data-eh-input="updPT"><input type="number" class="pcs" step="0.01" data-eh-input="updPT" value="${unitCost}"><div class="iv-tot pt">0.00</div><button class="ra del" style="width:30px;height:30px" data-eh-click="updPT" data-rm-parent="1">${icOrDot('x')}</button>`;$('puItems').appendChild(d);if(item)d.querySelector('.pp').value=item.productId||'';updPT();if(window.Menus&&window.Menus.enhanceSelect)window.Menus.enhanceSelect(d.querySelector('.pp'));}
 // 1.1.8 item 18: switching the product on a filled row re-derives
 // the unit cost from the newly chosen product — the old product's
 // price must not survive the switch.
@@ -517,7 +517,7 @@ async function delPurch(id){
 function rSups(){
   const q=($('supSearch')?.value||'').toLowerCase();
   const list=suppliers.filter(s=>!q||s.name?.toLowerCase().includes(q)||s.phone?.includes(q)||s.email?.toLowerCase().includes(q));
-  $('spList').innerHTML=list.length?list.map((s,i)=>`<tr><td class="ci">${i+1}</td><td style="font-weight:700;cursor:pointer" onclick="openSupHistory('${s.id}')" title="عرض التاريخ">${s.name}</td><td>${s.phone||'-'}</td><td>${s.email||'-'}</td><td>${s.address||'-'}</td><td><div class="row-acts"><button class="ra view" onclick="openSupHistory('${s.id}')" title="التاريخ">${icOrDot('list')}</button><button class="ra edit" onclick="editSup('${s.id}')">${icOrDot('edit')}</button><button class="ra del" onclick="delSup('${s.id}')">${icOrDot('trash')}</button></div></td></tr>`).join(''):'<tr><td colspan="6">'+es(icOrDot('factory'),q?'لا توجد نتائج':'لا يوجد موردون بعد')+'</td></tr>';
+  $('spList').innerHTML=list.length?list.map((s,i)=>`<tr><td class="ci">${i+1}</td><td style="font-weight:700;cursor:pointer" data-eh-click="openSupHistory" data-a0="${s.id}" title="عرض التاريخ">${s.name}</td><td>${s.phone||'-'}</td><td>${s.email||'-'}</td><td>${s.address||'-'}</td><td><div class="row-acts"><button class="ra view" data-eh-click="openSupHistory" data-a0="${s.id}" title="التاريخ">${icOrDot('list')}</button><button class="ra edit" data-eh-click="editSup" data-a0="${s.id}">${icOrDot('edit')}</button><button class="ra del" data-eh-click="delSup" data-a0="${s.id}">${icOrDot('trash')}</button></div></td></tr>`).join(''):'<tr><td colspan="6">'+es(icOrDot('factory'),q?'لا توجد نتائج':'لا يوجد موردون بعد')+'</td></tr>';
 }
 function openSupM(){['spId','spNm','spPh','spEm','spAd','spNt'].forEach(id=>$(id).value='');$('mSupT').textContent='إضافة مورد';$('mSup').classList.remove('hidden');}
 function editSup(id){const s=suppliers.find(x=>x.id===id);if(!s)return;$('spId').value=s.id;$('spNm').value=s.name||'';$('spPh').value=s.phone||'';$('spEm').value=s.email||'';$('spAd').value=s.address||'';$('spNt').value=s.notes||'';$('mSupT').textContent='تعديل المورد';$('mSup').classList.remove('hidden');}
@@ -579,18 +579,52 @@ function rRets(){
   // newest event first; a returned order is terminal so its row has
   // no status select (ORDER_TRANSITIONS['returned'] is empty).
   const retRows=storeOrders.filter(function(o){return (o.status||'new')==='returned';});
+  // 1.1.9 item 4: the "pending approval" section on top — delivered
+  // orders carrying a returnRequested flag (synced or optimistic),
+  // oldest request first. The approve/reject/withdraw buttons are
+  // drawn only for the roles that may use them — never a dead
+  // disabled button (canApproveReturn / canWithdrawReturn).
+  // Goldfish B1: sort by the REQUEST date (flag.at, fallback
+  // atLocal), not the order creation date — the queue surfaces stale
+  // requests, and the "معلّق من N يوم" badge counts from the request.
+  // Goldfish M1: only delivered orders can carry a pending request
+  // (draft D3); a stale flag on a returned order (e.g. a 1.1.8 client
+  // direct-returned it mid-rollout) must not render a row that can
+  // never clear — same guard as reapplyOptimisticReturnFlags (sync.js).
+  function pendingReqDate(o){
+    var f=(o&&o.returnRequested)||{};
+    var d=(typeof parseRequestDate==='function')?(parseRequestDate(f.at)||parseRequestDate(f.atLocal)):null;
+    return d?d.getTime():0;
+  }
+  const pendingRows=(typeof isReturnPending==='function'?storeOrders.filter(function(o){return isReturnPending(o)&&((o.status||'new')==='delivered');}):[]).sort(function(a,b){
+    return pendingReqDate(a)-pendingReqDate(b);
+  });
+  const pendingHtml=pendingRows.length?('<tr><td colspan="7" style="font-weight:800;padding:10px 8px 4px">بانتظار الموافقة ('+pendingRows.length+')</td></tr>'+pendingRows.map(function(o){
+    var age=(typeof returnPendingAgeDays==='function')?returnPendingAgeDays(o):null;
+    var ageTxt=(age!=null&&age>3)?'معلّق من '+age+' يوم':'طلب استرجاع معلّق';
+    var canAppr=(typeof canApproveReturn==='function')?canApproveReturn():false;
+    var canWd=(typeof canWithdrawReturn==='function')?canWithdrawReturn(o):false;
+    var flag=(o.returnRequested||{});
+    return`<tr><td><span class="ci">#${String(o.id||'').slice(-6)}</span></td><td><span class="bx bx-o">بانتظار الموافقة</span></td><td style="font-weight:600">${storeCust(o).name||'-'}${flag.byName?'<br><span style="font-weight:400;font-size:11px;color:var(--t3)">طلبه: '+flag.byName+'</span>':''}</td><td>${fbDateStr(o.createdAt)}</td><td class="mn-t mo2">${curr(o.total||0)}</td><td style="color:var(--t2)">${ageTxt}${flag.reason?' — '+flag.reason:''}</td><td><div style="display:flex;gap:6px;align-items:center">${canAppr?`<button class="btn btn-p btn-sm" data-eh-click="approveReturnRequestUI" data-a0="${o.id}">موافقة</button><button class="btn btn-g btn-sm" data-eh-click="rejectReturnRequestUI" data-a0="${o.id}">رفض</button>`:''}${canWd?`<button class="btn btn-g btn-sm" data-eh-click="withdrawReturnRequestUI" data-a0="${o.id}">سحب الطلب</button>`:''}<button class="ra view" data-eh-click="showStoreOrderDetail" data-a0="${o.id}" title="التفاصيل">${icOrDot('eye')}</button></div></td></tr>`;
+  }).join('')):'';
   const storeRetRows=cancRows.concat(retRows).sort(function(a,b){
     var da=fbDate(a.returnedAt)||fbDate(a.createdAt), db=fbDate(b.returnedAt)||fbDate(b.createdAt);
     return (db?db.getTime():0)-(da?da.getTime():0);
   });
-  const localHtml=returns.length?[...returns].sort((a,b)=>new Date(b.date)-new Date(a.date)).map(r=>{const pty=r.returnType==='sale'?customers.find(c=>c.id===r.partyId):suppliers.find(s=>s.id===r.partyId);return`<tr><td><span class="ci">#${r.id?.slice(-6)}</span></td><td><span class="bx ${r.returnType==='sale'?'bx-o':'bx-b'}">${r.returnType==='sale'?'مبيعات':'مشتريات'}</span></td><td style="font-weight:600">${pty?.name||r.partyName||'-'}</td><td>${fdt(r.date)}</td><td class="mn-t mo2">${curr(r.total)}</td><td style="color:var(--t2)">${r.reason||'-'}</td><td><div class="row-acts"><button class="ra del" onclick="delRet('${r.id}')">${icOrDot('trash')}</button></div></td></tr>`;}).join(''):'';
+  const localHtml=returns.length?[...returns].sort((a,b)=>new Date(b.date)-new Date(a.date)).map(r=>{const pty=r.returnType==='sale'?customers.find(c=>c.id===r.partyId):suppliers.find(s=>s.id===r.partyId);return`<tr><td><span class="ci">#${r.id?.slice(-6)}</span></td><td><span class="bx ${r.returnType==='sale'?'bx-o':'bx-b'}">${r.returnType==='sale'?'مبيعات':'مشتريات'}</span></td><td style="font-weight:600">${pty?.name||r.partyName||'-'}</td><td>${fdt(r.date)}</td><td class="mn-t mo2">${curr(r.total)}</td><td style="color:var(--t2)">${r.reason||'-'}</td><td><div class="row-acts"><button class="ra del" data-eh-click="delRet" data-a0="${r.id}">${icOrDot('trash')}</button></div></td></tr>`;}).join(''):'';
   const cancHtml=storeRetRows.map(function(o){
     const st=o.status||'new';
-    const next=(window.StoreFBFactory?window.StoreFBFactory.ORDER_TRANSITIONS[st]:[])||[];
+    const nextRaw=(window.StoreFBFactory?window.StoreFBFactory.ORDER_TRANSITIONS[st]:[])||[];
+    // 1.1.9 item 2 (J1/M5): same reopen filter as the orders table.
+    const next=nextRaw.filter(function(n){ return n!=='new'||(typeof canReopenOrder==='function'?canReopenOrder(o):!o.cancelledFromReturned); });
     const isRet=st==='returned';
-    return`<tr><td><span class="ci">#${String(o.id||'').slice(-6)}</span></td><td><span class="bx bx-r">${isRet?'طلب مرتجع':'طلب ملغي'}</span></td><td style="font-weight:600">${storeCust(o).name||'-'}</td><td>${fbDateStr(isRet?(o.returnedAt||o.createdAt):o.createdAt)}</td><td class="mn-t mo2">${curr(o.total||0)}</td><td style="color:var(--t2)">${isRet?'طلب متجر مرتجع — يُحسب مرتجع':'طلب متجر ملغي — يُحسب مرتجع'}</td><td><div style="display:flex;gap:6px;align-items:center">${next.length?`<select style="padding:4px 8px;font-size:11px" onchange="setStoreOrderStatus('${o.id}','${st}',this.value)"><option value="">نقل إلى…</option>${next.map(function(n){return `<option value="${n}">${STORE_STATUS_LABEL[n]||n}</option>`;}).join('')}</select>`:''}<button class="ra view" onclick="showStoreOrderDetail('${o.id}')" title="التفاصيل">${icOrDot('eye')}</button></div></td></tr>`;
+    // 1.1.9 item 2 (J1): a cancelled-from-returned order is labelled
+    // by the EXPLICIT flag — never guessed from returnedAt.
+    const badgeTxt=isRet?'طلب مرتجع':(o.cancelledFromReturned?'ملغي (كان مرتجع)':'طلب ملغي');
+    const noteTxt=isRet?'طلب متجر مرتجع — يُحسب مرتجع':(o.cancelledFromReturned?'طلب متجر ملغي بعد الاسترجاع — يُحسب مرتجع':'طلب متجر ملغي — يُحسب مرتجع');
+    return`<tr><td><span class="ci">#${String(o.id||'').slice(-6)}</span></td><td><span class="bx bx-r">${badgeTxt}</span></td><td style="font-weight:600">${storeCust(o).name||'-'}</td><td>${fbDateStr(isRet?(o.returnedAt||o.createdAt):o.createdAt)}</td><td class="mn-t mo2">${curr(o.total||0)}</td><td style="color:var(--t2)">${noteTxt}</td><td><div style="display:flex;gap:6px;align-items:center">${next.length?`<select style="padding:4px 8px;font-size:11px" data-eh-change="setStoreOrderStatus" data-a0="${o.id}" data-a1="${st}" data-a2="__THIS_VALUE__"><option value="">نقل إلى…</option>${next.map(function(n){return `<option value="${n}">${STORE_STATUS_LABEL[n]||n}</option>`;}).join('')}</select>`:''}<button class="ra view" data-eh-click="showStoreOrderDetail" data-a0="${o.id}" title="التفاصيل">${icOrDot('eye')}</button></div></td></tr>`;
   }).join('');
-  $('retList').innerHTML=(returns.length||storeRetRows.length)?(localHtml+cancHtml):'<tr><td colspan="7">'+es(icOrDot('undo'),'لا توجد مرتجعات')+'</td></tr>';
+  $('retList').innerHTML=(returns.length||storeRetRows.length||pendingRows.length)?(pendingHtml+localHtml+cancHtml):'<tr><td colspan="7">'+es(icOrDot('undo'),'لا توجد مرتجعات')+'</td></tr>';
   // 1.1.7: themed selects (cancelled-order status transfer).
   if(window.Menus&&window.Menus.enhanceSelect){
     $('retList').querySelectorAll('select').forEach(function(s){window.Menus.enhanceSelect(s);});
@@ -606,7 +640,7 @@ function updRetPty(){
 }
 function addRI(item=null){
   const d=document.createElement('div');d.className='iv-row';
-  d.innerHTML=`<select class="rp" onchange="updRIPrice(this)">${products.map(p=>`<option value="${p.id}" data-price="${p.price||0}" data-cost="${p.costPrice||0}">${p.name}</option>`).join('')}</select><input type="number" class="rq" value="${item?.qty||1}" min="1" oninput="updRT()"><input type="number" class="rpr" step="0.01" oninput="updRT()" value="${item?.unitPrice||products[0]?.price||0}"><div class="iv-tot rt">0.00</div><button class="ra del" style="width:30px;height:30px" onclick="this.parentElement.remove();updRT()">${icOrDot('x')}</button>`;
+  d.innerHTML=`<select class="rp" data-eh-change="updRIPrice" data-a0="__THIS__">${products.map(p=>`<option value="${p.id}" data-price="${p.price||0}" data-cost="${p.costPrice||0}">${p.name}</option>`).join('')}</select><input type="number" class="rq" value="${item?.qty||1}" min="1" data-eh-input="updRT"><input type="number" class="rpr" step="0.01" data-eh-input="updRT" value="${item?.unitPrice||products[0]?.price||0}"><div class="iv-tot rt">0.00</div><button class="ra del" style="width:30px;height:30px" data-eh-click="updRT" data-rm-parent="1">${icOrDot('x')}</button>`;
   $('retItems').appendChild(d);
   if(item) d.querySelector('.rp').value=item.productId||'';
   updRT();
@@ -760,7 +794,7 @@ function calcPr(){
   // bucket — today's cost, not the cost at sale time.
   const _bfCount=feed.backfilledCostCount||0;
   if(feed.missingCostCount>0||_bfCount>0){
-    $('prCards').innerHTML+=`<div class="pr-c"><div class="pr-l">${icOrDot('alert')} أصناف بدون سعر تكلفة (تقريبي)</div><div style="font-size:13px;color:var(--t2);margin-top:4px">${feed.missingCostCount>0?`${feed.missingCostCount} صنف في طلبات المتجر بدون سعر تكلفة — مستبعدة من التكلفة. `:''}${_bfCount>0?`${_bfCount} صنف بتكلفة تقديرية من الـ backfill (تكلفة اليوم، مش تكلفة وقت البيع). `:''}<button class="btn btn-g btn-sm" onclick="showMissingCostList()">عرض القايمة</button></div></div>`;
+    $('prCards').innerHTML+=`<div class="pr-c"><div class="pr-l">${icOrDot('alert')} أصناف بدون سعر تكلفة (تقريبي)</div><div style="font-size:13px;color:var(--t2);margin-top:4px">${feed.missingCostCount>0?`${feed.missingCostCount} صنف في طلبات المتجر بدون سعر تكلفة — مستبعدة من التكلفة. `:''}${_bfCount>0?`${_bfCount} صنف بتكلفة تقديرية من الـ backfill (تكلفة اليوم، مش تكلفة وقت البيع). `:''}<button class="btn btn-g btn-sm" data-eh-click="showMissingCostList">عرض القايمة</button></div></div>`;
   }
   // 1.1.8 item 9b — reconciliation line: the collected revenue
   // above dropped the credit, so the period's credit and prepaid
@@ -778,7 +812,7 @@ function calcPr(){
   try{
     if(typeof kpiSourceSplit==='function'){
       var rs=kpiSourceSplit('revenue');
-      $('prCards').innerHTML+=`<div class="pr-c"><div class="pr-l">${icOrDot('layers')} الإيراد حسب المصدر</div><div style="font-size:13px;color:var(--t2);margin-top:4px;display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-g btn-sm" onclick="showSourceSplit('revenue')">محلي: ${curr(rs.local.amount)} (${rs.local.count})</button><button class="btn btn-g btn-sm" onclick="showSourceSplit('revenue')">متجر: ${curr(rs.projected.amount)} (${rs.projected.count})</button></div></div>`;
+      $('prCards').innerHTML+=`<div class="pr-c"><div class="pr-l">${icOrDot('layers')} الإيراد حسب المصدر</div><div style="font-size:13px;color:var(--t2);margin-top:4px;display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-g btn-sm" data-eh-click="showSourceSplit" data-a0="revenue">محلي: ${curr(rs.local.amount)} (${rs.local.count})</button><button class="btn btn-g btn-sm" data-eh-click="showSourceSplit" data-a0="revenue">متجر: ${curr(rs.projected.amount)} (${rs.projected.count})</button></div></div>`;
     }
   }catch(e){}
   renderSalesByPeriod();
@@ -849,7 +883,7 @@ function openSupHistory(supId){
     <td>${p.items?.length||0} صنف</td>
     <td class="mn-t mr">${curr(p.total)}</td>
     <td style="color:var(--t2)">${p.notes||'-'}</td>
-    <td><button class="ra view" onclick="printPurchInvoice('${p.id}')" title="طباعة">${icOrDot('printer')}</button></td>
+    <td><button class="ra view" data-eh-click="printPurchInvoice" data-a0="${p.id}" title="طباعة">${icOrDot('printer')}</button></td>
   </tr>`).join(''):'<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--t3)">لا توجد فواتير شراء</td></tr>';
   $('mSupHis').classList.remove('hidden');
 }
@@ -875,10 +909,10 @@ function calcDebt(){
   el.innerHTML=rows.length?rows.map(g=>{
     const remain=g.total;
     const viewBtn=g.storeOrderId
-      ?`<button class="btn btn-g btn-sm" onclick="showStoreOrderDetail('${g.storeOrderId}')">عرض الطلب</button>`
-      :`<button class="btn btn-g btn-sm" onclick="nav('debts')">عرض في الديون</button>`;
+      ?`<button class="btn btn-g btn-sm" data-eh-click="showStoreOrderDetail" data-a0="${g.storeOrderId}">عرض الطلب</button>`
+      :`<button class="btn btn-g btn-sm" data-eh-click="nav" data-a0="debts">عرض في الديون</button>`;
     return`<tr>
-      <td style="font-weight:700;cursor:pointer" onclick="nav('debts')" title="فتح صفحة الديون">${g.name}${g.invoices.some(i=>i.source==='store')?' <span class="bx bx-b" style="font-size:9px">متجر</span>':''}</td>
+      <td style="font-weight:700;cursor:pointer" data-eh-click="nav" data-a0="debts" title="فتح صفحة الديون">${g.name}${g.invoices.some(i=>i.source==='store')?' <span class="bx bx-b" style="font-size:9px">متجر</span>':''}</td>
       <td style="text-align:center">${g.count}</td>
       <td class="mn-t mg">${curr(g.total+g.paid)}</td>
       <td class="mn-t mo2">${curr(g.paid)}</td>
@@ -903,7 +937,6 @@ function calcDebt(){
         var btn=document.createElement('button');
         btn.className='btn btn-p btn-sm';
         btn.textContent='إدارة ديون COD ('+open.length+' مفتوحة)';
-        btn.setAttribute('onclick','showCodDebts()');
         if(btn.addEventListener) btn.addEventListener('click',showCodDebts);
         row.appendChild(btn);
         host.appendChild(row);
@@ -1033,8 +1066,8 @@ function showCodDebts(){
       +'<td class="mn-t mr" style="font-weight:700">'+curr(remain)+'</td>'
       +'<td>'+(stateLbl[d.state]||d.state)+(d.writeOffReason?'<br><span style="font-size:11px;color:var(--t3)">'+escHtml(d.writeOffReason)+'</span>':'')+'</td>'
       +'<td>'+(open
-        ?'<div style="display:flex;gap:6px;align-items:center"><input type="number" id="codPay_'+escHtml(d.orderId)+'" placeholder="المبلغ" min="1" style="width:90px;padding:6px 8px"><button class="btn btn-p btn-sm" onclick="recordCodPaymentUI(\''+escHtml(d.orderId)+'\')">دفعة</button></div>'
-          +(canWriteOff?'<div style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="text" id="codReason_'+escHtml(d.orderId)+'" placeholder="سبب الشطب" style="width:90px;padding:6px 8px"><button class="btn btn-g btn-sm" onclick="writeOffCodDebtUI(\''+escHtml(d.orderId)+'\')">شطب</button></div>':'')
+        ?'<div style="display:flex;gap:6px;align-items:center"><input type="number" id="codPay_'+escHtml(d.orderId)+'" placeholder="المبلغ" min="1" style="width:90px;padding:6px 8px"><button class="btn btn-p btn-sm" data-eh-click="recordCodPaymentUI" data-a0="\'+escHtml(d.orderId)+\'">دفعة</button></div>'
+          +(canWriteOff?'<div style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="text" id="codReason_'+escHtml(d.orderId)+'" placeholder="سبب الشطب" style="width:90px;padding:6px 8px"><button class="btn btn-g btn-sm" data-eh-click="writeOffCodDebtUI" data-a0="\'+escHtml(d.orderId)+\'">شطب</button></div>':'')
         :'<span style="font-size:12px;color:var(--t3)">مغلق</span>')+'</td></tr>';
   }).join('');
   showInfoModal('ديون الدفع عند الاستلام (COD)',
@@ -1244,8 +1277,8 @@ function drawCurveChart(containerId, days){
     ${pts.map((p,i)=>`
       <circle cx="${p[0]}" cy="${p[1]}" r="4" fill="var(--acc)" opacity="${vals[i]?1:.3}"
         style="cursor:pointer;transition:r .15s"
-        onmouseenter="this.setAttribute('r','6');document.getElementById('stt-${containerId}-${i}').style.opacity=1"
-        onmouseleave="this.setAttribute('r','4');document.getElementById('stt-${containerId}-${i}').style.opacity=0"/>
+        data-eh-mouseenter="__tipOn" data-tip="stt-${containerId}-${i}" data-r="6"
+        data-eh-mouseleave="__tipOff" data-tip="stt-${containerId}-${i}" data-r="4"/>
       <g id="stt-${containerId}-${i}" style="opacity:0;transition:opacity .15s;pointer-events:none">
         <rect x="${p[0]-36}" y="${p[1]-30}" width="72" height="20" rx="6" fill="var(--card)" stroke="var(--bdr2)" stroke-width="1"/>
         <text x="${p[0]}" y="${p[1]-16}" text-anchor="middle" font-size="9" font-weight="600" fill="var(--t1)" font-family="-apple-system,Cairo,sans-serif">${curr(vals[i])}</text>
@@ -1299,8 +1332,8 @@ function drawDonut(rev, cost, exp, net){
     const pct=Math.round((seg.val/sumSegs)*100);
     paths+=`<path d="${d}" fill="${seg.color}" opacity=".85"
       style="cursor:pointer;transform-origin:${cx}px ${cy}px;transition:transform .18s"
-      onmouseenter="this.style.transform='scale(1.06)';document.getElementById('dtip${i}').style.opacity=1"
-      onmouseleave="this.style.transform='';document.getElementById('dtip${i}').style.opacity=0"/>
+      data-eh-mouseenter="__tipOn" data-tip="dtip${i}" data-scale="1.06"
+      data-eh-mouseleave="__tipOff" data-tip="dtip${i}" data-scale=""/>
       <g id="dtip${i}" style="opacity:0;transition:opacity .15s;pointer-events:none">
         <rect x="${cx-38}" y="${cy-12}" width="76" height="18" rx="5" fill="var(--card)" stroke="var(--bdr2)" stroke-width="1"/>
         <text x="${cx}" y="${cy+2}" text-anchor="middle" font-size="9" font-weight="700" fill="var(--t1)" font-family="-apple-system,Cairo,sans-serif">${pct}% — ${seg.label}</text>
@@ -1322,7 +1355,7 @@ function drawDonut(rev, cost, exp, net){
 // ════════════════════════════════════════
 // EXPENSES
 // ════════════════════════════════════════
-function rExps(){const l=[...expenses].sort((a,b)=>new Date(b.date)-new Date(a.date));$('expList').innerHTML=l.length?l.map((e,i)=>`<tr><td class="ci">${i+1}</td><td style="font-weight:700">${e.description}</td><td><span class="bx bx-b">${e.category}</span></td><td class="mn-t mr">${curr(e.amount)}</td><td>${fdt(e.date)}</td><td><div class="row-acts"><button class="ra edit" onclick="editExp('${e.id}')">${icOrDot('edit')}</button><button class="ra del" onclick="delExp('${e.id}')">${icOrDot('trash')}</button></div></td></tr>`).join(''):'<tr><td colspan="6">'+es(icOrDot('wallet'),'لا توجد مصروفات')+'</td></tr>';}
+function rExps(){const l=[...expenses].sort((a,b)=>new Date(b.date)-new Date(a.date));$('expList').innerHTML=l.length?l.map((e,i)=>`<tr><td class="ci">${i+1}</td><td style="font-weight:700">${e.description}</td><td><span class="bx bx-b">${e.category}</span></td><td class="mn-t mr">${curr(e.amount)}</td><td>${fdt(e.date)}</td><td><div class="row-acts"><button class="ra edit" data-eh-click="editExp" data-a0="${e.id}">${icOrDot('edit')}</button><button class="ra del" data-eh-click="delExp" data-a0="${e.id}">${icOrDot('trash')}</button></div></td></tr>`).join(''):'<tr><td colspan="6">'+es(icOrDot('wallet'),'لا توجد مصروفات')+'</td></tr>';}
 function openExpM(){['expId','expDs','expAm','expNt'].forEach(id=>$(id).value='');$('expDt').value=td();$('expCat').value='إيجار';$('mExpT').textContent='إضافة مصروف';$('mExp').classList.remove('hidden');}
 function editExp(id){
   const e=expenses.find(x=>x.id===id); if(!e) return;
@@ -1411,8 +1444,9 @@ function printInvoice(saleId, type='sale'){
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
     <title>فاتورة #${s.id?.slice(-8)}</title>
     <style>body{margin:0;background:#fff}@media print{body{margin:0}}</style>
-    </head><body>${html}<script>window.onload=()=>{window.print()}<\/script></body></html>`);
+    </head><body>${html}</body></html>`);
   pw.document.close();
+  printWindowAfterLoad(pw);
 }
 
 // ════════════════════════════════════════
@@ -1430,7 +1464,7 @@ function openQuoteM(){
 }
 function addQI(item=null){
   const d=document.createElement('div'); d.className='iv-row';
-  d.innerHTML=`<select class="qp" onchange="fQP(this)" style="flex:2">${products.map(p=>`<option value="${p.id}" data-pr="${p.price}">${p.name}</option>`).join('')}</select><input type="number" class="qq" value="${item?.qty||1}" min="1" oninput="updQT()"><input type="number" class="qpr" step="0.01" oninput="updQT()" value="${item?.unitPrice||products[0]?.price||0}"><div class="iv-tot qt">0.00</div><button class="ra del" style="width:30px;height:30px" onclick="this.parentElement.remove();updQT()">${icOrDot('x')}</button>`;
+  d.innerHTML=`<select class="qp" data-eh-change="fQP" data-a0="__THIS__" style="flex:2">${products.map(p=>`<option value="${p.id}" data-pr="${p.price}">${p.name}</option>`).join('')}</select><input type="number" class="qq" value="${item?.qty||1}" min="1" data-eh-input="updQT"><input type="number" class="qpr" step="0.01" data-eh-input="updQT" value="${item?.unitPrice||products[0]?.price||0}"><div class="iv-tot qt">0.00</div><button class="ra del" style="width:30px;height:30px" data-eh-click="updQT" data-rm-parent="1">${icOrDot('x')}</button>`;
   $('qItems').appendChild(d);
   if(item) d.querySelector('.qp').value=item.productId||'';
   updQT();
@@ -1509,8 +1543,9 @@ function printQuote(){
     <div style="margin-top:28px;text-align:center;border-top:1px solid #eee;padding-top:14px;font-size:11px;color:#bbb">هذا عرض سعر وليس فاتورة رسمية — ${co}</div>
   </div>`;
   const pw=window.open('','_blank','width=750,height=950');
-  pw.document.write(`<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8"><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet"><title>عرض سعر #${quoteNum}</title><style>body{margin:0;background:#fff}@media print{body{margin:0}}</style></head><body>${html}<script>window.onload=()=>{window.print()}<\/script></body></html>`);
+  pw.document.write(`<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8"><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet"><title>عرض سعر #${quoteNum}</title><style>body{margin:0;background:#fff}@media print{body{margin:0}}</style></head><body>${html}</body></html>`);
   pw.document.close();
+  printWindowAfterLoad(pw);
   SFX.print();
 }
 function convertQuoteToSale(){
@@ -1636,8 +1671,9 @@ function printPurchInvoice(purchId){
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
     <title>فاتورة شراء #${p.id?.slice(-8)}</title>
     <style>body{margin:0;background:#fff}@media print{body{margin:0}}</style>
-    </head><body>${html}<script>window.onload=()=>{window.print()}<\/script></body></html>`);
+    </head><body>${html}</body></html>`);
   pw.document.close();
+  printWindowAfterLoad(pw);
 }
 // ---- App namespace (1.1.6 Step 0): named interface for other modules ----
 App.sales = {

@@ -5,49 +5,559 @@ globalThis.App = globalThis.App || {};
 // ════════════════════════════════════════
 // PRODUCTS
 // ════════════════════════════════════════
-function rProds(){
+// ════════════════════════════════════════
+// MERGED PRODUCTS (1.1.9 item 5) — one page, one list.
+// UI merge only, by id: the same id in both sources is one row
+// ({local, site}, source 'both'); a different id is a separate row
+// even with the same name. No name matching, no data migration.
+// The halves stay separate — unlike unifiedProducts, which
+// overwrites local fields with site values.
+// ════════════════════════════════════════
+
+// One source of truth for which columns show: the header, the body
+// and the empty-state colspan all read this. opts:
+// {costView, permissions:{inventory, website}, width} — anything
+// omitted resolves from the team module / window.innerWidth.
+var MERGED_COLUMNS = ['idx', 'name', 'code', 'unit', 'category', 'buy', 'sell', 'stock', 'avail', 'featured', 'actions'];
+function mergedPerms() {
+  var inv = true, web = true;
+  try {
+    if (typeof App !== 'undefined' && App.team && typeof App.team.canSee === 'function') {
+      inv = App.team.canSee('inventory');
+      web = App.team.canSee('website-products');
+    }
+  } catch (e) {}
+  return { inventory: inv, website: web };
+}
+function mergedVisibleColumns(opts) {
+  opts = opts || {};
+  var costView = true;
+  try {
+    if (opts.costView !== undefined) costView = !!opts.costView;
+    else if (typeof App !== 'undefined' && App.team && typeof App.team.can === 'function') costView = App.team.can('cost.view');
+  } catch (e) {}
+  var perms = opts.permissions || mergedPerms();
+  var width = Infinity;
+  try {
+    if (opts.width !== undefined) width = opts.width;
+    else if (typeof window !== 'undefined' && typeof window.innerWidth === 'number') width = window.innerWidth;
+  } catch (e) {}
+  var narrow = width < 900;
+  return MERGED_COLUMNS.filter(function (c) {
+    // Permission owns the column: a permission-hidden column stays
+    // hidden at any width.
+    if (c === 'code' || c === 'unit' || c === 'buy' || c === 'stock') {
+      if (!perms.inventory) return false;
+    }
+    if (c === 'avail' || c === 'featured') {
+      if (!perms.website) return false;
+    }
+    if (c === 'buy' && !costView) return false;
+    // Narrow screen: the whole low-priority set hides at once
+    // (one 900px breakpoint, not progressive). Name, sell price,
+    // stock/avail and actions never hide for narrowness.
+    if (narrow && (c === 'code' || c === 'category' || c === 'unit' || c === 'idx' || c === 'featured' || c === 'buy')) return false;
+    return true;
+  });
+}
+
+function mergedSortName(e) {
+  return (e.local && e.local.name) || (e.site && e.site.name) || '';
+}
+// Union of local + site products by id, alphabetical by the local
+// name first (the local half is primary), else the site name.
+function mergeProducts() {
+  var byId = {};
+  var order = [];
+  function entry(id) {
+    if (!byId[id]) { byId[id] = { id: id, local: null, site: null, source: 'local' }; order.push(byId[id]); }
+    return byId[id];
+  }
+  var locals = [];
+  try { locals = (typeof products !== 'undefined' && products) ? products : []; } catch (e) {}
+  var sites = [];
+  try { sites = (typeof storeProducts !== 'undefined' && storeProducts) ? storeProducts : []; } catch (e) {}
+  locals.forEach(function (p) { if (p && p.id != null) entry(String(p.id)).local = p; });
+  sites.forEach(function (p) { if (p && p.id != null) entry(String(p.id)).site = p; });
+  order.forEach(function (e) { e.source = (e.local && e.site) ? 'both' : (e.local ? 'local' : 'site'); });
+  order.sort(function (a, b) {
+    var na = mergedSortName(a), nb = mergedSortName(b);
+    return na < nb ? -1 : (na > nb ? 1 : 0);
+  });
+  return order;
+}
+
+// Unified cost for a website-only product, in oldCost order
+// (js/products.js:822-824): inventory.costPrice, then
+// storeProductCosts[id] (a bare number or a {costPrice} object),
+// then the product doc's own costPrice. 0 = no cost in every
+// source, so 0 is skipped to the next source; null when all are 0/absent.
+function mergedSiteCost(sp) {
+  if (!sp) return null;
+  var inv = null;
+  try { inv = (typeof storeInventoryMap !== 'undefined' && storeInventoryMap) ? storeInventoryMap[sp.id] : null; } catch (e) {}
+  var rec;
+  try { rec = (typeof storeProductCosts !== 'undefined' && storeProductCosts) ? storeProductCosts[sp.id] : undefined; } catch (e) { rec = undefined; }
+  var cands = [
+    inv && inv.costPrice,
+    (typeof rec === 'number') ? rec : (rec && rec.costPrice),
+    sp.costPrice
+  ];
+  for (var i = 0; i < cands.length; i++) {
+    var v = cands[i];
+    if (typeof v === 'number' && v > 0) return v;
+    if (typeof v === 'string' && parseFloat(v) > 0) return parseFloat(v);
+  }
+  return null;
+}
+
+function mergedAvail(sp) {
+  if (!sp) return null;
+  try {
+    if (typeof storeInvAvail === 'function') return storeInvAvail(sp.id);
+  } catch (e) {}
+  return null;
+}
+
+function mergedNorm(s) {
+  try {
+    if (typeof normalizeArabic === 'function') return normalizeArabic(s);
+  } catch (e) {}
+  return String(s || '').toLowerCase();
+}
+
+// Real connectivity via js/net-status.js — window.isOnline().
+// True when the signal file is absent (fail-open: the modal guards
+// only add a toast, they must never block a save on their own).
+function netIsOnline() {
+  try { if (typeof isOnline === 'function') return isOnline(); } catch (e) {}
+  try { if (typeof window !== 'undefined' && typeof window.isOnline === 'function') return window.isOnline(); } catch (e) {}
+  return true;
+}
+
+function mergedFmtSyncTime(v) {
+  if (v == null) return '—';
+  try {
+    var d = null;
+    if (typeof v === 'number') d = new Date(v);
+    else if (typeof v === 'string') d = new Date(v);
+    else if (v && typeof v.toDate === 'function') d = v.toDate();
+    else if (v && v.seconds != null) d = new Date(v.seconds * 1000);
+    if (d && !isNaN(d.getTime())) return d.toLocaleString('ar-EG');
+  } catch (e) {}
+  return String(v);
+}
+
+// The offline/stale banners above the merged list. Two independent
+// triggers: (1) stale data from App.sync.getSyncStatus()
+// (stale === true || lastError != null); (2) offline from the real
+// isOnline() signal. An empty cache (lastSyncAt === null) shows
+// only the "no saved site data yet" banner — the stale banner is
+// suppressed there, since isSnapshotStale(null) is true.
+function renderProdBanners() {
+  var box = null;
+  try { box = $('prodBanners'); } catch (e) {}
+  if (!box) return;
+  var online = netIsOnline();
+  var st = null;
+  try { st = (typeof App !== 'undefined' && App.sync && typeof App.sync.getSyncStatus === 'function') ? App.sync.getSyncStatus() : null; } catch (e) {}
+  var html = '';
+  if (st && st.lastSyncAt == null) {
+    html += '<div class="bx" style="margin-bottom:10px">مفيش بيانات موقع محفوظة بعد — زامن أول مرة</div>';
+  } else {
+    if (st && (st.stale === true || st.lastError != null)) {
+      html += '<div class="bx" style="margin-bottom:10px">بيانات قديمة — آخر مزامنة: ' + escHtml(mergedFmtSyncTime(st.lastSyncAt)) + '</div>';
+    }
+    if (!online) {
+      html += '<div class="bx" style="margin-bottom:10px">مش متصل — البيانات من آخر مزامنة</div>';
+    }
+  }
+  box.innerHTML = html;
+}
+
+function mergedNameCell(e, perms, stale) {
+  var showLocal = perms.inventory && e.local;
+  var showSite = perms.website && e.site;
+  var parts = [];
+  if (showSite) {
+    var img = productImageUrl(e.site);
+    if (img) parts.push('<img src="' + escHtml(img) + '" style="width:44px;height:44px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-left:6px">');
+  }
+  if (showLocal) {
+    // M7 applies only when both halves show: the local name is
+    // primary, the site name (when different) in parens below it.
+    // With one half visible, that half's name is the primary name
+    // with no parens.
+    parts.push('<span data-field="name" class="qe-cell" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden" title="' + escHtml(e.local.name || '') + '">' + escHtml(e.local.name || '') + '</span>');
+    if (showSite && e.site.name && e.local.name !== e.site.name) {
+      parts.push('<br><span style="font-weight:400;font-size:11px;color:var(--t3)">(' + escHtml(e.site.name) + ') — اسم مختلف على الموقع</span>');
+    }
+  } else if (showSite) {
+    parts.push('<span style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden" title="' + escHtml(e.site.name || '') + '">' + escHtml(e.site.name || e.site.id || '') + '</span>');
+  }
+  // The description is site data — hidden from inventory-only members.
+  if (showSite && e.site.description) {
+    parts.push('<br><span style="font-weight:400;font-size:11px;color:var(--t3)">' + escHtml(e.site.description) + '</span>');
+  }
+  if (e.source === 'local') parts.push('<br><span class="bx" style="font-size:11px">مش على الموقع</span>');
+  if (e.source === 'site') parts.push('<br><span class="bx" style="font-size:11px">مش في المخزون المحلي</span>');
+  if (stale && showSite) parts.push('<br><span class="bx" style="font-size:11px">بيانات قديمة</span>');
+  return '<td style="font-weight:700">' + parts.join('') + '</td>';
+}
+
+function mergedSellCell(e, perms, narrow) {
+  var parts = [];
+  if (perms.inventory && e.local) {
+    parts.push('<span data-field="price" class="qe-cell mn-t mo2" title="دبل كليك للتعديل">' + (e.local.price || 0) + '</span>');
+  }
+  if (perms.website && e.site) {
+    var sp = e.site;
+    var price = sp.price || 0;
+    var base = (sp.basePrice != null && Number(sp.basePrice) > price) ? Number(sp.basePrice) : null;
+    var localPrice = (e.local && perms.inventory) ? (e.local.price || 0) : null;
+    // Same price and no discount: one value, not the same number twice.
+    var showSiteBlock = !(base == null && localPrice != null && localPrice === price);
+    if (showSiteBlock) {
+      if (parts.length) parts.push('<br>');
+      if (base == null) {
+        parts.push('<span class="mn-t mo2">' + curr(price) + '</span>');
+      } else {
+        var saving = base - price;
+        var pct = pcSalePercent(price, base);
+        var age = pcDiscountAgeDays(sp.discountSetAt);
+        var s = '<span class="mn-t mo2">';
+        if (!narrow) s += '<span style="text-decoration:line-through;color:var(--t3);font-size:11px">' + curr(base) + '</span> ';
+        s += curr(price);
+        // The discount detail (base price / age) hides under 900px —
+        // it is part of the sell-price cell, not a column of its own.
+        if (!narrow) {
+          s += '<br><span class="bx bx-g" style="font-size:11px">وفّر ' + curr(saving) + '</span>';
+          if (pct != null) s += ' <span class="bx bx-p" style="font-size:11px">خصم ' + pct + '٪</span>';
+          if (age != null) s += '<br><span style="font-size:11px;color:var(--t3)">خصم نشط منذ ' + age + ' يوم</span>';
+        }
+        s += '</span>';
+        parts.push(s);
+      }
+    }
+  }
+  return '<td>' + parts.join('') + '</td>';
+}
+
+function mergedCatCell(e, perms) {
+  var vals = [];
+  if (perms.inventory && e.local && e.local.category) vals.push(e.local.category);
+  if (perms.website && e.site) {
+    var wc = webCatName(e.site.categoryId || e.site.category);
+    if (wc && wc !== '—' && vals.indexOf(wc) === -1) vals.push(wc);
+  }
+  return '<td>' + (vals.length ? vals.map(function (v) { return '<span class="bx bx-p">' + escHtml(v) + '</span>'; }).join(' ') : '-') + '</td>';
+}
+
+function rProductsMerged() {
   // The cost column is gated by cost.view — a member
   // without it sees no cost cell, no cost value, and no header.
   // Fail-open when the team module is not loaded (pre-sign-in the
   // team resolver itself is fail-open; see js/team.js can()).
   var showCost = true;
   try { if (typeof App !== 'undefined' && App.team && typeof App.team.can === 'function') showCost = App.team.can('cost.view'); } catch (e) {}
+  var perms = mergedPerms();
+  var cols = mergedVisibleColumns({ costView: showCost, permissions: perms });
+  var narrow = false;
+  try { narrow = (typeof window !== 'undefined' && typeof window.innerWidth === 'number') ? window.innerWidth < 900 : false; } catch (e) {}
+  var has = function (c) { return cols.indexOf(c) !== -1; };
   try {
     var pListEl = $('pList');
     var tbl = pListEl && pListEl.closest ? pListEl.closest('table') : null;
-    var thBuy = tbl && tbl.querySelector ? tbl.querySelector('th[data-i18n="th_buy_price"]') : null;
-    if (thBuy) thBuy.style.display = showCost ? '' : 'none';
+    if (tbl) {
+      var setTh = function (sel, show) {
+        var th = tbl.querySelector ? tbl.querySelector(sel) : null;
+        if (th) th.style.display = show ? '' : 'none';
+      };
+      setTh('th[data-i18n="th_code"]', has('code'));
+      setTh('th[data-i18n="th_unit"]', has('unit'));
+      setTh('th[data-i18n="th_category"]', has('category'));
+      setTh('th[data-i18n="th_buy_price"]', has('buy'));
+      setTh('th[data-i18n="th_stock"]', has('stock'));
+      setTh('th[data-i18n="th_avail"]', has('avail'));
+      setTh('th[data-i18n="th_featured"]', has('featured'));
+      var ths = tbl.querySelectorAll ? tbl.querySelectorAll('th') : null;
+      if (ths && ths.length) {
+        if (ths[0] && ths[0].style) ths[0].style.display = has('idx') ? '' : 'none';
+        var last = ths[ths.length - 1];
+        if (last && last.style) last.style.display = has('actions') ? '' : 'none';
+      }
+    }
   } catch (e) {}
-  const q=($('pSearch')?.value||'').toLowerCase();
-  const f=products.filter(p=>!q||p.name?.toLowerCase().includes(q)||p.code?.toLowerCase().includes(q));
-  $('pList').innerHTML=f.length?f.map((p,i)=>{const low=(p.stock||0)<=(cfg.lowStockLimit||5);return`<tr data-id="${p.id}">
-    <td class="ci">${i+1}</td>
-    <td style="font-weight:700" data-field="name" class="qe-cell" title="دبل كليك للتعديل">${p.name}</td>
-    <td><span class="bx bx-b">${p.code||'-'}</span></td>
-    <td><span class="bx bx-p">${p.category||'-'}</span></td>
-    ${showCost?`<td class="mn-t mr">${curr(p.costPrice)}</td>`:''}
-    <td class="mn-t mo2" data-field="price" class="qe-cell" title="دبل كليك للتعديل">${p.price||0}</td>
-    <td data-field="stock" class="qe-cell" title="دبل كليك للتعديل"><span class="bx ${low?'bx-r':'bx-g'}">${p.stock||0} ${p.unit||''}</span></td>
-    <td>${p.unit||'قطعة'}</td>
-    <td><div class="row-acts">${low?`<button class="ra" onclick="orderFromSupplier('${p.id}','local')" title="اطلب من المورد">${icOrDot('truck')}</button>`:''}<button class="ra edit" onclick="editProd('${p.id}')" title="تعديل">${icOrDot('edit')}</button><button class="ra del" onclick="delProd('${p.id}')" title="حذف">${icOrDot('trash')}</button></div></td>
-  </tr>`;}).join(''):'<tr><td colspan="'+(showCost?9:8)+'">'+es(icOrDot('box'),'لا توجد منتجات بعد')+'</td></tr>';
+  var q = '';
+  try { q = ($('pSearch') ? $('pSearch').value || '' : ''); } catch (e) {}
+  var nq = mergedNorm(q).trim();
+  var rawQ = String(q || '').toLowerCase();
+  var lowOnly = false;
+  try { var loEl = $('pLowOnly'); lowOnly = !!(loEl && loEl.checked); } catch (e) {}
+  var lowLimit = 5;
+  try { lowLimit = (typeof cfg !== 'undefined' && cfg && cfg.lowStockLimit) || 5; } catch (e) {}
+  var st = null;
+  try { st = (typeof App !== 'undefined' && App.sync && typeof App.sync.getSyncStatus === 'function') ? App.sync.getSyncStatus() : null; } catch (e) {}
+  var stale = !!(st && (st.stale === true || st.lastError != null));
+  var rows = mergeProducts().filter(function (e) {
+    // Single-permission members never see the other source's
+    // unmatched rows — an all-hidden row is excluded, not empty.
+    if (!perms.inventory && e.source === 'local') return false;
+    if (!perms.website && e.source === 'site') return false;
+    if (nq) {
+      var ok = false;
+      if (perms.inventory && e.local) {
+        if (mergedNorm(e.local.name).indexOf(nq) !== -1) ok = true;
+        if (e.local.code && String(e.local.code).toLowerCase().indexOf(rawQ) !== -1) ok = true;
+      }
+      if (perms.website && e.site) {
+        if (mergedNorm(e.site.name).indexOf(nq) !== -1) ok = true;
+        var sc = e.site.code || e.site.sku;
+        if (sc && String(sc).toLowerCase().indexOf(rawQ) !== -1) ok = true;
+      }
+      if (!ok) return false;
+    }
+    if (lowOnly) {
+      var anyLow = false;
+      if (perms.inventory && e.local && (e.local.stock || 0) <= lowLimit) anyLow = true;
+      if (perms.website && e.site) {
+        var av = mergedAvail(e.site);
+        var min = (e.site.minStock == null) ? 5 : e.site.minStock;
+        if (av != null && av <= min) anyLow = true;
+      }
+      if (!anyLow) return false;
+    }
+    return true;
+  });
+  var listEl = null;
+  try { listEl = $('pList'); } catch (e) {}
+  if (!listEl) return;
+  listEl.innerHTML = rows.length ? rows.map(function (e, i) {
+    var id = e.id;
+    var cells = '';
+    if (has('idx')) cells += '<td class="ci">' + (i + 1) + '</td>';
+    if (has('name')) cells += mergedNameCell(e, perms, stale);
+    if (has('code')) cells += '<td><span class="bx bx-b">' + escHtml((e.local && e.local.code) || '-') + '</span></td>';
+    if (has('unit')) cells += '<td>' + escHtml((e.local && e.local.unit) || (e.local ? 'قطعة' : '—')) + '</td>';
+    if (has('category')) cells += mergedCatCell(e, perms);
+    if (has('buy')) {
+      // Matched rows show the local cost first; site-only rows use
+      // the unified site cost chain (mergedSiteCost). 0 = no cost.
+      var cost = null;
+      if (e.local && typeof e.local.costPrice === 'number' && e.local.costPrice > 0) cost = e.local.costPrice;
+      else if (e.local && typeof e.local.costPrice === 'string' && parseFloat(e.local.costPrice) > 0) cost = parseFloat(e.local.costPrice);
+      else if (e.site) cost = mergedSiteCost(e.site);
+      cells += '<td class="mn-t mr">' + (cost == null ? '—' : curr(cost)) + '</td>';
+    }
+    if (has('sell')) cells += mergedSellCell(e, perms, narrow);
+    if (has('stock')) {
+      if (!e.local) {
+        cells += '<td>—</td>';
+      } else {
+        var low = (e.local.stock || 0) <= lowLimit;
+        cells += '<td><span class="bx ' + (low ? 'bx-r' : 'bx-g') + '"><span data-field="stock" class="qe-cell" title="دبل كليك للتعديل">' + (e.local.stock || 0) + '</span> <span class="unit">' + escHtml(e.local.unit || '') + '</span></span>' + (low ? '<button class="ra" data-eh-click="orderFromSupplier" data-a0="' + id + '" data-a1="local" title="اطلب من المورد">' + icOrDot('truck') + '</button>' : '') + '</td>';
+      }
+    }
+    if (has('avail')) {
+      if (!e.site) {
+        cells += '<td>—</td>';
+      } else {
+        var avail = mergedAvail(e.site);
+        var sMin = (e.site.minStock == null) ? 5 : e.site.minStock;
+        var sLow = avail != null && avail <= sMin;
+        cells += '<td>' + (avail == null ? '<span style="color:var(--t3)">—</span>' : '<span class="bx ' + (sLow ? 'bx-r' : 'bx-g') + '">' + avail + '</span>') + (sLow ? '<button class="ra" data-eh-click="orderFromSupplier" data-a0="' + id + '" data-a1="store" title="اطلب من المورد">' + icOrDot('truck') + '</button>' : '') + '</td>';
+      }
+    }
+    if (has('featured')) {
+      if (!e.site) {
+        cells += '<td>—</td>';
+      } else {
+        cells += '<td><button class="btn btn-sm ' + (e.site.featured ? 'btn-p' : 'btn-g') + '" data-eh-click="toggleFeatured" data-a0="' + id + '" data-a1="' + (e.site.featured ? 1 : 0) + '" data-t1="num" title="تبديل المميز">' + (e.site.featured ? 'مميز' : 'عادي') + '</button></td>';
+      }
+    }
+    if (has('actions')) {
+      var acts = '';
+      if (perms.inventory && e.local) {
+        acts += '<button class="btn btn-g btn-sm" data-eh-click="editProd" data-a0="' + id + '" title="تعديل محلي">تعديل محلي</button>';
+        acts += '<button class="btn btn-g btn-sm" data-eh-click="delProd" data-a0="' + id + '" title="احذف من المخزون المحلي">احذف من المخزون المحلي</button>';
+      }
+      if (perms.website && e.site) {
+        acts += '<button class="btn btn-g btn-sm" data-eh-click="editWebProduct" data-a0="' + id + '" title="تعديل موقع">تعديل موقع</button>';
+        acts += '<button class="btn btn-g btn-sm" data-eh-click="delWebProduct" data-a0="' + id + '" title="احذف من الموقع">احذف من الموقع</button>';
+      }
+      cells += '<td><div class="row-acts">' + acts + '</div></td>';
+    }
+    return '<tr data-id="' + escHtml(id) + '">' + cells + '</tr>';
+  }).join('') : '<tr><td colspan="' + cols.length + '">' + es(icOrDot('box'), (nq || lowOnly) ? 'لا توجد منتجات مطابقة' : 'لا توجد منتجات بعد') + '</td></tr>';
+  renderProdBanners();
+  bindMergedResize();
   requestAnimationFrame(initQuickEdits);
 }
+
+// Re-render on window resize (debounced) so the colspan and the
+// narrow-screen column set follow the width — a full render per
+// resize event would churn.
+var _mergedResizeBound = false, _mergedResizeT = null;
+function bindMergedResize() {
+  if (_mergedResizeBound) return;
+  try {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    _mergedResizeBound = true;
+    window.addEventListener('resize', function () {
+      if (_mergedResizeT) clearTimeout(_mergedResizeT);
+      _mergedResizeT = setTimeout(function () {
+        try {
+          var pg = null;
+          try { pg = $('pg-inventory'); } catch (e) {}
+          if (pg && pg.classList && typeof pg.classList.contains === 'function' && pg.classList.contains('hidden')) return;
+          rProductsMerged();
+        } catch (e) {}
+      }, 150);
+    });
+  } catch (e) {}
+}
+
+// "＋ منتج جديد" on the merged page — one shared chooser for the
+// page button and Shift+P. Options are filtered by page visibility
+// AND the products.edit action (canSee is page visibility, not a
+// create permission — a member can see the page without
+// products.edit). One visible option opens its modal directly; zero
+// opens nothing and toasts.
+var newProductChooserOpen = false;
+var _newProdChooserEl = null;
+var _newProdChooserBtn = null;
+var _newProdChooserDocClick = null;
+var _newProdChooserDocKey = null;
+function newProductChooserOptions() {
+  var canSeeInv = true, canSeeWeb = true, canEdit = true;
+  try {
+    if (typeof App !== 'undefined' && App.team) {
+      if (typeof App.team.canSee === 'function') {
+        canSeeInv = App.team.canSee('inventory');
+        canSeeWeb = App.team.canSee('website-products');
+      }
+      if (typeof App.team.can === 'function') canEdit = App.team.can('products.edit');
+    }
+  } catch (e) {}
+  var opts = [];
+  if (canSeeInv && canEdit) opts.push({ key: 'local', label: 'منتج محلي', open: function () { openProdM(); } });
+  if (canSeeWeb && canEdit) opts.push({ key: 'site', label: 'منتج موقع', open: function () { openWebProductM(); } });
+  return opts;
+}
+function openNewProductChooser(invokingBtn) {
+  var opts = newProductChooserOptions();
+  if (!opts.length) {
+    try { if (typeof toast === 'function') toast('مفيش صلاحية إنشاء منتج', 'err'); } catch (e) {}
+    return;
+  }
+  if (opts.length === 1) { opts[0].open(); return; }
+  var btn = invokingBtn || null;
+  try {
+    if (!btn && typeof document !== 'undefined' && document.activeElement && document.activeElement.tagName === 'BUTTON') btn = document.activeElement;
+  } catch (e) {}
+  closeNewProductChooser(false);
+  var host = null;
+  try { host = document.createElement('div'); } catch (e) { return; }
+  if (!host) return;
+  host.id = 'newProdChooser';
+  try { host.setAttribute('role', 'menu'); } catch (e) {}
+  host.style.cssText = 'position:fixed;z-index:1200;min-width:180px;background:var(--surf,#fff);border:1px solid var(--bdr,#ddd);border-radius:10px;padding:6px;box-shadow:0 8px 24px rgba(0,0,0,.18)';
+  var btns = [];
+  opts.forEach(function (o) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    try { b.setAttribute('role', 'menuitem'); b.setAttribute('data-opt', o.key); } catch (e) {}
+    b.textContent = o.label;
+    b.style.cssText = 'display:block;width:100%;text-align:right;padding:9px 10px;border:0;background:transparent;cursor:pointer;font-family:inherit;font-size:13px;border-radius:8px';
+    b.addEventListener('click', function () { closeNewProductChooser(false); o.open(); });
+    host.appendChild(b);
+    btns.push(b);
+  });
+  host.addEventListener('keydown', function (ev) {
+    var idx = -1;
+    try { idx = btns.indexOf(document.activeElement); } catch (e) {}
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); btns[idx < 0 ? 0 : (idx + 1) % btns.length].focus(); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); btns[idx < 0 ? btns.length - 1 : (idx - 1 + btns.length) % btns.length].focus(); }
+    else if (ev.key === 'Home') { ev.preventDefault(); btns[0].focus(); }
+    else if (ev.key === 'End') { ev.preventDefault(); btns[btns.length - 1].focus(); }
+    else if (ev.key === 'Tab') {
+      ev.preventDefault();
+      if (ev.shiftKey) btns[idx <= 0 ? btns.length - 1 : idx - 1].focus();
+      else btns[idx < 0 ? 0 : (idx + 1) % btns.length].focus();
+    }
+    else if (ev.key === 'Escape') { ev.preventDefault(); closeNewProductChooser(true); }
+  });
+  try { document.body.appendChild(host); } catch (e) { return; }
+  // Position under the button; flip up near the bottom edge, and
+  // flip left near the right edge in RTL.
+  try {
+    var r = (btn && btn.getBoundingClientRect) ? btn.getBoundingClientRect() : null;
+    var vw = (typeof window !== 'undefined' && window.innerWidth) || 1024;
+    var vh = (typeof window !== 'undefined' && window.innerHeight) || 768;
+    var h = host.offsetHeight || 96, w = host.offsetWidth || 190;
+    var top = 8, left = 8;
+    if (r) top = (r.bottom + h + 8 <= vh) ? (r.bottom + 4) : Math.max(8, r.top - h - 4);
+    var rtl = false;
+    try { rtl = !!(document.documentElement && document.documentElement.getAttribute && document.documentElement.getAttribute('dir') === 'rtl'); } catch (e) {}
+    if (r) {
+      if (rtl) left = Math.max(8, r.right - w);
+      else left = Math.min(Math.max(8, r.left), Math.max(8, vw - w - 8));
+    }
+    host.style.top = top + 'px';
+    host.style.left = left + 'px';
+  } catch (e) {}
+  _newProdChooserEl = host;
+  _newProdChooserBtn = btn;
+  newProductChooserOpen = true;
+  _newProdChooserDocClick = function (ev) {
+    try {
+      var t = ev && ev.target;
+      if (host.contains && host.contains(t)) return;
+      if (btn && btn.contains && btn.contains(t)) return;
+      closeNewProductChooser(true);
+    } catch (e) {}
+  };
+  _newProdChooserDocKey = function (ev) {
+    if (ev && ev.key === 'Escape') { try { ev.preventDefault(); } catch (e) {} closeNewProductChooser(true); }
+  };
+  try { document.addEventListener('click', _newProdChooserDocClick); } catch (e) {}
+  try { document.addEventListener('keydown', _newProdChooserDocKey); } catch (e) {}
+  try { if (btns[0] && btns[0].focus) btns[0].focus(); } catch (e) {}
+}
+function closeNewProductChooser(returnFocus) {
+  if (_newProdChooserEl) {
+    try {
+      if (_newProdChooserEl.remove) _newProdChooserEl.remove();
+      else if (_newProdChooserEl.parentNode) _newProdChooserEl.parentNode.removeChild(_newProdChooserEl);
+    } catch (e) {}
+    _newProdChooserEl = null;
+  }
+  if (_newProdChooserDocClick) { try { document.removeEventListener('click', _newProdChooserDocClick); } catch (e) {} _newProdChooserDocClick = null; }
+  if (_newProdChooserDocKey) { try { document.removeEventListener('keydown', _newProdChooserDocKey); } catch (e) {} _newProdChooserDocKey = null; }
+  newProductChooserOpen = false;
+  if (returnFocus && _newProdChooserBtn) { try { _newProdChooserBtn.focus(); } catch (e) {} }
+  _newProdChooserBtn = null;
+}
+function isNewProductChooserOpen() { return newProductChooserOpen; }
+
 function openProdM(){['pId','pNm','pCd','pCat','pCst','pPr','pSt','pDs'].forEach(id=>$(id).value='');$('pMs').value='5';$('pUn').value='قطعة';$('mProdT').textContent='إضافة منتج جديد';$('mProd').classList.remove('hidden');}
-function editProd(id){const p=products.find(x=>x.id===id);if(!p)return;$('pId').value=p.id;$('pNm').value=p.name||'';$('pCd').value=p.code||'';$('pCat').value=p.category||'';$('pCst').value=p.costPrice||'';$('pPr').value=p.price||'';$('pSt').value=p.stock||'';$('pDs').value=p.description||'';$('pMs').value=p.minStock||5;$('pUn').value=p.unit||'قطعة';$('mProdT').textContent='تعديل المنتج';$('mProd').classList.remove('hidden');}
+function editProd(id){const p=products.find(x=>x.id===id);if(!p)return;
+  // 1.1.9 Item 6: the assistant's row context follows the open product.
+  try{ if(typeof setAiSelectedRow==='function') setAiSelectedRow('product', id); }catch(e){}
+  $('pId').value=p.id;$('pNm').value=p.name||'';$('pCd').value=p.code||'';$('pCat').value=p.category||'';$('pCst').value=p.costPrice||'';$('pPr').value=p.price||'';$('pSt').value=p.stock||'';$('pDs').value=p.description||'';$('pMs').value=p.minStock||5;$('pUn').value=p.unit||'قطعة';$('mProdT').textContent='تعديل المنتج';$('mProd').classList.remove('hidden');}
 async function saveProd(){const nm=$('pNm').value.trim();if(!nm){toast('اسم المنتج مطلوب','err');return;}const p={id:$('pId').value||null,name:nm,code:$('pCd').value,category:$('pCat').value,costPrice:parseFloat($('pCst').value)||0,price:parseFloat($('pPr').value)||0,stock:parseInt($('pSt').value)||0,unit:$('pUn').value,minStock:parseInt($('pMs').value)||5,description:$('pDs').value};
 // 1.1.8 item 17: capture the old price/cost BEFORE the save so a
 // real change is recorded in the price history afterwards.
 const oldProd=p.id?products.find(x=>x.id===p.id):null;
 const oldPrice=oldProd?oldProd.price:undefined, oldCost=oldProd?oldProd.costPrice:undefined;
-let sv=window.api?await window.api.saveProduct(p):{...p,id:p.id||uid()};const i=products.findIndex(x=>x.id===sv.id);if(i!==-1)products[i]=sv;else products.push(sv);closeM('mProd');rProds();saveAll();SFX.success();toast('تم حفظ المنتج');
+let sv=window.api?await window.api.saveProduct(p):{...p,id:p.id||uid()};const i=products.findIndex(x=>x.id===sv.id);if(i!==-1)products[i]=sv;else products.push(sv);closeM('mProd');rProductsMerged();saveAll();SFX.success();toast('تم حفظ المنتج');
 if(oldProd&&typeof recordPriceChange==='function'){
   try{
     await recordPriceChange({productId:sv.id,productName:sv.name,field:'price',from:oldPrice,to:sv.price,source:'local-product'});
     await recordPriceChange({productId:sv.id,productName:sv.name,field:'costPrice',from:oldCost,to:sv.costPrice,source:'local-product'});
   }catch(e){}
 }}
-async function delProd(id){const ok=await confirmAction('هل تريد حذف هذا المنتج نهائياً؟',{ico:'trash',ok:'حذف',danger:true});if(!ok)return;if(window.api)await window.api.deleteProduct(id);products=products.filter(p=>p.id!==id);rProds();saveAll();toast('تم الحذف');}
+async function delProd(id){const ok=await confirmAction('هل تريد حذف هذا المنتج نهائياً؟',{ico:'trash',ok:'حذف',danger:true});if(!ok)return;if(window.api)await window.api.deleteProduct(id);products=products.filter(p=>p.id!==id);rProductsMerged();saveAll();toast('تم الحذف');}
 function updStockBadge(sel){
   const opt=sel.options[sel.selectedIndex];
   const stock=parseInt(opt?.dataset.stock||0);
@@ -180,18 +690,18 @@ function rStoreTemplates(){
     const tokens=t.tokens||{};
     let actions='';
     if(bundle){
-      if(status==='draft') actions='<button class="btn btn-p btn-sm" '+(live||!rep.passed?'disabled':'')+' onclick="activateStoreTemplate(\''+t.id+'\')">'+icOrDot('check')+' تفعيل على الموقع</button><button class="btn btn-p btn-sm" onclick="moveTemplateToPreview(\''+t.id+'\')">'+icOrDot('check')+' تحقق وانقل للمعاينة</button><button class="btn btn-g btn-sm" onclick="openTemplatePreview(\''+t.id+'\')">معاينة</button>';
-      else if(status==='preview') actions='<button class="btn btn-p btn-sm" '+(live||!rep.passed?'disabled':'')+' onclick="activateStoreTemplate(\''+t.id+'\')">'+icOrDot('check')+' تفعيل على الموقع</button><button class="btn btn-g btn-sm" onclick="openTemplatePreview(\''+t.id+'\')">معاينة</button><button class="btn btn-p btn-sm" onclick="approveStoreTemplate(\''+t.id+'\')">'+icOrDot('check')+' اعتماد</button><button class="btn btn-g btn-sm" onclick="draftStoreTemplate(\''+t.id+'\')">رجوع لمسودة</button>';
-      else if(status==='approved') actions='<button class="btn btn-p btn-sm" '+(live||!rep.passed?'disabled':'')+' onclick="activateStoreTemplate(\''+t.id+'\')">'+icOrDot('check')+' تفعيل على الموقع</button><button class="btn btn-g btn-sm" onclick="openTemplatePreview(\''+t.id+'\')">معاينة</button>';
+      if(status==='draft') actions='<button class="btn btn-p btn-sm" '+(live||!rep.passed?'disabled':'')+' data-eh-click="activateStoreTemplate" data-a0="\'+t.id+\'">'+icOrDot('check')+' تفعيل على الموقع</button><button class="btn btn-p btn-sm" data-eh-click="moveTemplateToPreview" data-a0="\'+t.id+\'">'+icOrDot('check')+' تحقق وانقل للمعاينة</button><button class="btn btn-g btn-sm" data-eh-click="openTemplatePreview" data-a0="\'+t.id+\'">معاينة</button>';
+      else if(status==='preview') actions='<button class="btn btn-p btn-sm" '+(live||!rep.passed?'disabled':'')+' data-eh-click="activateStoreTemplate" data-a0="\'+t.id+\'">'+icOrDot('check')+' تفعيل على الموقع</button><button class="btn btn-g btn-sm" data-eh-click="openTemplatePreview" data-a0="\'+t.id+\'">معاينة</button><button class="btn btn-p btn-sm" data-eh-click="approveStoreTemplate" data-a0="\'+t.id+\'">'+icOrDot('check')+' اعتماد</button><button class="btn btn-g btn-sm" data-eh-click="draftStoreTemplate" data-a0="\'+t.id+\'">رجوع لمسودة</button>';
+      else if(status==='approved') actions='<button class="btn btn-p btn-sm" '+(live||!rep.passed?'disabled':'')+' data-eh-click="activateStoreTemplate" data-a0="\'+t.id+\'">'+icOrDot('check')+' تفعيل على الموقع</button><button class="btn btn-g btn-sm" data-eh-click="openTemplatePreview" data-a0="\'+t.id+\'">معاينة</button>';
       else if(status==='active') actions=live
-        ?'<button class="btn btn-g btn-sm" onclick="rollbackStoreTemplate()">رجوع للقالب السابق</button>'
-        :'<button class="btn btn-p btn-sm" '+(rep.passed?'':'disabled')+' onclick="activateStoreTemplate(\''+t.id+'\')">'+icOrDot('check')+' تفعيل على الموقع</button><button class="btn btn-g btn-sm" onclick="openTemplatePreview(\''+t.id+'\')">معاينة</button>';
+        ?'<button class="btn btn-g btn-sm" data-eh-click="rollbackStoreTemplate">رجوع للقالب السابق</button>'
+        :'<button class="btn btn-p btn-sm" '+(rep.passed?'':'disabled')+' data-eh-click="activateStoreTemplate" data-a0="\'+t.id+\'">'+icOrDot('check')+' تفعيل على الموقع</button><button class="btn btn-g btn-sm" data-eh-click="openTemplatePreview" data-a0="\'+t.id+\'">معاينة</button>';
       else if(status==='retired') actions='<span style="font-size:12px;color:var(--t3)">متقاعد — مش بيتفعّل تاني</span>';
-      if(status!=='retired'&&t.id!=='classic') actions+=' <button class="btn btn-g btn-sm" onclick="retireStoreTemplate(\''+t.id+'\')">تقاعد</button>';
-      actions+=' <button class="btn btn-g btn-sm" onclick="validateStoreTemplate(\''+t.id+'\')">تحقق</button>';
+      if(status!=='retired'&&t.id!=='classic') actions+=' <button class="btn btn-g btn-sm" data-eh-click="retireStoreTemplate" data-a0="\'+t.id+\'">تقاعد</button>';
+      actions+=' <button class="btn btn-g btn-sm" data-eh-click="validateStoreTemplate" data-a0="\'+t.id+\'">تحقق</button>';
     }else{
-      actions='<button class="btn btn-p btn-sm" '+(live||!rep.passed?'disabled':'')+' onclick="activateStoreTemplate(\''+t.id+'\')">'+icOrDot('check')+' تفعيل على الموقع</button>'
-        +'<button class="btn btn-g btn-sm" onclick="toggleTplGridEdit(\''+t.id+'\')">تعديل الشبكة</button>';
+      actions='<button class="btn btn-p btn-sm" '+(live||!rep.passed?'disabled':'')+' data-eh-click="activateStoreTemplate" data-a0="\'+t.id+\'">'+icOrDot('check')+' تفعيل على الموقع</button>'
+        +'<button class="btn btn-g btn-sm" data-eh-click="toggleTplGridEdit" data-a0="\'+t.id+\'">تعديل الشبكة</button>';
     }
     return`<div class="cd" style="padding:16px;${live?'border:2px solid var(--grn)':''}">
       ${thumb?'<img src="'+escHtml(thumb)+'" style="width:100%;height:180px;object-fit:cover;border-radius:10px;margin-bottom:10px" alt="معاينة '+escHtml(nm.ar)+'">':''}
@@ -216,13 +726,13 @@ function rStoreTemplates(){
       <div id="tplVal-${t.id}" style="font-size:12px;margin-top:8px"></div>
       ${bundle?'':`<div id="tplGrid-${t.id}" style="display:none;margin-top:10px;padding:12px;background:var(--hov);border-radius:10px">
         <div style="display:flex;gap:14px;flex-wrap:wrap">
-          <label style="font-size:12px;color:var(--t2)">الأعمدة — منتجات في الصف<br><input id="tplCols-${t.id}" type="number" min="1" max="12" placeholder="تلقائي" value="${grid.columns!=null?grid.columns:''}" oninput="updTplCap('${t.id}')" style="width:90px;padding:6px 8px;margin-top:4px"></label>
-          <label style="font-size:12px;color:var(--t2)">الصفوف قبل «عرض المزيد»<br><input id="tplRows-${t.id}" type="number" min="1" max="20" placeholder="كل المنتجات" value="${grid.rows!=null?grid.rows:''}" oninput="updTplCap('${t.id}')" style="width:90px;padding:6px 8px;margin-top:4px"></label>
+          <label style="font-size:12px;color:var(--t2)">الأعمدة — منتجات في الصف<br><input id="tplCols-${t.id}" type="number" min="1" max="12" placeholder="تلقائي" value="${grid.columns!=null?grid.columns:''}" data-eh-input="updTplCap" data-a0="${t.id}" style="width:90px;padding:6px 8px;margin-top:4px"></label>
+          <label style="font-size:12px;color:var(--t2)">الصفوف قبل «عرض المزيد»<br><input id="tplRows-${t.id}" type="number" min="1" max="20" placeholder="كل المنتجات" value="${grid.rows!=null?grid.rows:''}" data-eh-input="updTplCap" data-a0="${t.id}" style="width:90px;padding:6px 8px;margin-top:4px"></label>
         </div>
         <div id="tplCap-${t.id}" style="font-size:11px;color:var(--t3);margin-top:8px">${tplCapText(grid)}</div>
         <div style="display:flex;gap:8px;margin-top:10px">
-          <button class="btn btn-p btn-sm" onclick="saveTemplateGrid('${t.id}')">حفظ الشبكة</button>
-          <button class="btn btn-g btn-sm" onclick="toggleTplGridEdit('${t.id}')">إلغاء</button>
+          <button class="btn btn-p btn-sm" data-eh-click="saveTemplateGrid" data-a0="${t.id}">حفظ الشبكة</button>
+          <button class="btn btn-g btn-sm" data-eh-click="toggleTplGridEdit" data-a0="${t.id}">إلغاء</button>
         </div>
         <div id="tplGridMsg-${t.id}" style="font-size:12px;color:var(--red);margin-top:6px"></div>
       </div>`}
@@ -442,7 +952,7 @@ function rStoreLowStock(){
     ? low.map(function(x){
         return `<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--bdr);align-items:center">
           <span style="font-weight:600">${escHtml(x.name)}</span>
-          <span style="display:flex;gap:10px;align-items:center"><span style="color:var(--red);font-size:12px">المتاح ${x.available} — الحد ${x.minStock} (مخزون ${x.stock}، محجوز ${x.reserved})</span><button class="btn btn-g btn-sm" onclick="orderFromSupplier('${x.id}','store')">اطلب من المورد</button></span>
+          <span style="display:flex;gap:10px;align-items:center"><span style="color:var(--red);font-size:12px">المتاح ${x.available} — الحد ${x.minStock} (مخزون ${x.stock}، محجوز ${x.reserved})</span><button class="btn btn-g btn-sm" data-eh-click="orderFromSupplier" data-a0="${x.id}" data-a1="store">اطلب من المورد</button></span>
         </div>`;
       }).join('')
     : '<div style="color:var(--t3)">كل منتجات الموقع فوق حد التنبيه.</div>';
@@ -566,37 +1076,13 @@ function isValidProductImageUrl(v){
   if(!s||s==='[object Object]') return false;
   return s.indexOf('http://')===0||s.indexOf('https://')===0||s.indexOf('data:')===0;
 }
-function rWebsiteProducts(){
-  const el=$('webProdList'); if(!el) return;
-  const st=$('webProdStatus');
-  if(!window.StoreFB||!window.StoreFB.state.connected){
-    if(st) st.textContent='غير متصل — سجّل دخول المتجر من شاشة الدخول عشان تشوف منتجات الموقع.';
-    el.innerHTML='';
-    return;
-  }
-  const q=($('webProdSearch')?.value||'').toLowerCase();
-  let l=[...storeProducts];
-  if(q) l=l.filter(function(p){return (p.name||'').toLowerCase().includes(q);});
-  if(st) st.textContent=storeProducts.length?storeProducts.length+' منتج على الموقع':'لا توجد منتجات على الموقع بعد.';
-  el.innerHTML=l.length?l.map(function(p){
-    const avail=storeInvAvail(p.id);
-    const img=productImageUrl(p);
-    return`<tr>
-      <td>${img?`<img src="${escHtml(img)}" style="width:44px;height:44px;object-fit:cover;border-radius:8px">`:'<span style="color:var(--t3)">—</span>'}</td>
-      <td style="font-weight:700">${escHtml(p.name||p.id)}<br><span style="font-weight:400;font-size:11px;color:var(--t3)">${escHtml(p.description||'')}</span></td>
-      <td><span class="bx bx-p">${escHtml(webCatName(p.categoryId||p.category))}</span></td>
-      <td class="mn-t mo2">${(function(){const price=p.price||0;const base=(p.basePrice!=null&&Number(p.basePrice)>price)?Number(p.basePrice):null;if(base==null) return curr(price);const saving=base-price;const pct=pcSalePercent(price,base);const age=pcDiscountAgeDays(p.discountSetAt);return `<span style="text-decoration:line-through;color:var(--t3);font-size:11px">${curr(base)}</span> ${curr(price)}<br><span class="bx bx-g" style="font-size:11px">وفّر ${curr(saving)}</span>${pct!=null?` <span class="bx bx-p" style="font-size:11px">خصم ${pct}٪</span>`:''}${age!=null?`<br><span style="font-size:11px;color:var(--t3)">خصم نشط منذ ${age} يوم</span>`:''}`;})()}</td>
-      <td>${avail==null?'<span style="color:var(--t3)">—</span>':`<span class="bx ${avail<=((p.minStock==null)?5:p.minStock)?'bx-r':'bx-g'}">${avail}</span>`}</td>
-      <td><button class="btn btn-sm ${p.featured?'btn-p':'btn-g'}" onclick="toggleFeatured('${p.id}',${p.featured?1:0})" title="تبديل المميز">${p.featured?'مميز':'عادي'}</button></td>
-      <td><div class="row-acts">
-        <button class="ra edit" onclick="editWebProduct('${p.id}')" title="تعديل">${icOrDot('edit')}</button>
-        <button class="ra del" onclick="delWebProduct('${p.id}')" title="حذف">${icOrDot('trash')}</button>
-      </div></td>
-    </tr>`;
-  }).join(''):'<tr><td colspan="7">'+es(icOrDot('box'),'لا توجد منتجات مطابقة')+'</td></tr>';
-}
 function openWebProductM(){
-  if(!window.StoreFB||!window.StoreFB.state.connected){ toast('سجّل دخول المتجر الأول','err'); return; }
+  // Signed-out vs offline are two different toasts: no user means
+  // "sign in first"; a signed-in member with no connection means
+  // "needs a connection" (isOnline() from js/net-status.js — the
+  // old state.connected check could not tell them apart).
+  if(!window.StoreFB||!window.StoreFB.state||!window.StoreFB.state.user){ toast('سجّل دخول المتجر الأول','err'); return; }
+  if(!netIsOnline()){ toast('محتاج اتصال','err'); return; }
   $('wpId').value='';$('wpName').value='';$('wpPrice').value='';$('wpBasePrice').value='';$('wpCost').value='';
   $('wpStock').value='';$('wpMinStock').value='5';$('wpDesc').value='';$('wpImg').value='';
   $('wpImgPreview').innerHTML='';$('wpFeatured').checked=false;
@@ -609,7 +1095,8 @@ function openWebProductM(){
 }
 // The website-product cost field is gated by
 // cost.view — the same check for the products-page cost
-// column. Fail-open when the team module is not loaded (see rProds).
+// column. Fail-open when the team module is not loaded (see
+// rProductsMerged).
 function canSeeCost(){
   var showCost = true;
   try { if (typeof App !== 'undefined' && App.team && typeof App.team.can === 'function') showCost = App.team.can('cost.view'); } catch (e) {}
@@ -692,7 +1179,8 @@ async function uploadWebProductImage(input){
   }
 }
 async function saveWebProduct(){
-  const fb=window.StoreFB; if(!fb||!fb.state.connected){ toast('سجّل دخول المتجر الأول','err'); return; }
+  const fb=window.StoreFB; if(!fb||!fb.state||!fb.state.user){ toast('سجّل دخول المتجر الأول','err'); return; }
+  if(!netIsOnline()){ toast('محتاج اتصال','err'); return; }
   const name=($('wpName').value||'').trim();
   if(!name){ toast('اسم المنتج مطلوب','err'); return; }
   const price=parseFloat($('wpPrice').value);
@@ -849,6 +1337,36 @@ async function saveWebProduct(){
     toast(e.message||'تعذر حفظ المنتج','err');
   }
 }
+// 1.1.9 Item 6 (D10): stock-only write for the AI assistant —
+// never saveProd (which would touch price/costPrice). Same reserved
+// guard as the store-product save (stock < reserved is refused),
+// same audited-write path (inventory stock + reserved, products
+// inStock). Returns {ok:true} / {ok:false, reason}.
+async function updateStockOnly(id, qty){
+  var stock=parseInt(qty,10);
+  if(isNaN(stock)||stock<0) return {ok:false,reason:'invalid-qty'};
+  var inv=(typeof storeInventoryMap!=='undefined'&&storeInventoryMap)?(storeInventoryMap[id]||{}):{};
+  var reserved=inv.reserved||0;
+  if(stock<reserved){
+    try{ if(typeof toast==='function') toast('المخزون ('+stock+') أقل من الكمية المحجوزة ('+reserved+') — قلّل الحجز الأول أو زوّد المخزون','err'); }catch(e){}
+    return {ok:false,reason:'below-reserved'};
+  }
+  var fb=window.StoreFB; if(!fb) return {ok:false,reason:'offline'};
+  try{
+    var oldValues={};
+    if(inv.stock!==undefined) oldValues['inventory/'+id]={stock:inv.stock};
+    await fb.auditedWrite({
+      writes:{['inventory/'+id]:{stock:stock,reserved:reserved},['products/'+id]:{inStock:(stock-reserved)>0}},
+      sensitive:{['inventory/'+id]:{stock:stock,reserved:reserved},['products/'+id]:{inStock:(stock-reserved)>0}},
+      oldValues:oldValues,
+      operation:'stock_update',
+      topNewValues:{productId:id}
+    });
+    return {ok:true};
+  }catch(e){
+    return {ok:false,reason:'write-failed',error:e&&e.message};
+  }
+}
 async function toggleFeatured(id, currentlyFeatured){
   const fb=window.StoreFB; if(!fb) return;
   try{
@@ -894,8 +1412,8 @@ function rWebsiteCategories(){
       <td>${c.order||0}</td>
       <td>${count} منتج</td>
       <td><div class="row-acts">
-        <button class="ra edit" onclick="editWebCategory('${c.id}')" title="تعديل">${icOrDot('edit')}</button>
-        <button class="ra del" onclick="delWebCategory('${c.id}')" title="حذف">${icOrDot('trash')}</button>
+        <button class="ra edit" data-eh-click="editWebCategory" data-a0="${c.id}" title="تعديل">${icOrDot('edit')}</button>
+        <button class="ra del" data-eh-click="delWebCategory" data-a0="${c.id}" title="حذف">${icOrDot('trash')}</button>
       </div></td>
     </tr>`;
   }).join(''):'<tr><td colspan="5">'+es(icOrDot('box'),'لا توجد فئات')+'</td></tr>';
@@ -1025,8 +1543,8 @@ function renderPromoEndDates(){
     const val=(p&&p.endDate&&F)?F.isoToLocalInput(p.endDate):'';
     return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">'
       +'<span style="font-size:12px;flex:1;min-width:120px">'+escHtml(title)+'</span>'
-      +'<input type="datetime-local" id="hpPromoEnd-'+i+'" value="'+escHtml(val)+'" onchange="setPromoEndDate('+i+',this.value)" style="padding:6px 8px;direction:ltr">'
-      +'<button class="btn btn-g btn-sm" onclick="setPromoEndDate('+i+',\'\')">مسح</button>'
+      +'<input type="datetime-local" id="hpPromoEnd-'+i+'" value="'+escHtml(val)+'" data-eh-change="setPromoEndDate" data-a0="+i+" data-a1="__THIS_VALUE__" style="padding:6px 8px;direction:ltr">'
+      +'<button class="btn btn-g btn-sm" data-eh-click="setPromoEndDate" data-a0="+i+" data-a1="">مسح</button>'
       +'</div>';
   }).join('');
 }
@@ -1120,7 +1638,15 @@ function reloadWebsitePreview(){
 }
 // ---- App namespace (1.1.6 Step 0): named interface for other modules ----
 App.products = {
-  render: rProds,
+  render: rProductsMerged,
+  renderProductsMerged: rProductsMerged,
+  mergeProducts,
+  visibleColumns: mergedVisibleColumns,
+  siteCost: mergedSiteCost,
+  openNewProductChooser,
+  closeNewProductChooser,
+  isNewProductChooserOpen,
+  newProductChooserOptions,
   openProduct: openProdM,
   editProduct: editProd,
   saveProduct: saveProd,
@@ -1161,7 +1687,6 @@ App.products = {
   pcSalePercent,
   pcTsToDate,
   pcDiscountAgeDays,
-  renderWebsiteProducts: rWebsiteProducts,
   openWebProduct: openWebProductM,
   editWebProduct,
   uploadWebProductImage,
@@ -1182,7 +1707,9 @@ App.products = {
   saveWebsiteHomepage,
   reloadWebsitePreview,
   // The unified products feed (local + Firestore +
-  // inventory). The products page merge itself waits for the migration
-  // migration; this is the feed the dashboard widgets read.
+  // inventory). The products page itself is merged by id in
+  // rProductsMerged — same id key, halves kept separate, NOT this
+  // feed's overwrite behaviour; this feed is what the dashboard
+  // widgets read.
   unifiedProducts: function(){ return App.projection.unifiedProducts(); },
 };

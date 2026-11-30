@@ -63,8 +63,8 @@ function renderDailyCloseCard() {
     + (snap.partialSync ? '<div style="font-size:12px;color:var(--goldtx);margin-top:8px">مزامنة جزئية — الأرقام ممكن تكون ناقصة</div>' : '')
     + (snap.codLocalOnly ? '<div style="font-size:11px;color:var(--t3);margin-top:8px">دفعات COD هنا من الجهاز ده بس — دفعة اتسجّلت على جهاز تاني مش هتظهر لحد ما تتزامن حالة الطلب.</div>' : '')
     + '<div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">'
-    + '<button class="btn btn-p btn-sm" onclick="printDailyClose()">طباعة التقرير</button>'
-    + '<button class="btn btn-g btn-sm" onclick="closeDailyDay()">إغلاق اليوم وحفظ' + (closed ? ' (مقفول قبل كده)' : '') + '</button>'
+    + '<button class="btn btn-p btn-sm" data-eh-click="printDailyClose">طباعة التقرير</button>'
+    + '<button class="btn btn-g btn-sm" data-eh-click="closeDailyDay">إغلاق اليوم وحفظ' + (closed ? ' (مقفول قبل كده)' : '') + '</button>'
     + '</div>';
   renderDailyCloseArchive();
 }
@@ -77,7 +77,7 @@ function renderDailyCloseArchive() {
   el.innerHTML = days.length ? days.map(function (d) {
     var rec = arch[d] || {};
     var snap = rec.snapshot || {};
-    return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--br)"><span style="font-size:13px">' + d + ' · صافي ' + curr(snap.net || 0) + ' · محصّل ' + curr(snap.collected || 0) + '</span><button class="btn btn-g btn-sm" onclick="reprintDailyClose(\'' + d + '\')">إعادة طباعة</button></div>';
+    return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--br)"><span style="font-size:13px">' + d + ' · صافي ' + curr(snap.net || 0) + ' · محصّل ' + curr(snap.collected || 0) + '</span><button class="btn btn-g btn-sm" data-eh-click="reprintDailyClose" data-a0="' + d + '">إعادة طباعة</button></div>';
   }).join('') : '<div style="font-size:12px;color:var(--t3)">مفيش أيام مقفولة لسه.</div>';
 }
 
@@ -159,8 +159,9 @@ function printDailyClose(dateStr, snapshot) {
   pw.document.write('<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8">'
     + '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">'
     + '<title>إغلاق يوم ' + d + '</title><style>body{margin:0;background:#fff}@media print{body{margin:0}}</style>'
-    + '</head><body>' + html + '<script>window.onload=()=>{window.print()}<\\/script></body></html>');
+    + '</head><body>' + html + '</body></html>');
   pw.document.close();
+  printWindowAfterLoad(pw);
   return true;
 }
 

@@ -169,7 +169,13 @@ function applyPageVisibility() {
     items.forEach(function (el) {
       var p = el.dataset && el.dataset.p;
       if (!p) return;
-      el.style.display = canSee(p) ? '' : 'none';
+      // 1.1.9 item 5: the merged products page has ONE sidebar entry
+      // (data-p="inventory") but TWO permission keys — it shows when
+      // the member has either one.
+      var visible = (p === 'inventory')
+        ? (canSee('inventory') || canSee('website-products'))
+        : canSee(p);
+      el.style.display = visible ? '' : 'none';
     });
     var groups = document.querySelectorAll('.ng');
     groups.forEach(function (g) {
@@ -206,7 +212,12 @@ function refreshMyPermissions() {
   myPermissions = resolvePermissions(me);
   applyPageVisibility();
   var cur = currentPageId();
-  if (cur && myPermissions.pages.indexOf(cur) === -1) {
+  // 1.1.9 item 5: 'inventory' counts as permitted when the member
+  // has either products key — otherwise a website-only member would
+  // be bounced off the merged page on the next focus/sync.
+  var curAllowed = cur && (myPermissions.pages.indexOf(cur) !== -1
+    || (cur === 'inventory' && myPermissions.pages.indexOf('website-products') !== -1));
+  if (cur && !curAllowed) {
     var first = myPermissions.pages[0] || 'dashboard';
     teamToast('اتغيرت صلاحياتك — اتنقلت لأول صفحة مسموحة ليك', 'err');
     if (typeof nav === 'function') nav(first);
@@ -246,7 +257,12 @@ function installPermissionRefresh() {
   if (typeof nav === 'function' && !nav.__permWrapped) {
     var origNav = nav;
     var wrappedNav = function (p) {
-      if (!canSee(p)) { teamToast('دي مش من صلاحياتك', 'err'); return; }
+      // 1.1.9 item 5: nav('inventory') is allowed with either
+      // products key — the merged page serves both.
+      var allowed = (p === 'inventory')
+        ? (canSee('inventory') || canSee('website-products'))
+        : canSee(p);
+      if (!allowed) { teamToast('دي مش من صلاحياتك', 'err'); return; }
       return origNav.apply(this, arguments);
     };
     wrappedNav.__permWrapped = true;
@@ -323,7 +339,7 @@ function renderTeamForm() {
   var roleOpts = (isOwner() ? TEAM_ROLES : ['sales-manager', 'customer-replies']).map(function (r) { return '<option value="' + r + '">' + ROLE_LABELS[r] + '</option>'; }).join('');
   host.innerHTML = '<div class="cd" style="margin-bottom:16px"><div class="cd-hd"><div class="cd-t"><span>إضافة / تعديل عضو</span></div></div>'
     + '<div style="padding:22px;display:flex;flex-direction:column;gap:14px">'
-    + '<div class="fg"><div class="fgr full"><label>العضو</label><select id="tfMember" onchange="onTeamMemberSelect()">' + memberOpts + '</select>'
+    + '<div class="fg"><div class="fgr full"><label>العضو</label><select id="tfMember" data-eh-change="onTeamMemberSelect">' + memberOpts + '</select>'
     + '<div style="font-size:11px;color:var(--t3);margin-top:6px">اختار عضو للتعديل، أو سيبها على «عضو جديد». حساب الدخول نفسه بيتعمل من Firebase Console الأول.</div></div></div>'
     + '<div style="display:flex;gap:12px;flex-wrap:wrap">'
     + '<div class="fg" style="flex:1;min-width:200px"><div class="fgr full"><label>الاسم</label><input id="tfName" placeholder="اسم العضو"></div></div>'
@@ -331,10 +347,10 @@ function renderTeamForm() {
     + '</div>'
     + '<div style="display:flex;gap:12px;flex-wrap:wrap">'
     + '<div class="fg" style="flex:1;min-width:200px"><div class="fgr full"><label>UID — من إيصال إنشاء الحساب في Console</label><input id="tfUid" dir="ltr" style="text-align:left" placeholder="Auth UID"></div></div>'
-    + '<div class="fg" style="flex:1;min-width:200px"><div class="fgr full"><label>الدور</label><select id="tfRole" onchange="syncTeamFormPicks()">'
+    + '<div class="fg" style="flex:1;min-width:200px"><div class="fgr full"><label>الدور</label><select id="tfRole" data-eh-change="syncTeamFormPicks">'
     + roleOpts
     + '</select></div></div>'
-    + '<div class="fg" style="flex:0 0 auto;align-self:flex-end"><button class="btn btn-g" onclick="loadTeamMemberIntoForm()">تحميل بيانات العضو</button></div>'
+    + '<div class="fg" style="flex:0 0 auto;align-self:flex-end"><button class="btn btn-g" data-eh-click="loadTeamMemberIntoForm">تحميل بيانات العضو</button></div>'
     + '</div>'
     + '<div><div style="font-weight:700;font-size:13px;margin-bottom:8px">الصفحات اللي يشوفها</div>'
     + '<div id="tfPages" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px">'
@@ -345,8 +361,8 @@ function renderTeamForm() {
     + TEAM_ACTIONS.map(function (a) { return teamFormCheckbox('tfAction_' + a, a, ACTION_LABELS[a] || a, false); }).join('')
     + '</div></div>'
     + '<div id="tfMsg" style="font-size:12px;color:var(--t3)"></div>'
-    + '<div style="display:flex;gap:8px"><button id="tfSaveBtn" class="btn btn-p" onclick="submitTeamForm()">حفظ العضو</button><button class="btn btn-g" onclick="renderTeamForm()">إلغاء</button></div>'
-    + (isOwner()?'<div style="margin-top:10px"><button class="btn btn-g btn-sm" onclick="grantDebtsPageToSalesManagers()">إضافة صفحة الديون لمديري المبيعات الحاليين</button><span style="font-size:11px;color:var(--t3);margin-right:8px">هجرة لمرة واحدة — اللي عندهم صلاحيات مخزنة ناقصة «الديون» بس.</span></div>':'')
+    + '<div style="display:flex;gap:8px"><button id="tfSaveBtn" class="btn btn-p" data-eh-click="submitTeamForm">حفظ العضو</button><button class="btn btn-g" data-eh-click="renderTeamForm">إلغاء</button></div>'
+    + (isOwner()?'<div style="margin-top:10px"><button class="btn btn-g btn-sm" data-eh-click="grantDebtsPageToSalesManagers">إضافة صفحة الديون لمديري المبيعات الحاليين</button><span style="font-size:11px;color:var(--t3);margin-right:8px">هجرة لمرة واحدة — اللي عندهم صلاحيات مخزنة ناقصة «الديون» بس.</span></div>':'')
     + '</div></div>';
   syncTeamFormPicks();
   // 1.1.7: themed selects (tfMember / tfRole).

@@ -63,7 +63,7 @@ function renderWaybillDataSettings() {
     '<div class="fgr full"><label>رقم التواصل (يظهر أسفل البوليصة)</label><input id="wbPhone" value="' + escHtml(d.contactPhone) + '"' + dis + ' style="direction:ltr;text-align:left"></div>' +
     '</div>' +
     (editable
-      ? '<div style="margin-top:16px;display:flex;gap:8px"><button class="btn btn-p" onclick="saveWaybillDataSettings()">حفظ بيانات البوليصة</button><button class="btn btn-g" onclick="renderWaybillDataSettings()">إلغاء التعديلات</button></div>'
+      ? '<div style="margin-top:16px;display:flex;gap:8px"><button class="btn btn-p" data-eh-click="saveWaybillDataSettings">حفظ بيانات البوليصة</button><button class="btn btn-g" data-eh-click="renderWaybillDataSettings">إلغاء التعديلات</button></div>'
       : '<div style="font-size:12px;color:var(--t3);margin-top:12px">التعديل متاح لمالك البرنامج والأدمن بس.</div>') +
     '</div></div>';
 }

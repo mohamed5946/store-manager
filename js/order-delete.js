@@ -11,10 +11,16 @@ globalThis.App = globalThis.App || {};
 // Pure on the order fields: delivered or paid orders are never
 // deletable, whoever asks — the factory re-checks this from the
 // server, so a stale row cannot delete an order that was just paid.
+// 1.1.9 item 2 (Q1): a cancelled-from-returned order IS deletable
+// even when cod_paid — cancelling the return means the refund was
+// settled outside the system. The EXPLICIT cancelledFromReturned
+// flag decides, never returnedAt (which lives forever and would
+// open delete for a later lifecycle).
 function isOrderDeletable(order) {
   var o = order || {};
   if ((o.status || 'new') === 'delivered') return false;
-  if ((o.paymentStatus || 'cod_pending') === 'cod_paid') return false;
+  if ((o.paymentStatus || 'cod_pending') === 'cod_paid'
+    && !((o.status || 'new') === 'cancelled' && !!o.cancelledFromReturned)) return false;
   return true;
 }
 
@@ -37,7 +43,7 @@ function canShowOrderDelete(order) {
 function orderDeleteButtonHtml(order) {
   if (!canShowOrderDelete(order)) return '';
   var id = String((order && order.id) || '');
-  return '<button class="ra del" onclick="deleteStoreOrderUI(\'' + id + '\')" title="حذف الطلب نهائياً">' + (typeof icOrDot === 'function' ? icOrDot('trash') : 'حذف') + '</button>';
+  return '<button class="ra del" data-eh-click="deleteStoreOrderUI" data-a0="' + id + '" title="حذف الطلب نهائياً">' + (typeof icOrDot === 'function' ? icOrDot('trash') : 'حذف') + '</button>';
 }
 
 // Pure: the typed confirmation matches the last 6 characters of the
