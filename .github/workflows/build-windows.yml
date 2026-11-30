@@ -29,6 +29,9 @@ jobs:
       - name: Run syntax gate
         run: node --test
 
+      - name: CSP smoke test (1.1.9 §7.0 test 16 — automated part)
+        run: npm run smoke:csp
+
       - name: Build NSIS installer
         run: npx electron-builder --win --x64 --publish never
 
@@ -37,13 +40,3 @@ jobs:
         with:
           name: windows-installer
           path: dist/*.exe
-
-      - name: Upload exe to release v1.1.8
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem dist/*.exe | Select-Object -First 1
-          if (-not $exe) { throw "no exe found in dist/" }
-          Write-Output "Uploading $($exe.FullName) ($($exe.Length) bytes)"
-          gh release upload v1.1.8 $exe.FullName --clobber
-        env:
-          GH_TOKEN: ${{ github.token }}
