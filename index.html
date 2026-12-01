@@ -1638,6 +1638,23 @@ label{font-size:12px;font-weight:600;color:var(--t2);display:flex;align-items:ce
       <div style="margin-top:16px;display:flex;gap:8px"><button class="btn btn-p btn-3d" data-eh-click="77">حفظ المحافظات</button><button class="btn btn-g btn-3d" data-eh-click="78">إلغاء التعديلات</button></div>
     </div>
   </div>
+<div class="cd" id="storeTextsCard" style="margin-top:16px">
+    <div class="cd-hd"><div class="cd-t"><div class="cd-ti" style="background:var(--accg)"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></div><span data-i18n="st_title">نصوص المتجر</span></div><span id="storeTextsLock" class="bx" style="display:none" data-i18n="st_viewonly">للعرض بس</span></div>
+    <div style="padding:22px">
+      <div id="storeTextsLocked" style="display:none;font-size:12px;color:var(--t3);margin-bottom:12px" data-i18n="st_locked">النصوص بيعدّلها المالك بس — القسم ده للعرض بس لو مش مالك</div>
+      <div id="stTabs" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px"></div>
+      <div id="stTab-identity"></div>
+      <div id="stTab-hero" class="hidden"></div>
+      <div id="stTab-header" class="hidden"></div>
+      <div id="stTab-products" class="hidden"></div>
+      <div id="stTab-cart" class="hidden"></div>
+      <div id="stTab-footer" class="hidden"></div>
+      <div id="stTab-feedback" class="hidden"></div>
+      <div id="stTab-system" class="hidden"></div>
+      <div id="stTab-template" class="hidden" data-eh-click="164"></div>
+      <div style="margin-top:16px"><button class="btn btn-p btn-3d" id="storeTextsSave" data-eh-click="163" data-i18n="st_save">حفظ نصوص المتجر</button></div>
+    </div>
+  </div>
 <div class="cd" style="margin-top:16px">
     <div class="cd-hd"><div class="cd-t"><div class="cd-ti" style="background:var(--redg)"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></div><span>حذف الطلبات الناقصة تلقائياً</span></div></div>
     <div style="padding:22px">
@@ -2185,6 +2202,7 @@ label{font-size:12px;font-weight:600;color:var(--t2);display:flex;align-items:ce
 <script src="js/return-request.js"></script>
 <script src="js/team.js"></script>
 <script src="js/settings.js"></script>
+<script src="js/store-texts.js"></script>
 <script src="js/updates.js"></script>
 <script src="js/diagnostics.js"></script>
 <script src="js/price-history.js"></script>
