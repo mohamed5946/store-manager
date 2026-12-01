@@ -34,6 +34,7 @@ function applyCfg(){
   try { if (typeof renderBackupSettings === 'function') renderBackupSettings(); } catch (e) {}
   try { if (typeof renderBackfillCard === 'function') renderBackfillCard(); } catch (e) {}
   try { if (typeof renderAiSettings === 'function') renderAiSettings(); } catch (e) {}
+  try { if (typeof renderStoreTexts === 'function') renderStoreTexts(); } catch (e) {}
   if($('logoPreview')){
     const logo=localStorage.getItem('sb_logo');
     if(logo){$('logoPreview').innerHTML=`<img src="${logo}" style="width:100%;height:100%;object-fit:contain;border-radius:12px">`;}

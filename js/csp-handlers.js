@@ -5,7 +5,7 @@
 // function so `this` is the element and `event` is in scope —
 // exactly the inline-handler semantics. Do not hand-edit: re-run
 // the migration if an index.html handler changes.
-// Counts: 118 click, 25 change, 11 input, 3 keydown, 2 mouseover, 2 mouseout.
+// Counts: 120 click, 25 change, 11 input, 3 keydown, 2 mouseover, 2 mouseout.
 // 1.1.10: bind(8) was hand-edited (theme toggle became a checkbox:
 // click -> change) — no migration generator exists in scripts/,
 // so these counts were updated by hand with this note.
@@ -336,4 +336,12 @@
   bind(161, 'click', function(event){ closeM('mCustHis') });
   // index.html (merged products page) onchange — 1.1.9 item 5: new static binding for the low-stock-only checkbox (did not exist at 4f3eab7; added by the products merge after the migration numbering was fixed at 161).
   bind(162, 'change', function(event){ rProductsMerged() });
+  // index.html (store texts card) onclick — 1.1.11: save button.
+  bind(163, 'click', function(event){ saveStoreTexts() });
+  // index.html (store texts card) onclick — 1.1.11: the reset buttons
+  // live inside the template tab panel, which is rebuilt from the
+  // field table, so the number binds the static panel itself and the
+  // handler reads the clicked button's data-reset-field (one shared
+  // number for all reset buttons).
+  bind(164, 'click', function(event){ var b=event.target.closest('[data-reset-field]'); if(b) resetTemplateField(b.getAttribute('data-reset-field')) });
 })();

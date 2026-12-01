@@ -1345,6 +1345,7 @@ function startLiveListeners(){
     if(err||!docs) return;
     storeWebsiteSettings=docs;
     renderWebsiteSettings();
+    try { if (typeof renderStoreTexts === 'function') renderStoreTexts(); } catch (e) {}
   }));
   storeUnsubs.push(fb.subscribeActiveTemplate(function(templateId,err){
     if(err||!templateId) return;
@@ -1358,6 +1359,9 @@ function startLiveListeners(){
     renderTplPointerBox();
     rStoreTemplates();
     renderWebsiteSettings();
+    // The pointer tells the section which template tab to show; the
+    // templateCopy read waits for it.
+    try { if (typeof renderStoreTexts === 'function') renderStoreTexts(); } catch (e) {}
   }));
 }
 
