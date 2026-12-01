@@ -122,7 +122,7 @@ function withFetch(fn, routes) {
   return { fetch: global.fetch, restore: () => { global.fetch = orig; } };
 }
 
-const MODELS_WITH_FLASH = { models: [{ name: 'models/gemini-2.0-flash' }, { name: 'models/gemini-2.0-flash-lite' }] };
+const MODELS_WITH_FLASH = { models: [{ name: 'models/gemini-3.6-flash' }, { name: 'models/gemini-2.0-flash-lite' }] };
 const MODELS_WITHOUT_FLASH = { models: [{ name: 'models/gemini-1.5-pro' }] };
 const GENERATE_OK = { candidates: [{ content: { parts: [{ text: 'خلاصة الطلبات.' }] } }], usageMetadata: { totalTokenCount: 42 } };
 
@@ -286,7 +286,7 @@ test('ai:ask (§10.10): error translation — 401/429/500/timeout/offline', asyn
   } finally { fx2.restore(); }
 });
 
-test('ai:save-key (§10.15): a models list without gemini-2.0-flash refuses and writes nothing', async () => {
+test('ai:save-key (§10.15): a models list without gemini-3.6-flash refuses and writes nothing', async () => {
   const { handlers, userData } = loadMain();
   const fx = withFetch(null, [
     { match: (u) => u.includes('/v1beta/models'), status: 200, json: MODELS_WITHOUT_FLASH },
