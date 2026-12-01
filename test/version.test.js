@@ -1,6 +1,6 @@
-// 1.1.10: the version bump — package.json says 1.1.10 and the
-// in-app updater (main.js) treats a 1.1.10 manifest entry as newer
-// than an installed 1.1.9. Loads main.js the same way
+// 1.1.11: the version bump — package.json says 1.1.11 and the
+// in-app updater (main.js) treats a 1.1.11 manifest entry as newer
+// than an installed 1.1.10. Loads main.js the same way
 // test/main-updater.test.js does (stubbed 'electron', no window).
 'use strict';
 const test = require('node:test');
@@ -40,9 +40,9 @@ function loadMain(version) {
   }
 }
 
-test('package.json version is 1.1.10', () => {
+test('package.json version is 1.1.11', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.1.10');
+  assert.equal(pkg.version, '1.1.11');
 });
 
 test('compareVersions in main.js treats 1.1.7 as newer than 1.1.6', () => {

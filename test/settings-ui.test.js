@@ -52,8 +52,8 @@ test('settings cards are full-width: no max-width:500px left in #pg-settings', (
   const section = settingsSection();
   assert.ok(!section.includes('max-width:500px'),
     'a max-width:500px cap is still in #pg-settings');
-  assert.equal((section.match(/<div class="cd"/g) || []).length, 10,
-    'the 10 settings cards are still there, uncapped (9 + the AI assistant card, 1.1.9 Item 6)');
+  assert.equal((section.match(/<div class="cd"/g) || []).length, 11,
+    'the 11 settings cards are still there, uncapped (9 + the AI assistant card, 1.1.9 Item 6 + the store texts card, 1.1.11)');
 });
 
 test('out-of-scope caps are untouched: the .md modal keeps max-width:500px', () => {
@@ -73,7 +73,7 @@ test('.btn-3d exists with the exact draft values', () => {
   assert.ok(btn3d > btnActive, '.btn-3d rules come after .btn so :active wins at equal specificity');
 });
 
-test('the 13 settings buttons carry .btn-3d (10 + 3 in the AI assistant card)', () => {
+test('the 14 settings buttons carry .btn-3d (11 + 3 in the AI assistant card)', () => {
   const section = settingsSection();
   const targets = [
     ['saveCfg()', 'btn-p'],
@@ -81,6 +81,7 @@ test('the 13 settings buttons carry .btn-3d (10 + 3 in the AI assistant card)', 
     ['saveDeliveryFeeSettings()', 'btn-p'],
     ['saveGovernoratesSettings()', 'btn-p'],
     ['renderGovernoratesSettings()', 'btn-g'],
+    ['saveStoreTexts()', 'btn-p'],
     ['saveDeletionSettings()', 'btn-p'],
     ['renderDeletionSettings()', 'btn-g'],
     ['saveQuotaSettings()', 'btn-p'],
@@ -92,8 +93,8 @@ test('the 13 settings buttons carry .btn-3d (10 + 3 in the AI assistant card)', 
     assert.ok(tag.includes('btn-3d'), onclick + ' must carry btn-3d, got: ' + tag);
     assert.ok(tag.includes(base), onclick + ' must keep its ' + base + ' class, got: ' + tag);
   }
-  assert.equal((section.match(/btn-3d/g) || []).length, 13,
-    'exactly 13 btn-3d buttons in #pg-settings (10 + 3 in the AI assistant card)');
+  assert.equal((section.match(/btn-3d/g) || []).length, 14,
+    'exactly 14 btn-3d buttons in #pg-settings (11 + 3 in the AI assistant card)');
 });
 
 test('excluded buttons do NOT carry .btn-3d', () => {
