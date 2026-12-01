@@ -872,7 +872,7 @@ const StoreFirebaseProject = require('./js/firebase-project.js');
 const AiRedactMain = require('./js/ai/redact.js');
 const AiActionsMain = require('./js/ai/actions.js');
 
-const GEMINI_MODEL = 'gemini-2.0-flash';
+const GEMINI_MODEL = 'gemini-3.6-flash';
 const GEMINI_GENERATE_URL = 'https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_MODEL + ':generateContent';
 const GEMINI_MODELS_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const AI_DEFAULT_DAILY_LIMIT = 50;
@@ -1252,14 +1252,14 @@ ipcMain.handle('ai:save-key', async (_, payload) => {
     if (!candidate) return { ok: false, error: 'المفتاح فاضي' };
     if (!encryptionAvailable()) return { ok: false, error: 'التشفير مش متاح على الجهاز ده — المفتاح مش هيتحفظ' };
     // Verify-then-save: nothing is written until the models list
-    // confirms gemini-2.0-flash is on this key.
+    // confirms gemini-3.6-flash is on this key.
     var res = await fetchWithTimeout(GEMINI_MODELS_URL, 15000, { headers: { 'x-goog-api-key': candidate } });
     if (!res.ok) {
       var kind = classifyAiError(null, res.status);
       return { ok: false, kind: kind, error: kind === 'unauthorized' ? 'المفتاح مرفوض — اتأكد منه في AI Studio' : 'تعذر التحقق من المفتاح (HTTP ' + res.status + ')' };
     }
     var data = await res.json();
-    if (!verifyModelInList(data)) return { ok: false, kind: 'bad-model', error: 'المفتاح شغال بس موديل gemini-2.0-flash مش متاح عليه' };
+    if (!verifyModelInList(data)) return { ok: false, kind: 'bad-model', error: 'المفتاح شغال بس موديل gemini-3.6-flash مش متاح عليه' };
     var uid = decodeJwtUid(p.idToken);
     if (!uid) return { ok: false, error: 'لازم تكون مسجّل دخول الأول' };
     var adminDoc = await readAdminDoc(uid, p.idToken);
