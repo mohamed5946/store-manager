@@ -1359,8 +1359,9 @@ function startLiveListeners(){
     renderTplPointerBox();
     rStoreTemplates();
     renderWebsiteSettings();
-    // The pointer tells the section which template tab to show; the
-    // templateCopy read waits for it.
+    // 1.1.12: the template tab is gone, so the pointer no longer
+    // affects the store-texts section; the re-render is kept for the
+    // shared docs.
     try { if (typeof renderStoreTexts === 'function') renderStoreTexts(); } catch (e) {}
   }));
 }

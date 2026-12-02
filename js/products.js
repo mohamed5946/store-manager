@@ -747,6 +747,7 @@ async function activateStoreTemplate(id){
   try{
     const res=await fb.activateTemplate(id);
     window._storeLiveTemplateId=id;
+    logActivity('template-switch', id);
     toast('تم تفعيل القالب على الموقع');
     rStoreTemplates();
   }catch(e){
@@ -765,6 +766,7 @@ async function activateStoreTemplateSelected(){
   try{
     await fb.activateTemplate(id);
     window._storeLiveTemplateId=id;
+    logActivity('template-switch', id);
     toast('تم تفعيل القالب على الموقع');
     rStoreTemplates();
   }catch(e){
@@ -781,6 +783,7 @@ async function rollbackStoreTemplate(){
   try{
     const res=await fb.rollbackTemplate();
     window._storeLiveTemplateId=res.templateId;
+    logActivity('template-switch', res.templateId);
     toast(res.fellBack?'الرجوع للقالب السابق مرفوض — رجعنا للكلاسيكي':'تم الرجوع للقالب السابق');
     rStoreTemplates();
   }catch(e){
@@ -1001,18 +1004,6 @@ function fillWebProductSelects(forceHero){
       return `<option value="${p.id}">${escHtml(p.name||p.id)}</option>`;
     }).join('');
     if(cur) featSel.value=cur;
-  }
-  // Hero-product checkboxes are rebuilt when the homepage page is
-  // opened (forceHero) or while it is closed — never mid-edit, so a
-  // live subscription update cannot wipe a selection in progress.
-  const hpWrap=$('hpHeroProducts');
-  const hpPage=$('pg-website-homepage');
-  if(hpWrap&&hpPage&&(forceHero||hpPage.classList.contains('hidden'))){
-    const hp=(storeWebsiteSettings.homepage||{});
-    const sel=hp.heroProductIds||[];
-    hpWrap.innerHTML=storeProducts.map(function(p){
-      return `<label class="cbx" style="display:flex;gap:6px;align-items:center;font-size:12px;border:1px solid var(--br);border-radius:8px;padding:6px 10px;cursor:pointer"><input type="checkbox" class="hpHeroChk" value="${p.id}"${sel.indexOf(p.id)!==-1?' checked':''}><span class="cbx-box">✓</span> ${escHtml(p.name||p.id)}</label>`;
-    }).join('')||'<span style="font-size:12px;color:var(--t3)">لا توجد منتجات بعد.</span>';
   }
 }
 
@@ -1464,6 +1455,10 @@ async function delWebCategory(id){
 }
 
 // ---- Homepage + design editor ----
+// 1.1.12 group 2 (M42 fix): a gateway bundle hero wins over the
+// homepage fields. The site's GATEWAY_TEMPLATE_IDS is the same list
+// PLUS 'classic' — classic has no bundle hero, so it is NOT here.
+var GATEWAY_BUNDLE_IDS = ['bazaar','gallery','scroll','speclab','boutique'];
 function renderWebsiteSettings(forceHero){
   const docs=storeWebsiteSettings||{};
   const hp=docs.homepage||{};
@@ -1484,26 +1479,52 @@ function renderWebsiteSettings(forceHero){
   // Homepage fields.
   if(document.activeElement!==$('hpTitle')) $('hpTitle').value=hp.heroTitle||'';
   if(document.activeElement!==$('hpSubtitle')) $('hpSubtitle').value=hp.heroSubtitle||'';
-  if(document.activeElement!==$('hpAccent')) $('hpAccent').value=hp.heroAccent||'#3f7f8c';
+  if(document.activeElement!==$('hpAccent')) $('hpAccent').value=hp.heroAccent||'';
+  if(document.activeElement!==$('hpCta1')) $('hpCta1').value=hp.heroCta1||'';
+  if(document.activeElement!==$('hpCta2')) $('hpCta2').value=hp.heroCta2||'';
   if(document.activeElement!==$('hpImageUrl')){
     $('hpImageUrl').value=hp.heroImageUrl||'';
     $('hpImagePreview').innerHTML=hp.heroImageUrl?`<img src="${escHtml(hp.heroImageUrl)}" style="width:120px;height:70px;object-fit:cover;border-radius:10px">`:'';
   }
   if(document.activeElement!==$('hpDelTitle')) $('hpDelTitle').value=(hp.deliveryBanner&&hp.deliveryBanner.title)||'';
   if(document.activeElement!==$('hpDelSubtitle')) $('hpDelSubtitle').value=(hp.deliveryBanner&&hp.deliveryBanner.subtitle)||'';
-  if(document.activeElement!==$('hpDelImage')) $('hpDelImage').value=(hp.deliveryBanner&&hp.deliveryBanner.imageUrl)||'';
+  if(document.activeElement!==$('hpDelImage')){
+    $('hpDelImage').value=(hp.deliveryBanner&&hp.deliveryBanner.imageUrl)||'';
+    $('hpDelImagePreview').innerHTML=(hp.deliveryBanner&&hp.deliveryBanner.imageUrl)?`<img src="${escHtml(hp.deliveryBanner.imageUrl)}" style="width:120px;height:70px;object-fit:cover;border-radius:10px">`:'';
+  }
   if(document.activeElement!==$('hpPromos')) $('hpPromos').value=JSON.stringify(hp.promoBanners||[],null,1);
   if(document.activeElement!==$('hpPromos')) renderPromoEndDates();
-  // M42: the bundle hero wins — the homepage hero fields are dead
-  // controls while a non-classic template is live (never migrated,
-  // never deleted — classic still renders them).
-  const nonClassicLive=!!(window._storeLiveTemplateId&&window._storeLiveTemplateId!=='classic');
-  ['hpTitle','hpSubtitle','hpAccent'].forEach(function(id){ const el=$(id); if(el) el.disabled=nonClassicLive; });
-  const hpNote=$('hpHeroNote'); if(hpNote) hpNote.style.display=nonClassicLive?'block':'none';
+  // 1.1.12 group 2 (M42 fix): only a gateway bundle hero disables
+  // the fields — Souqna and Classic both read them. An unknown or
+  // never-set pointer fails open (enabled).
+  const bundleHeroLive=GATEWAY_BUNDLE_IDS.indexOf(window._storeLiveTemplateId||'')!==-1;
+  ['hpTitle','hpSubtitle','hpAccent'].forEach(function(id){ const el=$(id); if(el) el.disabled=bundleHeroLive; });
+  const hpNote=$('hpHeroNote');
+  if(hpNote){
+    hpNote.style.display=bundleHeroLive?'block':'none';
+    if(bundleHeroLive){
+      const liveId=window._storeLiveTemplateId||'';
+      hpNote.textContent='القالب النشط'+(liveId?' ('+liveId+')':'')+' له واجهة خاصة به، فالحقول دي مش بتظهر على الموقع دلوقتي. ارجع لـ "سوقنا" أو "الكلاسيكي" من صفحة القوالب عشان تظهر.';
+    }
+  }
+  // Contextual hints: the featured product does nothing under
+  // Souqna or a gateway bundle (Classic fallback only); the hero
+  // image is editable everywhere but only shows under Souqna/Classic.
+  const hpFeatHint=$('hpFeaturedHint');
+  if(hpFeatHint) hpFeatHint.style.display=(bundleHeroLive||window._storeLiveTemplateId==='souqna')?'block':'none';
+  const hpImgHint=$('hpImageHint');
+  if(hpImgHint) hpImgHint.style.display=bundleHeroLive?'block':'none';
   fillWebProductSelects(forceHero);
   if($('hpFeatured')) $('hpFeatured').value=hp.featuredProductId||'';
-  // Design: announcement + section toggles.
-  if(document.activeElement!==$('dsAnnouncement')) $('dsAnnouncement').value=ds.announcement||'';
+  // Design: announcement bar (object {text, enabled}) + section toggles.
+  const annBar=ds.announcementBar;
+  const annText=(annBar&&typeof annBar==='object')?annBar.text:(typeof annBar==='string'?annBar:'');
+  const annEnabled=(annBar&&typeof annBar==='object')?!!annBar.enabled:(typeof annBar==='string');
+  if(document.activeElement!==$('dsAnnBarText')) $('dsAnnBarText').value=annText||'';
+  const dsAnnEn=$('dsAnnBarEnabled');
+  if(dsAnnEn&&document.activeElement!==dsAnnEn) dsAnnEn.checked=annEnabled;
+  const dsSecHeroHint=$('dsSecHeroHint');
+  if(dsSecHeroHint) dsSecHeroHint.style.display=(window._storeLiveTemplateId==='souqna')?'block':'none';
   const secs=ds.sections||{};
   [['dsSecHero','hero'],['dsSecPromos','promos'],['dsSecFeatured','featured'],['dsSecDelivery','delivery'],['dsSecContact','contact']].forEach(function(pair){
     const el=$(pair[0]);
@@ -1519,6 +1540,26 @@ async function uploadHeroImage(input){
     if(url){
       $('hpImageUrl').value=url;
       $('hpImagePreview').innerHTML=`<img src="${escHtml(url)}" style="width:120px;height:70px;object-fit:cover;border-radius:10px">`;
+      toast('تم رفع الصورة');
+    }
+  }catch(e){
+    toast(e.message||'تعذر رفع الصورة','err');
+    logActivity('cloudinary-upload-failed',e.message||String(e));
+  }finally{
+    input.value='';
+  }
+}
+// 1.1.12 group 3: same shape as uploadHeroImage, for the delivery
+// banner image (#hpDelImage + #hpDelImagePreview).
+async function uploadDeliveryImage(input){
+  const file=input.files&&input.files[0];
+  if(!file) return;
+  try{
+    toast('جارٍ رفع الصورة…');
+    const url=await uploadToCloudinary(file);
+    if(url){
+      $('hpDelImage').value=url;
+      $('hpDelImagePreview').innerHTML=`<img src="${escHtml(url)}" style="width:120px;height:70px;object-fit:cover;border-radius:10px">`;
       toast('تم رفع الصورة');
     }
   }catch(e){
@@ -1564,9 +1605,6 @@ function setPromoEndDate(i,val){
 }
 async function saveWebsiteHomepage(){
   const fb=window.StoreFB; if(!fb||!fb.state.connected){ toast('سجّل دخول المتجر الأول','err'); return; }
-  const heroIds=[];
-  document.querySelectorAll('.hpHeroChk:checked').forEach(function(ch){ heroIds.push(ch.value); });
-  if(heroIds.length>4){ toast('منتجات الواجهة بحد أقصى 4','err'); return; }
   let promos=[];
   const promosRaw=($('hpPromos').value||'').trim();
   if(promosRaw){
@@ -1587,19 +1625,32 @@ async function saveWebsiteHomepage(){
     const ed=p&&typeof p==='object'?p.endDate:null;
     if(ed!=null&&ed!==''&&(!F||!F.isValidISODateTime(ed))){ toast('تاريخ انتهاء العرض رقم '+(i+1)+' لازم يكون تاريخ ووقت صحيح (ISO 8601)','err'); return; }
   }
+  // 1.1.12 group 2: heroAccent is a plain word now (§1A — the hex
+  // check is gone with the colour picker); empty hero fields delete
+  // (§2.5), so the banner hides exactly like the store-texts save.
+  const heroTitle=($('hpTitle').value||'').trim();
+  const heroSubtitle=($('hpSubtitle').value||'').trim();
   const accent=($('hpAccent').value||'').trim();
-  if(accent&&!/^#[0-9a-fA-F]{6}$/.test(accent)){ toast('لون التمييز لازم يكون كود hex صحيح','err'); return; }
+  const heroCta1=($('hpCta1').value||'').trim();
+  const heroCta2=($('hpCta2').value||'').trim();
+  const heroImg=($('hpImageUrl').value||'').trim();
+  if(heroImg&&!/^https?:\/\//i.test(heroImg)){ toast('رابط صورة الواجهة لازم يبدأ بـ http:// أو https://','err'); return; }
+  const annBarText=($('dsAnnBarText').value||'').trim();
+  const annBarEnabled=!!$('dsAnnBarEnabled').checked;
+  const del=storeTextDeleteSentinel();
+  const annBar=(!annBarText&&!annBarEnabled)?del:{ text: annBarText, enabled: annBarEnabled };
   try{
     // Merge writes (never a bare set): fields the editor does not
     // know stay exactly as they are in the stored document.
     await fb.auditedWrite({
       writes: { 'storeSettings/homepage': {
-        heroTitle: ($('hpTitle').value||'').trim(),
-        heroSubtitle: ($('hpSubtitle').value||'').trim(),
-        heroImageUrl: ($('hpImageUrl').value||'').trim()||null,
-        heroAccent: accent||null,
+        heroTitle: heroTitle||del,
+        heroSubtitle: heroSubtitle||del,
+        heroImageUrl: heroImg||del,
+        heroAccent: accent||del,
+        heroCta1: heroCta1||del,
+        heroCta2: heroCta2||del,
         featuredProductId: $('hpFeatured').value||null,
-        heroProductIds: heroIds,
         deliveryBanner: {
           title: ($('hpDelTitle').value||'').trim(),
           subtitle: ($('hpDelSubtitle').value||'').trim(),
@@ -1612,7 +1663,7 @@ async function saveWebsiteHomepage(){
     });
     await fb.auditedWrite({
       writes: { 'storeSettings/design': {
-        announcement: ($('dsAnnouncement').value||'').trim(),
+        announcementBar: annBar,
         sections: {
           hero: $('dsSecHero').checked,
           promos: $('dsSecPromos').checked,
@@ -1625,6 +1676,10 @@ async function saveWebsiteHomepage(){
       operation: 'design_update'
     });
     toast('تم حفظ الرئيسية والتصميم');
+    // 1.1.12 group 2: the store-texts card no longer edits any
+    // homepage/design field — the refresh is kept so the card still
+    // re-fills from the latest cache after the save.
+    try { if (typeof renderStoreTexts === 'function') renderStoreTexts(); } catch (e) {}
   }catch(e){
     toast(e.message||'تعذر الحفظ','err');
   }
@@ -1702,6 +1757,7 @@ App.products = {
   deleteWebCategory: delWebCategory,
   renderWebsiteSettings,
   uploadHeroImage,
+  uploadDeliveryImage,
   renderPromoEndDates,
   setPromoEndDate,
   saveWebsiteHomepage,

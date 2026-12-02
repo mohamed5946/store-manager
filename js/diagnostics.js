@@ -106,12 +106,14 @@ let _confirmResolve=null, _confirmReject=null;
 let _confirmReasonValue='';
 function confirmAction(msg, opts={}){
   return new Promise(res=>{
+    // 1.1.12 group 7: dismiss any open menu first, same as openDeleteConfirm.
+    if(window.Menus&&window.Menus.closeTopPopup) window.Menus.closeTopPopup();
     $('confirmMsg').textContent = msg;
     $('confirmTitle').textContent = opts.title||'تأكيد';
     $('confirmIco').innerHTML = ic(opts.ico||'alert');
     const btn=$('confirmOkBtn');
     btn.textContent = opts.ok||'تأكيد';
-    btn.style.background = opts.danger ? 'var(--redbtn)' : 'var(--acc)';
+    btn.style.background = opts.danger ? 'var(--redbtn)' : 'var(--accbtn)';
     btn.style.color = opts.danger ? '#fff' : 'var(--onacc)';
     // M4 (C4): an optional free-text reason field (e.g. the return
     // reason, Q7). Empty means "no reason". Read it with

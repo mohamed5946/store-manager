@@ -1,44 +1,32 @@
-// Store Manager 1.1.11 — store texts (Settings section).
-// One card inside #pg-settings: every customer-facing string on the
-// website, editable by the owner, saved with a single auditedWrite.
-// Field entry: {t: tab, d: Firestore doc in storeSettings, f: field,
-// k: kind (text|area|url|tpl|announce), l: Arabic label, le: English
-// label, v: default shown when the field is not stored, c: tab-5 card,
-// p: template id for template-tab fields}.
+// Store Manager 1.1.12 — store texts (Home & Design section).
+// One card inside #pg-website-homepage: every customer-facing string
+// on the website, editable by the owner, saved with a single
+// auditedWrite. Field entry: {t: tab, d: Firestore doc in
+// storeSettings, f: field, k: kind (text|area|url|tpl),
+// l: Arabic label, le: English label, v: default shown when the
+// field is not stored, c: tab-5 card}.
 // A blank field means "delete the field, fall back to the default"
-// (brandName is the only exception: blank is refused). Template
-// fields live in one doc per template (templateCopy_<id>), never in a
-// subcollection — the rules and auditedWrite only address direct docs.
+// (brandName is the only exception: blank is refused).
 globalThis.App = globalThis.App || {};
 
 var STORE_TEXT_TABS = [
   { id: 'identity', name: 'الهوية', nameEn: 'Identity' },
-  { id: 'hero', name: 'الواجهة Hero', nameEn: 'Hero' },
   { id: 'header', name: 'الهيدر والتنقل', nameEn: 'Header & Navigation' },
   { id: 'products', name: 'المنتجات', nameEn: 'Products' },
   { id: 'cart', name: 'السلة والطلب', nameEn: 'Cart & Order' },
   { id: 'footer', name: 'الفوتر', nameEn: 'Footer' },
   { id: 'feedback', name: 'بانر الملاحظات', nameEn: 'Feedback Banner' },
   { id: 'system', name: 'رسائل النظام', nameEn: 'System Messages' },
-  { id: 'template', name: 'نصوص القالب النشط', nameEn: 'Active Template Texts' },
 ];
-
-var STORE_TEXT_TEMPLATE_IDS = ['classic', 'bazaar', 'gallery', 'scroll', 'speclab', 'boutique'];
 
 // Short UI strings for the section chrome, both languages.
 var STORE_TEXT_UI = {
   ar: {
-    defBadge: 'افتراضي', reset: 'رجوع لافتراضي القالب', enabled: 'مفعّل',
-    loading: 'جارٍ التحميل…',
-    souqnaNote: 'سوقنا نصوصه في التبويبات اللي فوق؛ التبويب ده للقوالب الستة',
-    otherNote: 'القالب النشط ملوش نصوص قابلة للتعديل هنا',
+    defBadge: 'افتراضي',
     cartCard: 'السلة', formCard: 'فورم الطلب', successCard: 'نجاح الطلب'
   },
   en: {
-    defBadge: 'default', reset: 'Reset to template default', enabled: 'Enabled',
-    loading: 'Loading…',
-    souqnaNote: 'Souqna texts live in the tabs above; this tab is for the six templates',
-    otherNote: 'The active template has no editable texts here',
+    defBadge: 'default',
     cartCard: 'Cart', formCard: 'Order form', successCard: 'Order success'
   }
 };
@@ -48,14 +36,6 @@ var STORE_TEXT_FIELDS = [
   { t: 'identity', d: 'settings', f: 'brandName', k: 'text', l: 'اسم المتجر', le: 'Store name', v: 'سوقنا' },
   { t: 'identity', d: 'settings', f: 'tagline', k: 'text', l: 'السطر التعريفي', le: 'Tagline', v: 'كل اللي تحتاجه، في مكان واحد' },
   { t: 'identity', d: 'settings', f: 'logoImageUrl', k: 'url', l: 'صورة اللوجو (رابط)', le: 'Logo image (URL)', v: '' },
-  // Tab 2 — Hero (storeSettings/homepage + storeSettings/design)
-  { t: 'hero', d: 'homepage', f: 'heroTitle', k: 'text', l: 'عنوان الـ Hero', le: 'Hero title', v: 'نبض التكنولوجيا' },
-  { t: 'hero', d: 'homepage', f: 'heroAccent', k: 'text', l: 'الكلمة المميزة', le: 'Hero accent word', v: 'في كل تفصيلة' },
-  { t: 'hero', d: 'homepage', f: 'heroSubtitle', k: 'area', l: 'فقرة الـ Hero', le: 'Hero paragraph', v: 'سماعات، شواحن، باور بانك وإكسسوارات مختارة بعناية، بجودة تستحق ثقتك وتوصيل يصلك لباب البيت.' },
-  { t: 'hero', d: 'homepage', f: 'heroImageUrl', k: 'url', l: 'صورة الـ Hero (رابط)', le: 'Hero image (URL)', v: '' },
-  { t: 'hero', d: 'homepage', f: 'heroCta1', k: 'text', l: 'زرار Hero الأول', le: 'Hero first button', v: 'تسوق الآن' },
-  { t: 'hero', d: 'homepage', f: 'heroCta2', k: 'text', l: 'زرار Hero الثاني', le: 'Hero second button', v: 'استعرض الأقسام' },
-  { t: 'hero', d: 'design', f: 'announcementBar', k: 'announce', l: 'شريط الإعلانات', le: 'Announcement bar', v: '' },
   // Tab 3 — header & navigation (storeSettings/copy)
   { t: 'header', d: 'copy', f: 'searchPlaceholder', k: 'text', l: 'نص البحث', le: 'Search placeholder', v: 'ابحث عن منتج… سماعات، خلاط، حذاء رياضي' },
   { t: 'header', d: 'copy', f: 'deliveryToLabel', k: 'text', l: 'عنوان التوصيل', le: 'Delivery-to label', v: 'التوصيل إلى' },
@@ -190,121 +170,12 @@ var STORE_TEXT_FIELDS = [
   { t: 'system', d: 'copy', f: 'msgCheckData', k: 'text', l: 'راجع بيانات التوصيل', le: 'Check delivery data', v: 'راجع بيانات التوصيل' },
   { t: 'system', d: 'copy', f: 'msgNoDeliveryAreas', k: 'text', l: 'مناطق التوصيل لسه متحددتش', le: 'No delivery areas yet', v: 'مناطق التوصيل لسه متحددتش' },
   { t: 'system', d: 'copy', f: 'msgDeliverTo', k: 'tpl', l: 'التوصيل إلى …', le: 'Deliver to {gov}', v: 'التوصيل إلى {gov}' },
-  // Tab 9 — active template only (storeSettings/templateCopy_<id>).
-  // Classic nav labels: the template file hardcodes its nav links
-  // (الأقسام / الأكثر مبيعاً / العروض / عن المتجر / تواصل معنا,
-  // classic/1.0.0/index.html:41-47) — «تسوق» is the brand tagline
-  // under the brand name (#brandTag :37) and «المتجر» is the brand
-  // name (#brandName :36, <title> :6), so navShop/navStore were
-  // dropped: an exact-match write would have hit the tagline/title
-  // instead of a nav link. navSections + navOffers stay (real nav
-  // links); the brand strings stay governed by brandName/applyBrand.
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'eyebrow', k: 'text', l: 'السطر الصغير فوق العنوان', le: 'Eyebrow', v: 'مجموعة جديدة — 2026' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'shopByCategory', k: 'text', l: 'تسوق حسب القسم', le: 'Shop by category', v: 'تسوق حسب القسم' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'bestSellers', k: 'text', l: 'الأكثر مبيعاً', le: 'Best sellers', v: 'الأكثر مبيعاً' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'priceFrom', k: 'text', l: 'السعر من', le: 'Price from', v: 'السعر من' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'priceTo', k: 'text', l: 'إلى', le: 'to', v: 'إلى' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'whyCard1Title', k: 'text', l: 'عنوان البطاقة 1', le: 'Why card 1 title', v: 'تشكيلة متجددة' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'whyCard1Text', k: 'text', l: 'نص البطاقة 1', le: 'Why card 1 text', v: 'منتجات وأقسام بتتحدث من البرنامج.' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'whyCard2Title', k: 'text', l: 'عنوان البطاقة 2', le: 'Why card 2 title', v: 'اطلب في خطوتين' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'whyCard2Text', k: 'text', l: 'نص البطاقة 2', le: 'Why card 2 text', v: 'بياناتك، مراجعة، وتأكيد — وطلبك يتحرك.' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'whyCard3Text', k: 'text', l: 'نص البطاقة 3', le: 'Why card 3 text', v: 'ادفع كاش لما طلبك يوصلك لحد البيت.' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'sectionSubtitle', k: 'text', l: 'العنوان الفرعي للقسم', le: 'Section subtitle', v: 'كل ما يحتاجه جهازك في مكان واحد' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'chipFast', k: 'text', l: 'شارة الشحن السريع', le: 'Fast-shipping chip', v: 'شحن سريع 65W' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'contactTitle', k: 'text', l: 'عنوان التواصل', le: 'Contact title', v: 'تواصل معنا' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'contactSubtitle', k: 'text', l: 'نص التواصل', le: 'Contact subtitle', v: 'عندك شكوى أو اقتراح؟ ابعتهالنا.' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'feedbackPrompt', k: 'text', l: 'دعوة الملاحظات', le: 'Feedback prompt', v: 'عندك ملاحظة؟ قلّنا رأيك' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'orderConfirmed', k: 'text', l: 'تأكيد الطلب', le: 'Order confirmed', v: 'طلبك اتأكد واتحرك!' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'skipLabel', k: 'text', l: 'تخطي', le: 'Skip', v: 'تخطي' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'navSections', k: 'text', l: 'رابط الأقسام', le: 'Sections link', v: 'الأقسام' },
-  { t: 'template', d: 'templateCopy_classic', p: 'classic', f: 'navOffers', k: 'text', l: 'رابط العروض', le: 'Offers link', v: 'العروض' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'heroTitle', k: 'text', l: 'عنوان الـ Hero', le: 'Hero title', v: 'بازار — عروض كل يوم، أسعار على قد الإيد' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'shopByCategory', k: 'text', l: 'تسوق حسب القسم', le: 'Shop by category', v: 'تسوّق حسب القسم' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'offersTitle', k: 'text', l: 'عنوان العروض', le: 'Offers title', v: 'عروض اليوم' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'discountUpTo', k: 'tpl', l: 'خصومات تصل لـ…', le: 'Discounts up to', v: 'خصومات تصل لـ {pct}٪' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'trustLine', k: 'text', l: 'سطر الثقة', le: 'Trust line', v: 'الدفع عند الاستلام • توصيل لكل المحافظات' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'reassureTitle', k: 'text', l: 'عنوان الطمأنة', le: 'Reassurance title', v: 'اطلب وانت مطمّن' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'contactTitle', k: 'text', l: 'عنوان التواصل', le: 'Contact title', v: 'عندك شكوى؟' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'contactText', k: 'text', l: 'نص التواصل', le: 'Contact text', v: 'راسلنا واتساب على الرقم ده وهنرد عليك في أقرب وقت' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'searchPlaceholder', k: 'text', l: 'نص البحث', le: 'Search placeholder', v: 'دوّر على عرض…' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'whatsappLabel', k: 'text', l: 'واتساب', le: 'WhatsApp', v: 'واتساب' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'deliveryLabel', k: 'text', l: 'توصيل', le: 'Delivery', v: 'توصيل' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'deliveryAll', k: 'text', l: 'توصيل لكل المحافظات', le: 'Delivery everywhere', v: 'توصيل لكل المحافظات' },
-  { t: 'template', d: 'templateCopy_bazaar', p: 'bazaar', f: 'discountLabel', k: 'text', l: 'خصم', le: 'Discount', v: 'خصم' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'heroTitle1', k: 'text', l: 'عنوان Hero 1', le: 'Hero title 1', v: 'كل ما تحتاجه.' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'heroTitle2', k: 'text', l: 'عنوان Hero 2', le: 'Hero title 2', v: 'ولا شيء زائد.' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'heroSubtitle', k: 'text', l: 'فقرة Hero', le: 'Hero subtitle', v: 'منتجات مختارة بعناية، وأسعار واضحة، والدفع عند الاستلام.' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'heroCta', k: 'text', l: 'زرار Hero', le: 'Hero button', v: 'تسوّق الآن' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'pickedTitle', k: 'text', l: 'عنوان المختارات', le: 'Picked title', v: 'اخترنا لك' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'newTitle', k: 'text', l: 'عنوان الجديد', le: 'New title', v: 'وصل حديثاً' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'aboutText', k: 'text', l: 'نص عن المتجر', le: 'About text', v: 'متجر صغير، منتجات مختارة، وتجربة هادئة.' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'contactTitle', k: 'text', l: 'عنوان التواصل', le: 'Contact title', v: 'تواصل معنا' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'contactText', k: 'text', l: 'نص التواصل', le: 'Contact text', v: 'عندك سؤال أو شكوى؟' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'whatsappText', k: 'text', l: 'نص واتساب', le: 'WhatsApp text', v: 'كلمنا واتساب، وهنرد عليك.' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'shopByCategory', k: 'text', l: 'تسوق حسب القسم', le: 'Shop by category', v: 'تسوّق حسب القسم' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'allProducts', k: 'text', l: 'كل المنتجات', le: 'All products', v: 'كل المنتجات' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'categoriesTitle', k: 'text', l: 'عنوان الأقسام', le: 'Categories title', v: 'الأقسام' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'productsTitle', k: 'text', l: 'عنوان المنتجات', le: 'Products title', v: 'المنتجات' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'newBadge', k: 'text', l: 'شارة جديد', le: 'New badge', v: 'جديد' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'picksTitle', k: 'text', l: 'عنوان المختارات', le: 'Picks title', v: 'مختارات' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'deliveryFeeLabel', k: 'text', l: 'رسوم التوصيل', le: 'Delivery fee label', v: 'رسوم التوصيل:' },
-  { t: 'template', d: 'templateCopy_gallery', p: 'gallery', f: 'whatsappOrder', k: 'text', l: 'واتساب للطلب', le: 'WhatsApp to order', v: 'واتساب للطلب' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'heroText', k: 'text', l: 'نص Hero', le: 'Hero text', v: 'متجر صغير بيوصلك اللي تحتاجه لحد باب البيت، والدفع عند الاستلام.' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'filterTitle', k: 'text', l: 'عنوان الفلترة', le: 'Filter title', v: 'فلترة وترتيب' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'featuredLabel', k: 'text', l: 'مميز', le: 'Featured', v: 'مميز' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'orderNow', k: 'text', l: 'اطلب الآن', le: 'Order now', v: 'اطلب الآن' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'productView', k: 'text', l: 'عرض المنتج', le: 'Product view', v: 'عرض المنتج' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'contactTitle', k: 'text', l: 'عنوان التواصل', le: 'Contact title', v: 'تواصل معنا' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'contactText', k: 'text', l: 'نص التواصل', le: 'Contact text', v: 'عندك شكوى أو استفسار؟ راسلنا واتساب على الرقم ده وهنرد عليك.' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'complaintsNote', k: 'text', l: 'ملاحظة الشكاوى', le: 'Complaints note', v: 'الشكاوى بتترد عليها من المتجر مباشرة.' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'allLabel', k: 'text', l: 'الكل', le: 'All', v: 'الكل' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'deliveryFeeLabel', k: 'text', l: 'رسوم التوصيل', le: 'Delivery fee label', v: 'رسوم التوصيل' },
-  { t: 'template', d: 'templateCopy_scroll', p: 'scroll', f: 'codNote', k: 'text', l: 'ملاحظة الدفع كاش', le: 'COD note', v: 'ادفع كاش لما تستلم طلبك.' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'aboutTitle', k: 'text', l: 'عنوان عن المتجر', le: 'About title', v: 'ABOUT // عن المتجر' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'aboutWho', k: 'text', l: 'إحنا مين', le: 'Who we are', v: 'إحنا مين' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'aboutText', k: 'text', l: 'نص عن المتجر', le: 'About text', v: 'متجر بيبيع منتجات مختارة، والدفع عند الاستلام. قارن المواصفات والسعر قبل ما تطلب — اللي شايفه هو اللي هيوصلك.' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'labPick', k: 'text', l: 'مختار المختبر', le: 'Lab pick', v: 'LAB PICK' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'labPickAr', k: 'text', l: 'مختار المختبر (عربي)', le: 'Lab pick (Arabic)', v: 'مختار المختبر' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'productsTitle', k: 'text', l: 'عنوان المنتجات', le: 'Products title', v: 'PRODUCTS // الكل' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'listView', k: 'text', l: 'عرض قائمة', le: 'List view', v: 'قائمة' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'gridView', k: 'text', l: 'عرض شبكة', le: 'Grid view', v: 'شبكة' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'compareTitle', k: 'text', l: 'عنوان المقارنة', le: 'Compare title', v: 'COMPARE // مقارنة' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'compareHint', k: 'text', l: 'تلميح المقارنة', le: 'Compare hint', v: 'اختار منتجين أو أكثر من زر «قارن» عشان تشوف مواصفاتهم جنب بعض.' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'compareCta', k: 'text', l: 'زرار قارن', le: 'Compare button', v: 'قارن' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'compareTeaser', k: 'text', l: 'دعوة المقارنة', le: 'Compare teaser', v: 'قارن المواصفات قبل ما تشتري' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'complaintsTitle', k: 'text', l: 'عنوان الشكاوى', le: 'Complaints title', v: 'COMPLAINTS // شكاوى' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'complaintsText', k: 'text', l: 'نص الشكاوى', le: 'Complaints text', v: 'عندك شكوى أو ملاحظة؟' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'complaintsNote', k: 'text', l: 'ملاحظة الشكاوى', le: 'Complaints note', v: 'قولنا اللي حصل وهنرد عليك. للشكاوى راسلنا واتساب على الرقم:' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'searchPlaceholder', k: 'text', l: 'نص البحث', le: 'Search placeholder', v: 'ابحث عن منتج… وقارن المواصفات' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'allLabel', k: 'text', l: 'الكل', le: 'All', v: 'الكل' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'availableLabel', k: 'text', l: 'متوفر', le: 'Available', v: 'متوفر' },
-  { t: 'template', d: 'templateCopy_speclab', p: 'speclab', f: 'whatsappOrder', k: 'text', l: 'اطلب واتساب', le: 'Order via WhatsApp', v: 'اطلب واتساب' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'aboutTitle', k: 'text', l: 'عنوان عن المتجر', le: 'About title', v: 'إحنا مين وليه تشتري مننا' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'aboutText', k: 'text', l: 'نص عن المتجر', le: 'About text', v: 'إحنا دكان صغير بقلب كبير. بنختار كل قطعة بنعرضها بنفسنا، وبنحط سعرها بوضوح من غير لف ودوران.' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'picksTitle', k: 'text', l: 'عنوان المختارات', le: 'Picks title', v: 'مختاراتنا' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'picksSubtitle', k: 'text', l: 'نص المختارات', le: 'Picks subtitle', v: 'قطع اخترناها لك بعناية' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'shopByCategory', k: 'text', l: 'تسوق حسب القسم', le: 'Shop by category', v: 'تسوّق حسب القسم' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'categoryHint', k: 'text', l: 'تلميح الأقسام', le: 'Category hint', v: 'اختار القسم اللي يناسبك، وابدأ منه' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'allProducts', k: 'text', l: 'كل المنتجات', le: 'All products', v: 'كل المنتجات' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'storeLine', k: 'text', l: 'سطر المتجر', le: 'Store line', v: 'كل حاجة في الدكان، في مكان واحد' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'heroLine', k: 'text', l: 'سطر Hero', le: 'Hero line', v: 'كل اللي تحتاجه، من مكان واحد' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'heroSubtitle', k: 'text', l: 'فقرة Hero', le: 'Hero subtitle', v: 'قطع مختارة بعناية، وأسعار واضحة، والدفع عند الاستلام.' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'shopNow', k: 'text', l: 'تسوّق دلوقتي', le: 'Shop now', v: 'تسوّق دلوقتي' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'orderNow', k: 'text', l: 'اطلب دلوقتي', le: 'Order now', v: 'اطلب دلوقتي، وادفع لما طلبك يوصلك' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'contactTitle', k: 'text', l: 'عنوان التواصل', le: 'Contact title', v: 'تواصل معنا' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'contactText', k: 'text', l: 'نص التواصل', le: 'Contact text', v: 'عندك شكوى أو ملاحظة أو سؤال عن طلبك؟ ابعتلنا، وهنرد عليك في أقرب وقت.' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'contactNote', k: 'text', l: 'ملاحظة التواصل', le: 'Contact note', v: 'بنقرأ كل رسالة بنفسنا، ورأيك بيفرق معانا.' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'whatsappCta', k: 'text', l: 'كلّمنا واتساب', le: 'WhatsApp us', v: 'كلّمنا واتساب' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'whatsappNote', k: 'text', l: 'ملاحظة واتساب', le: 'WhatsApp note', v: 'لو محتاج تسأل عن أي حاجة قبل ما تطلب، ابعتلنا على واتساب وهنرد عليك بنفسنا.' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'whatsappOrder', k: 'text', l: 'واتساب للطلب', le: 'WhatsApp to order', v: 'واتساب للطلب' },
-  { t: 'template', d: 'templateCopy_boutique', p: 'boutique', f: 'deliveryAll', k: 'text', l: 'توصيل لكل المحافظات', le: 'Delivery everywhere', v: 'توصيل لكل المحافظات' },
 ];
 
 // ---- State ----
 var storeTextsBuilt = false;
-var storeTextsCache = null; // {settings, homepage, design, copy, templateCopy_<id>}
+var storeTextsCache = null; // {settings, homepage, design, copy}
 var storeTextsActiveTab = 'identity';
-var storeTextsTplKey = '';
 var storeTextsFilled = {};
 // Last value fillStoreTexts wrote into each input, keyed
 // doc/field/kind. A live-sync refill only overwrites a field whose
@@ -331,15 +202,6 @@ function storeTextTabName(t) {
 function storeTextIsOwner() {
   try { return (typeof isOwner === 'function') ? isOwner() : false; } catch (e) { return false; }
 }
-// Active template id from the pointer doc (js/sync.js), falling back
-// to the live id the template subscription keeps. '' while unknown.
-function storeTextActiveTemplateId() {
-  try {
-    if (typeof storePointer !== 'undefined' && storePointer && storePointer.templateId) return storePointer.templateId;
-  } catch (e) {}
-  try { if (typeof window !== 'undefined' && window._storeLiveTemplateId) return window._storeLiveTemplateId; } catch (e) {}
-  return '';
-}
 function storeTextDeleteSentinel() {
   return window.firebase.firestore.FieldValue.delete();
 }
@@ -349,36 +211,60 @@ function storeTextFieldHtml(f) {
   var ui = storeTextUi();
   var label = escHtml(storeTextLabel(f));
   var badge = ' <span class="bx st-def-badge" style="display:none">' + escHtml(ui.defBadge) + '</span>';
-  var reset = '';
-  if (f.t === 'template') {
-    reset = ' <button type="button" class="btn btn-g btn-sm" data-reset-field="' + f.f + '">' + escHtml(ui.reset) + '</button>';
-  }
   var input = '';
   if (f.k === 'area') {
     input = '<textarea rows="2" data-st-doc="' + f.d + '" data-st-field="' + f.f + '" data-st-kind="area"></textarea>';
-  } else if (f.k === 'announce') {
-    input = '<input data-st-doc="' + f.d + '" data-st-field="' + f.f + '" data-st-kind="announce-text">'
-      + '<label class="cbx" style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" data-st-doc="' + f.d + '" data-st-field="' + f.f + '" data-st-kind="announce-enabled"><span class="cbx-box">✓</span> ' + escHtml(ui.enabled) + '</label>';
+  } else if (f.k === 'url') {
+    input = '<div style="display:flex;gap:8px;align-items:center">'
+      + '<input data-st-doc="' + f.d + '" data-st-field="' + f.f + '" data-st-kind="url" placeholder="https://… أو ارفع صورة" style="direction:ltr;text-align:left;flex:1">'
+      + '<input type="file" accept="image/*" style="display:none" data-st-upload-file="' + f.d + '/' + f.f + '">'
+      + '<button class="btn btn-g btn-sm" data-st-upload="' + f.d + '/' + f.f + '">ارفع صورة</button>'
+      + '</div>'
+      + '<div data-st-preview="' + f.d + '/' + f.f + '" style="margin-top:8px"></div>';
   } else {
-    input = '<input data-st-doc="' + f.d + '" data-st-field="' + f.f + '" data-st-kind="' + f.k + '"' + (f.k === 'url' ? ' style="direction:ltr;text-align:left"' : '') + '>';
+    input = '<input data-st-doc="' + f.d + '" data-st-field="' + f.f + '" data-st-kind="' + f.k + '">';
   }
-  var cls = 'fgr' + ((f.k === 'area' || f.k === 'announce') ? ' full' : '');
-  return '<div class="' + cls + '" data-st-row="' + f.d + '/' + f.f + '"><label>' + label + badge + reset + '</label>' + input + '</div>';
+  var cls = 'fgr' + (f.k === 'area' ? ' full' : '');
+  return '<div class="' + cls + '" data-st-row="' + f.d + '/' + f.f + '"><label>' + label + badge + '</label>' + input + '</div>';
 }
 
-function storeTextTemplatePanelHtml(activeId) {
-  var ui = storeTextUi();
-  if (!activeId) return '<div data-st-note="loading" style="font-size:13px;color:var(--t3)">' + escHtml(ui.loading) + '</div>';
-  if (activeId === 'souqna') return '<div data-st-note="souqna" style="font-size:13px;color:var(--t3)">' + escHtml(ui.souqnaNote) + '</div>';
-  if (STORE_TEXT_TEMPLATE_IDS.indexOf(activeId) === -1) {
-    return '<div data-st-note="other" style="font-size:13px;color:var(--t3)">' + escHtml(ui.otherNote) + '</div>';
+// 1.1.12 group 3: store-texts image upload. Mirrors uploadHeroImage
+// except the target lookup: the field identity comes from the file
+// input's OWN data-st-upload-file="doc/field" (never data-st-field
+// / data-st-doc — the delegated mirror listener would throw
+// InvalidStateError on a file input carrying those). No auto-save:
+// the URL is a field value until the section's Save is pressed.
+async function uploadStoreTextImage(input) {
+  var file = input.files && input.files[0];
+  if (!file) return;
+  if (!window.App || !App.products || !App.products.uploadToCloudinary) {
+    toast('خدمة رفع الصور مش متاحة', 'err');
+    logActivity('cloudinary-upload-failed', 'upload service unavailable');
+    input.value = '';
+    return;
   }
-  var fields = STORE_TEXT_FIELDS.filter(function (f) { return f.t === 'template' && f.p === activeId; });
-  return '<div class="fg">' + fields.map(storeTextFieldHtml).join('') + '</div>';
+  var parts = String(input.getAttribute('data-st-upload-file') || '').split('/');
+  var doc = parts[0], field = parts[1];
+  var row = input.closest ? input.closest('[data-st-row]') : null;
+  var urlInput = row ? row.querySelector('[data-st-doc="' + doc + '"][data-st-field="' + field + '"]') : null;
+  var preview = row ? row.querySelector('[data-st-preview="' + doc + '/' + field + '"]') : null;
+  try {
+    toast('جارٍ رفع الصورة…');
+    var url = await window.App.products.uploadToCloudinary(file);
+    if (url) {
+      if (urlInput) { urlInput.value = url; storeTextRefreshRowBadge(urlInput); }
+      if (preview) preview.innerHTML = '<img src="' + escHtml(url) + '" style="width:120px;height:70px;object-fit:cover;border-radius:10px">';
+      toast('تم رفع الصورة');
+    }
+  } catch (e) {
+    toast((e && e.message) || 'تعذر رفع الصورة', 'err');
+    logActivity('cloudinary-upload-failed', (e && e.message) || String(e));
+  } finally {
+    input.value = '';
+  }
 }
 
 function storeTextTabHtml(tabId) {
-  if (tabId === 'template') return storeTextTemplatePanelHtml(storeTextActiveTemplateId());
   var fields = STORE_TEXT_FIELDS.filter(function (f) { return f.t === tabId; });
   if (tabId === 'cart') {
     var ui = storeTextUi();
@@ -403,18 +289,27 @@ function storeTextRefreshRowBadge(el) {
   if (!row || !row.querySelector) return;
   var badge = row.querySelector('.st-def-badge');
   if (!badge || !badge.style) return;
-  var kind = el.getAttribute('data-st-kind');
   var isDefault = false;
-  if (kind === 'announce-text' || kind === 'announce-enabled') {
-    var txtEl = row.querySelector('[data-st-kind="announce-text"]');
-    var enEl = row.querySelector('[data-st-kind="announce-enabled"]');
-    isDefault = !(txtEl && String(txtEl.value || '').trim()) && !(enEl && enEl.checked);
-  } else {
-    var def = STORE_TEXT_FIELD_BY_KEY[el.getAttribute('data-st-doc') + '/' + el.getAttribute('data-st-field')];
-    var v = String(el.value || '');
-    isDefault = v.trim() === '' || (def && v === def.v);
-  }
+  var def = STORE_TEXT_FIELD_BY_KEY[el.getAttribute('data-st-doc') + '/' + el.getAttribute('data-st-field')];
+  var v = String(el.value || '');
+  isDefault = v.trim() === '' || (def && v === def.v);
   badge.style.display = isDefault ? '' : 'none';
+}
+
+// 1.1.12 group 3: refresh the 120x70 preview under a k:'url' row from
+// the input's CURRENT value (typed edits stay visible); a half-typed
+// URL never renders a broken image. No preview div -> no-op.
+function storeTextRefreshImagePreview(el) {
+  var row = el.closest ? el.closest('[data-st-row]') : null;
+  if (!row || !row.querySelector) return;
+  var doc = el.getAttribute('data-st-doc');
+  var field = el.getAttribute('data-st-field');
+  var preview = row.querySelector('[data-st-preview="' + doc + '/' + field + '"]');
+  if (!preview) return;
+  var url = String(el.value || '').trim();
+  preview.innerHTML = /^https?:\/\//i.test(url)
+    ? '<img src="' + escHtml(url) + '" style="width:120px;height:70px;object-fit:cover;border-radius:10px">'
+    : '';
 }
 
 function buildStoreTextsSection() {
@@ -445,13 +340,10 @@ function buildStoreTextsSection() {
     if (!el || !el.getAttribute) return;
     var field = el.getAttribute('data-st-field');
     if (!field) return;
-    var kind = el.getAttribute('data-st-kind');
-    if (kind !== 'announce-enabled') {
-      var doc = el.getAttribute('data-st-doc');
-      var all = card.querySelectorAll('[data-st-field="' + field + '"]');
-      for (var i = 0; i < all.length; i++) {
-        if (all[i] !== el && all[i].getAttribute('data-st-doc') === doc) all[i].value = el.value;
-      }
+    var doc = el.getAttribute('data-st-doc');
+    var all = card.querySelectorAll('[data-st-field="' + field + '"]');
+    for (var i = 0; i < all.length; i++) {
+      if (all[i] !== el && all[i].getAttribute('data-st-doc') === doc) all[i].value = el.value;
     }
     storeTextRefreshRowBadge(el);
   });
@@ -476,8 +368,7 @@ function storeTextSetTextNode(el, text, last) {
 // the tab names and field labels into innerHTML once, and applyLang
 // only translates [data-i18n] elements — so this pass walks the
 // already-built DOM and swaps the chrome texts (tab buttons, field
-// labels, «default» badges, cart sub-headings, template reset
-// buttons, the template note, the announce checkbox caption) for the
+// labels, «default» badges, cart sub-headings) for the
 // current language. Inputs are never touched: typed values and
 // unsaved edits survive the toggle.
 function retranslateStoreTextsSection() {
@@ -505,24 +396,11 @@ function retranslateStoreTextsSection() {
     if (label) storeTextSetTextNode(label, storeTextLabel(def), false);
     var badge = row.querySelector('.st-def-badge');
     if (badge) badge.textContent = ui.defBadge;
-    if (def.k === 'announce') {
-      var cbx = row.querySelector('label.cbx');
-      if (cbx) storeTextSetTextNode(cbx, ' ' + ui.enabled, true);
-    }
   }
   var heads = card.querySelectorAll('[data-st-carthead]');
   for (var k = 0; k < heads.length; k++) {
     var hkey = heads[k].getAttribute ? heads[k].getAttribute('data-st-carthead') : null;
     if (hkey && ui[hkey]) heads[k].textContent = ui[hkey];
-  }
-  var resets = card.querySelectorAll('button[data-reset-field]');
-  for (var m = 0; m < resets.length; m++) resets[m].textContent = ui.reset;
-  var notes = card.querySelectorAll('[data-st-note]');
-  for (var n = 0; n < notes.length; n++) {
-    var nkey = notes[n].getAttribute ? notes[n].getAttribute('data-st-note') : null;
-    if (nkey === 'loading') notes[n].textContent = ui.loading;
-    else if (nkey === 'souqna') notes[n].textContent = ui.souqnaNote;
-    else if (nkey === 'other') notes[n].textContent = ui.otherNote;
   }
   return true;
 }
@@ -538,15 +416,6 @@ function fillStoreTexts() {
   if (lockBadge) lockBadge.style.display = owner ? 'none' : '';
   var saveBtn = $('storeTextsSave');
   if (saveBtn) saveBtn.disabled = !owner;
-  // The template panel depends on the active template: rebuild it
-  // when the pointer arrives or the template changes.
-  var activeId = storeTextActiveTemplateId();
-  var tplKey = !activeId ? 'loading' : (activeId === 'souqna' ? 'souqna' : (STORE_TEXT_TEMPLATE_IDS.indexOf(activeId) !== -1 ? activeId : 'other:' + activeId));
-  if (storeTextsTplKey !== tplKey) {
-    storeTextsTplKey = tplKey;
-    var tplPanel = $('stTab-template');
-    if (tplPanel) tplPanel.innerHTML = storeTextTemplatePanelHtml(activeId);
-  }
   var cache = storeTextsCache || {};
   // Snapshot the previous pass's written values before this pass
   // records its own: two rows of one shared field (continueShopping
@@ -563,16 +432,7 @@ function fillStoreTexts() {
     var def = STORE_TEXT_FIELD_BY_KEY[doc + '/' + field];
     var stored = cache[doc] ? cache[doc][field] : undefined;
     var nextValue = '';
-    var nextChecked = false;
-    if (kind === 'announce-text') {
-      if (stored && typeof stored === 'object') nextValue = stored.text || '';
-      else if (typeof stored === 'string') nextValue = stored;
-    } else if (kind === 'announce-enabled') {
-      if (stored && typeof stored === 'object') nextChecked = !!stored.enabled;
-      else if (typeof stored === 'string') nextChecked = true;
-    } else {
-      nextValue = (stored == null) ? (def ? def.v : '') : String(stored);
-    }
+    nextValue = (stored == null) ? (def ? def.v : '') : String(stored);
     // A live-sync refill (website-settings / pointer subscription)
     // must not wipe a typed edit: only a field whose input still
     // holds what the last fill wrote takes the new value. A dirty
@@ -582,23 +442,17 @@ function fillStoreTexts() {
     var lastFilled = prevFilled[filledKey];
     var dirty = false;
     if (lastFilled !== undefined) {
-      dirty = (kind === 'announce-enabled')
-        ? (el.checked !== lastFilled)
-        : (String(el.value || '') !== String(lastFilled));
+      dirty = (String(el.value || '') !== String(lastFilled));
     }
     if (!dirty) {
-      if (kind === 'announce-enabled') {
-        el.checked = nextChecked;
-        storeTextsFilled[filledKey] = el.checked;
-      } else {
-        el.value = nextValue;
-        storeTextsFilled[filledKey] = el.value;
-      }
+      el.value = nextValue;
+      storeTextsFilled[filledKey] = el.value;
     } else {
       storeTextsFilled[filledKey] = lastFilled;
     }
     el.disabled = !owner;
     storeTextRefreshRowBadge(el);
+    if (kind === 'url') storeTextRefreshImagePreview(el);
   }
   var btns = card.querySelectorAll ? card.querySelectorAll('button') : [];
   for (var j = 0; j < btns.length; j++) {
@@ -611,11 +465,9 @@ function fillStoreTexts() {
 async function renderStoreTexts() {
   if (!buildStoreTextsSection()) return;
   var fb = (typeof window !== 'undefined') ? window.StoreFB : null;
-  var activeId = storeTextActiveTemplateId();
   // Offline or signed out: show the defaults, no network.
   if (!fb || !fb.fetchSettingsDoc || !fb.state || !fb.state.connected) { fillStoreTexts(); return; }
   var docIds = ['settings', 'homepage', 'design', 'copy'];
-  if (activeId && STORE_TEXT_TEMPLATE_IDS.indexOf(activeId) !== -1) docIds.push('templateCopy_' + activeId);
   try {
     var results = await Promise.all(docIds.map(function (d) { return fb.fetchSettingsDoc(d); }));
     var cache = {};
@@ -660,8 +512,6 @@ function collectStoreTextValues() {
     var doc = el.getAttribute('data-st-doc');
     var field = el.getAttribute('data-st-field');
     var kind = el.getAttribute('data-st-kind');
-    if (kind === 'announce-text') { values['design/announcementBarText'] = el.value || ''; continue; }
-    if (kind === 'announce-enabled') { values['design/announcementBarEnabled'] = el.checked ? '1' : ''; continue; }
     var key = doc + '/' + field;
     if (!(key in values)) values[key] = el.value || '';
   }
@@ -684,10 +534,8 @@ function validateStoreTextValues(values) {
 }
 
 // One writes map for a single auditedWrite. Empty field -> delete
-// sentinel (the site falls back to the default). The templateCopy doc
-// is included only for the six templates, so saving while souqna is
-// active never creates an empty templateCopy_souqna doc.
-function buildStoreTextWrites(values, activeTemplateId, del) {
+// sentinel (the site falls back to the default).
+function buildStoreTextWrites(values, del) {
   var writes = {};
   function put(doc, field, value) {
     var key = 'storeSettings/' + doc;
@@ -695,19 +543,29 @@ function buildStoreTextWrites(values, activeTemplateId, del) {
     writes[key][field] = value;
   }
   STORE_TEXT_FIELDS.forEach(function (f) {
-    if (f.t === 'template') {
-      if (!activeTemplateId || STORE_TEXT_TEMPLATE_IDS.indexOf(activeTemplateId) === -1) return;
-      if (f.p !== activeTemplateId) return;
-    }
-    if (f.k === 'announce') {
-      var text = String(values['design/announcementBarText'] || '').trim();
-      var enabled = values['design/announcementBarEnabled'] === '1';
-      if (!text && !enabled) put('design', 'announcementBar', del);
-      else put('design', 'announcementBar', { text: text, enabled: enabled });
-      return;
-    }
     var v = String(values[f.d + '/' + f.f] == null ? '' : values[f.d + '/' + f.f]).trim();
     put(f.d, f.f, v === '' ? del : v);
+  });
+  return writes;
+}
+
+// 1.1.12 group 4: reset-all writes map — DELETE for every field in
+// scope (128 unique fields in settings + copy), never a written
+// value. brandName is excluded (red line — live EGO must not
+// change); there is no templateCopy or homepage/design field left
+// in the table, so the map has exactly two docs. No UI read, no
+// validate (validate would refuse a blank brandName before any
+// write); the duplicate continueShopping key merges on its own.
+function buildResetWrites(del) {
+  var writes = {};
+  function put(doc, field, value) {
+    var key = 'storeSettings/' + doc;
+    if (!writes[key]) writes[key] = {};
+    writes[key][field] = value;
+  }
+  STORE_TEXT_FIELDS.forEach(function (f) {
+    if (f.d === 'settings' && f.f === 'brandName') return;
+    put(f.d, f.f, del);
   });
   return writes;
 }
@@ -720,7 +578,7 @@ async function saveStoreTexts() {
   var values = collectStoreTextValues();
   var err = validateStoreTextValues(values);
   if (err) { toast(err, 'err'); return false; }
-  var writes = buildStoreTextWrites(values, storeTextActiveTemplateId(), storeTextDeleteSentinel());
+  var writes = buildStoreTextWrites(values, storeTextDeleteSentinel());
   try {
     await fb.auditedWrite({ writes: writes, sensitive: {}, operation: 'settings_store_texts' });
     toast('تم حفظ نصوص المتجر');
@@ -732,37 +590,37 @@ async function saveStoreTexts() {
   } catch (e) { toast((e && e.message) || 'تعذر الحفظ', 'err'); return false; }
 }
 
-async function resetTemplateField(field) {
+// 1.1.12 group 4: restore every store text to its built-in default
+// by deleting the stored values (the site falls back to its own
+// defaults, same mechanism as the save). Cancel is silent: no
+// write, no log, no toast, typed edits survive. A confirmed reset
+// wipes unsaved typed edits — the confirm text is the guard.
+async function resetStoreTexts() {
   if (!storeTextIsOwner()) { toast('المالك بس اللي يقدر يعدّل النصوص', 'err'); return false; }
-  var activeId = storeTextActiveTemplateId();
-  if (!activeId || STORE_TEXT_TEMPLATE_IDS.indexOf(activeId) === -1) { toast('مفيش قالب نشط من القوالب الستة', 'err'); return false; }
-  var def = null;
-  STORE_TEXT_FIELDS.forEach(function (f) {
-    if (f.t === 'template' && f.p === activeId && f.f === field) def = f;
-  });
-  if (!def) { toast('الحقل ده مش من حقول القالب النشط', 'err'); return false; }
   var fb = (typeof window !== 'undefined') ? window.StoreFB : null;
   if (!fb || !fb.state || !fb.state.connected) { toast('سجّل دخول المتجر الأول', 'err'); return false; }
-  var writes = {};
-  writes['storeSettings/templateCopy_' + activeId] = {};
-  writes['storeSettings/templateCopy_' + activeId][field] = storeTextDeleteSentinel();
+  var ok = await confirmAction('هيرجّع كل نصوص المتجر للافتراضي — متأكد؟', { ico: 'alert', ok: 'استعادة', danger: true });
+  if (!ok) return false;
   try {
-    await fb.auditedWrite({ writes: writes, sensitive: {}, operation: 'settings_store_texts_reset' });
-    toast('رجعنا الحقل للافتراضي بتاع القالب');
+    await fb.auditedWrite({ writes: buildResetWrites(storeTextDeleteSentinel()), sensitive: {}, operation: 'settings_store_texts_reset_all' });
+    logActivity('settings_store_texts_reset_all',
+      'استعادة نصوص المتجر للافتراضي — 128 حقل في مستندين (settings/copy)، من غير brandName ومن غير templateCopy',
+      { fields: { docs: 2, fields: 128, brandName: 'excluded', templateCopy: 'excluded' } });
+    // The reset took the stored values out: the next fill takes the
+    // defaults in full instead of treating typed edits as dirty.
     storeTextsFilled = {};
     await renderStoreTexts();
+    toast('تمت استعادة نصوص المتجر للافتراضي');
     return true;
-  } catch (e) { toast((e && e.message) || 'تعذر الحفظ', 'err'); return false; }
+  } catch (e) { toast((e && e.message) || 'تعذر الاستعادة', 'err'); return false; }
 }
 
 App.storeTexts = {
   STORE_TEXT_TABS: STORE_TEXT_TABS,
-  STORE_TEXT_TEMPLATE_IDS: STORE_TEXT_TEMPLATE_IDS,
   STORE_TEXT_FIELDS: STORE_TEXT_FIELDS,
   STORE_TEXT_UI: STORE_TEXT_UI,
   renderStoreTexts: renderStoreTexts,
   saveStoreTexts: saveStoreTexts,
-  resetTemplateField: resetTemplateField,
   switchStoreTextsTab: switchStoreTextsTab,
   buildStoreTextsSection: buildStoreTextsSection,
   retranslateStoreTextsSection: retranslateStoreTextsSection,
@@ -770,5 +628,8 @@ App.storeTexts = {
   collectStoreTextValues: collectStoreTextValues,
   validateStoreTextValues: validateStoreTextValues,
   buildStoreTextWrites: buildStoreTextWrites,
-  storeTextActiveTemplateId: storeTextActiveTemplateId
+  buildResetWrites: buildResetWrites,
+  resetStoreTexts: resetStoreTexts,
+  uploadStoreTextImage: uploadStoreTextImage,
+  storeTextRefreshImagePreview: storeTextRefreshImagePreview,
 };

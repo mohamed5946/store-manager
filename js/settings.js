@@ -47,7 +47,7 @@ const TRANSLATIONS={
     undelivered_title:'الطلبات غير المستلمة',
     profit_by_product:'ربح حسب المنتج',expense_summary:'ملخص المصروفات',
     settings_company:'بيانات الشركة',lbl_company_name:'اسم الشركة',lbl_currency:'العملة',
-    st_title:'نصوص المتجر',st_viewonly:'للعرض بس',st_locked:'النصوص بيعدّلها المالك بس — القسم ده للعرض بس لو مش مالك',st_save:'حفظ نصوص المتجر',
+    st_title:'نصوص المتجر',st_viewonly:'للعرض بس',st_locked:'النصوص بيعدّلها المالك بس — القسم ده للعرض بس لو مش مالك',st_save:'حفظ نصوص المتجر',st_reset_all:'استعادة النصوص الافتراضية',st_store_hint:'بيحفظ التبويبات السبعة بس — بطاقة الـ Hero اللي فوق ليها زرار حفظ لوحدها',st_home_hint:'بيحفظ بطاقتي الواجهة والإعلان والأقسام بس — نصوص المتجر ليها زرار حفظ لوحدها',
     lbl_low_stock:'حد تنبيه المخزون',lbl_address:'العنوان',lbl_phone:'الهاتف',lbl_email:'البريد',
     cur_egp:'جنيه مصري (ج.م)',cur_sar:'ريال سعودي (ر.س)',cur_aed:'درهم إماراتي (د.إ)',
     search_ph:'ابحث...',ph_address:'عنوان الشركة',
@@ -94,7 +94,7 @@ const TRANSLATIONS={
     undelivered_title:'Undelivered Orders',
     profit_by_product:'Profit by Product',expense_summary:'Expense Summary',
     settings_company:'Company Info',lbl_company_name:' Company Name',lbl_currency:' Currency',
-    st_title:'Store Texts',st_viewonly:'View only',st_locked:'Only the owner edits the texts — this section is view-only for anyone else',st_save:'Save Store Texts',
+    st_title:'Store Texts',st_viewonly:'View only',st_locked:'Only the owner edits the texts — this section is view-only for anyone else',st_save:'Save Store Texts',st_reset_all:'Restore Default Texts',st_store_hint:'Saves these 7 tabs only — the Hero card above has its own Save button.',st_home_hint:'Saves the Hero and announcement/sections cards only — store texts have their own Save button.',
     lbl_low_stock:' Low Stock Limit',lbl_address:' Address',lbl_phone:' Phone',lbl_email:' Email',
     cur_egp:'Egyptian Pound (EGP)',cur_sar:'Saudi Riyal (SAR)',cur_aed:'UAE Dirham (AED)',
     search_ph:'Search...',ph_address:'Company address',
@@ -132,9 +132,10 @@ function applyLang(){
     const key=el.getAttribute('data-i18n-ph');
     const txt=t(key);if(txt)el.placeholder=txt;
   });
-  // The store-texts section builds its tab names and field labels
-  // into innerHTML once, so [data-i18n] never reaches them: re-run
-  // its own in-place retranslate (inputs and typed edits stay).
+  // The store-texts section (Home & Design page since 1.1.12)
+  // builds its tab names and field labels into innerHTML once, so
+  // [data-i18n] never reaches them: re-run its own in-place
+  // retranslate (inputs and typed edits stay).
   try{
     if(typeof App!=='undefined'&&App.storeTexts&&typeof App.storeTexts.retranslateStoreTextsSection==='function'){
       App.storeTexts.retranslateStoreTextsSection();

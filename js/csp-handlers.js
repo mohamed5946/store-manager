@@ -5,7 +5,7 @@
 // function so `this` is the element and `event` is in scope —
 // exactly the inline-handler semantics. Do not hand-edit: re-run
 // the migration if an index.html handler changes.
-// Counts: 120 click, 25 change, 11 input, 3 keydown, 2 mouseover, 2 mouseout.
+// Counts: 122 click, 27 change, 11 input, 3 keydown, 2 mouseover, 2 mouseout.
 // 1.1.10: bind(8) was hand-edited (theme toggle became a checkbox:
 // click -> change) — no migration generator exists in scripts/,
 // so these counts were updated by hand with this note.
@@ -176,13 +176,13 @@
   bind(81, 'click', function(event){ saveQuotaSettings() });
   // index.html:1624 onclick
   bind(82, 'click', function(event){ nav('updates') });
-  // index.html:1631 onclick
+  // index.html:1704 onclick
   bind(83, 'click', function(event){ startTour(true) });
-  // index.html:1649 onclick
+  // index.html:1738 onclick
   bind(84, 'click', function(event){ downloadAndInstallUpdate() });
-  // index.html:1654 onclick
+  // index.html:1743 onclick
   bind(85, 'click', function(event){ checkForUpdate() });
-  // index.html:1655 onclick
+  // index.html:1744 onclick
   bind(86, 'click', function(event){ downloadFromBrowser() });
   // index.html:1667 onclick
   bind(87, 'click', function(event){ switchActLogTab('activity') });
@@ -338,10 +338,17 @@
   bind(162, 'change', function(event){ rProductsMerged() });
   // index.html (store texts card) onclick — 1.1.11: save button.
   bind(163, 'click', function(event){ saveStoreTexts() });
-  // index.html (store texts card) onclick — 1.1.11: the reset buttons
-  // live inside the template tab panel, which is rebuilt from the
-  // field table, so the number binds the static panel itself and the
-  // handler reads the clicked button's data-reset-field (one shared
-  // number for all reset buttons).
-  bind(164, 'click', function(event){ var b=event.target.closest('[data-reset-field]'); if(b) resetTemplateField(b.getAttribute('data-reset-field')) });
+  // 1.1.12: bind 164 RETIRED — it bound the template tab's per-field
+  // reset buttons; the template tab was removed, so the number stays
+  // unused (never reused for another handler).
+  // index.html:1450 onclick (delegated on #storeTextsCard) — 1.1.12 group 3: store-texts image upload.
+  bind(165, 'click', function(event){ var b=event.target.closest('[data-st-upload]'); if(b){ var f=document.querySelector('input[type=file][data-st-upload-file="'+b.getAttribute('data-st-upload')+'"]'); if(f) f.click(); } });
+  // index.html:1450 onchange (delegated on #storeTextsCard) — 1.1.12 group 3.
+  bind(166, 'change', function(event){ var f=event.target.closest('[data-st-upload-file]'); if(f) uploadStoreTextImage(f); });
+  // index.html:1420 onclick — 1.1.12 group 3: delivery banner upload.
+  bind(167, 'click', function(event){ $('hpDelImageFile').click() });
+  // index.html:1419 onchange — 1.1.12 group 3.
+  bind(168, 'change', function(event){ uploadDeliveryImage(this) });
+  // index.html:1463 onclick (store texts card) — 1.1.12 group 4: reset-all.
+  bind(169, 'click', function(event){ resetStoreTexts() });
 })();

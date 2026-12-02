@@ -660,7 +660,7 @@ function showDailySummary(){
   // مخزون منخفض — صف مهمة (لينك للوحة: lsList فيها نفس العدد بالظبط)
   if(tasks){
     if(tasks.lowStock.count > 0) rows.push({
-      ico:'box', color: 'var(--orng)', textColor: 'var(--acctx)',
+      ico:'box', color: 'var(--accg)', textColor: 'var(--acctx)',
       label: 'مخزون منخفض',
       value: tasks.lowStock.count + ' منتج',
       valueId: 'ttLowValue',
@@ -671,7 +671,7 @@ function showDailySummary(){
     // Offline the count is unknown, never 0: the row shows "—" and
     // stays disabled, because nav('incomplete') refuses offline.
     if(tasks.incomplete.offline) rows.push({
-      ico:'phone', color: 'var(--orng)', textColor: 'var(--acctx)',
+      ico:'phone', color: 'var(--accg)', textColor: 'var(--acctx)',
       label: 'طلبات ناقصة',
       value: '—',
       valueId: 'ttIncValue',
@@ -680,7 +680,7 @@ function showDailySummary(){
       good: false, task: 'incomplete', disabled: true
     });
     else if(tasks.incomplete.count > 0) rows.push({
-      ico:'phone', color: 'var(--orng)', textColor: 'var(--acctx)',
+      ico:'phone', color: 'var(--accg)', textColor: 'var(--acctx)',
       label: 'طلبات ناقصة',
       value: tasks.incomplete.count + ' طلب',
       valueId: 'ttIncValue',
@@ -689,7 +689,7 @@ function showDailySummary(){
       good: false, task: 'incomplete'
     });
   } else if(lowStock.length > 0) rows.push({
-    ico:'box', color: 'var(--orng)', textColor: 'var(--acctx)',
+    ico:'box', color: 'var(--accg)', textColor: 'var(--acctx)',
     label: 'مخزون منخفض',
     value: lowStock.length + 'منتج',
     sub: lowStock.slice(0,3).map(p=>p.name).join('،') + (lowStock.length>3?'...':''),
@@ -698,7 +698,7 @@ function showDailySummary(){
 
   // مشتريات اليوم
   if(todayPurchs.length > 0) rows.push({
-    ico:'download', color: 'var(--accg)', textColor: 'var(--acc)',
+    ico:'download', color: 'var(--accg)', textColor: 'var(--acctx)',
     label: 'مشتريات اليوم',
     value: todayPurchs.length + 'فاتورة',
     sub: 'إجمالي:' + curr(todayPurchs.reduce((a,p)=>a+(p.total||0),0)),
@@ -707,7 +707,7 @@ function showDailySummary(){
 
   // مصروفات اليوم
   if(todayExps.length > 0) rows.push({
-    ico:'wallet', color: 'var(--orng)', textColor: 'var(--acctx)',
+    ico:'wallet', color: 'var(--accg)', textColor: 'var(--acctx)',
     label: 'مصروفات اليوم',
     value: curr(todayExps.reduce((a,e)=>a+(parseFloat(e.amount)||0),0)),
     sub: todayExps.length + 'عملية',

@@ -238,7 +238,7 @@ function showPage(p){
     });
   }
   const ni=document.querySelector(`[data-p="${p}"]`);if(ni)ni.classList.add('active');
-  ({dashboard:rDash,inventory:rProductsMerged,sales:rSales,purchases:rPurchs,customers:rCusts,suppliers:rSups,returns:rRets,profits:()=>{calcPr();},debts:rDebts,expenses:rExps,settings:applyCfg,updates:renderUpdatesPage,orders:()=>{ if(storeOrdersSource==='store'){ rStoreOrders(); runStoreSweep(); } else rOrders(); },activitylog:rFullActLog,shortcuts:renderShortcutsPage,team:rTeam,templates:rStoreTemplates,feedback:rStoreFeedback,incomplete:rIncompleteOrders,'website-categories':rWebsiteCategories,'website-homepage':()=>{ renderWebsiteSettings(true); },'website-preview':()=>{ reloadWebsitePreview(); }})[p]?.();
+  ({dashboard:rDash,inventory:rProductsMerged,sales:rSales,purchases:rPurchs,customers:rCusts,suppliers:rSups,returns:rRets,profits:()=>{calcPr();},debts:rDebts,expenses:rExps,settings:applyCfg,updates:renderUpdatesPage,orders:()=>{ if(storeOrdersSource==='store'){ rStoreOrders(); runStoreSweep(); } else rOrders(); },activitylog:rFullActLog,shortcuts:renderShortcutsPage,team:rTeam,templates:rStoreTemplates,feedback:rStoreFeedback,incomplete:rIncompleteOrders,'website-categories':rWebsiteCategories,'website-homepage':()=>{ renderWebsiteSettings(true); renderStoreTexts(); },'website-preview':()=>{ reloadWebsitePreview(); }})[p]?.();
   // 1.1.9 Item 6: navigating behind an open drawer refreshes its
   // context chip (page label + quick questions).
   try{ if(typeof refreshAiContext==='function') refreshAiContext(); }catch(e){}
@@ -343,17 +343,19 @@ function closeTopLayer(){
   var open=[];
   try{ open=document.querySelectorAll('.mo:not(.hidden)')||[]; }catch(e){ open=[]; }
   var find=function(id){ for(var i=0;i<open.length;i++){ if(open[i]&&open[i].id===id) return open[i]; } return null; };
+  // 1.1.12 group 7: the delete dialog paints ABOVE the generic confirm
+  // (both at the top z-index, DOM order decides), so Esc closes it first.
+  var md=find('mDeleteConfirm');
+  if(md){
+    if(typeof closeDeleteConfirm==='function') closeDeleteConfirm(false);
+    else { if(typeof _deleteConfirmReject==='function') _deleteConfirmReject(); md.classList.add('hidden'); }
+    return true;
+  }
   var mc=find('mConfirm');
   if(mc){
     mc.classList.add('hidden');
     if(typeof rejectConfirm==='function') rejectConfirm();
     else if(typeof _confirmReject==='function') _confirmReject();
-    return true;
-  }
-  var md=find('mDeleteConfirm');
-  if(md){
-    if(typeof closeDeleteConfirm==='function') closeDeleteConfirm(false);
-    else { if(typeof _deleteConfirmReject==='function') _deleteConfirmReject(); md.classList.add('hidden'); }
     return true;
   }
   try{
@@ -744,7 +746,7 @@ function addSparklines(){
     weekSales.map(v=>v>0?1:0),
     Array.from({length:7},(_,i)=>customers.length+i*0.3),
   ];
-  const colors=['#FF7A1A','#22C55E','#F0C75E','#3B5BFF','#EF4444','#FF7A1A'];
+  const colors=['#007AFF','#30D158','#FFD60A','#5E5CE6','#FF453A','#64D2FF'];
 
   cards.forEach((card,ci)=>{
     const existing=card.querySelector('.sc-spark');

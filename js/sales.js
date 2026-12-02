@@ -72,7 +72,7 @@ function rDash(){
   // the same way, so it is not a dead button.
   const showCost = canSeeCost();
   const _netCard = showCost
-    ? `<div class="sc ${pr>=0?'co':'cr'}" data-eh-click="nav" data-a0="profits" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v ${pr>=0?'mo2':'mr'}" data-count="${Math.abs(pr)}" data-prefix="${pr<0?'-':''}" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_net_profit')}</div><div class="sc-bar"></div></div>`
+    ? `<div class="sc ${pr>=0?'cg':'cr'}" data-eh-click="nav" data-a0="profits" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v ${pr>=0?'mo2':'mr'}" data-count="${Math.abs(pr)}" data-prefix="${pr<0?'-':''}" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_net_profit')}</div><div class="sc-bar"></div></div>`
     : `<div class="sc" data-eh-click="nav" data-a0="profits" style="cursor:pointer"><div class="sc-iw">${icOrDot('money')}</div><div class="sc-v">—</div><div class="sc-l">${t('stat_net_profit')}</div><div class="sc-bar"></div></div>`;
   $('dStats').innerHTML=`
     <div class="sc cb" data-eh-click="nav" data-a0="sales" style="cursor:pointer"><div class="sc-iw">${icOrDot('cart')}</div><div class="sc-v" data-count="${ts}" data-prefix="" data-suffix=" ${cfg.currency||'ج.م'}">0</div><div class="sc-l">${t('stat_collected_today')}</div>${creditToday>0?`<div class="sc-cmp dn">آجل اليوم: ${curr(creditToday)}</div>`:''}<div class="sc-bar"></div></div>
