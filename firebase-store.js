@@ -1799,6 +1799,17 @@
       }
     }
 
+    // Owner-or-admin gate (1.1.12 group 6): state.role === 'owner' or 'admin',
+    // exactly. Do NOT reuse requireAdmin() here — it accepts any signed-in team
+    // member. The rules are the real boundary; this is the second line of defence.
+    // `message` lets other delete flows reuse the gate with their own wording
+    // (§3.5); the default is the order-delete wording.
+    function requireOwnerOrAdmin(message) {
+      if (!state.user || (state.role !== 'owner' && state.role !== 'admin')) {
+        throw new Error(message || 'حذف الطلب للمالك والأدمن بس');
+      }
+    }
+
     function init() {
       if (!firebaseNs) {
         setState({ error: 'مكتبة Firebase مش متوفرة' });
@@ -2749,7 +2760,7 @@
     // the PC's other deletes — flagged, not changed here). The
     // deterministic entry below is what the rules enforce.
     function deleteDraft(draftId) {
-      requireAdmin();
+      requireOwnerOrAdmin('حذف الطلب الناقص للمالك والأدمن بس');
       var auditId = 'del_checkoutDrafts_' + draftId;
       var batch = db().batch();
       batch.delete(db().collection('checkoutDrafts').doc(draftId));
@@ -2851,7 +2862,7 @@
     // X = 0 only enforces the cap. Writes a {at, deleted, kept} run
     // record and returns {deleted, kept, skipped}.
     function runDraftDeletion() {
-      requireAdmin();
+      requireOwnerOrAdmin('حذف الطلبات الناقصة للمالك والأدمن بس');
       var now = new Date();
       var todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       return db().collection('storeSettings').doc('deletion').get().then(function (cfgSnap) {
@@ -3269,7 +3280,7 @@
     // real boundary; until they ship, a live delete is refused by
     // the rules. See docs/firestore-rules-order-delete-proposal.md.
     function deleteStoreOrder(orderId) {
-      try { requireOwner(); } catch (e) { return Promise.reject(e); }
+      try { requireOwnerOrAdmin(); } catch (e) { return Promise.reject(e); }
       if (!state.connected) {
         return Promise.reject(new Error('مفيش اتصال — حذف الطلب لازم أونلاين عشان يتأكد من حالة الطلب والمخزون'));
       }
@@ -3294,10 +3305,17 @@
           // stamped at cancel time, never returnedAt (which lives
           // forever and would open delete for a later lifecycle).
           var cancelledFromReturned = !!o.cancelledFromReturned;
-          if (status === 'delivered' || (pay === 'cod_paid' && !(status === 'cancelled' && cancelledFromReturned))) {
-            logDiag('order delete refused: order ' + id + ' is ' + status + '/' + pay);
-            throw new Error('ممنوع حذف طلب اتسلّم أو اتدفع — استخدم الإلغاء أو المرتجع');
-          }
+          // 1.1.12 group 6: the delivered/paid refusal is removed —
+          // every status is deletable by owner/admin; the warning lives in the UI (§5).
+          // The warning reason is derived here by the FACTORY from the fresh doc
+          // (never from the UI) and recorded in the audit entry — same
+          // classification as the UI's orderDeleteWarningReason.
+          var warningReason = null;
+          if (status === 'delivered' && pay === 'cod_paid') warningReason = 'delivered_paid';
+          else if (status === 'delivered') warningReason = 'delivered_unpaid';
+          else if (status === 'returned') warningReason = 'returned';
+          else if (status === 'cancelled' && cancelledFromReturned) warningReason = 'cancelled_from_returned';
+          else if (pay === 'cod_paid') warningReason = 'paid';
           // A reservation is still held in new..in_transit (stock is
           // deducted at delivered, and only from in_transit).
           // cancelled / expired already released it; returned already
@@ -3366,11 +3384,12 @@
             // status itself. The flag alone would miss a direct
             // returned delete (allowed today for cod_pending).
             entry.wasReturned = (status === 'returned' || cancelledFromReturned);
+            entry.deleteWarning = warningReason;
             entry.releasedStock = releasedStock;
             entry.source = 'store_manager';
             tx.delete(orderRef);
             tx.set(db().collection('audit').doc(auditId), entry);
-            return { deleted: true, releasedStock: releasedStock, fromStatus: status };
+            return { deleted: true, releasedStock: releasedStock, fromStatus: status, wasReturned: (status === 'returned' || cancelledFromReturned) };
           });
         });
       });
@@ -4353,7 +4372,7 @@
     // requirement, so it worked by accident). Mirrors deleteDraft's
     // deterministic entry below.
     function auditedDelete(collection, docId, operation, oldValues) {
-      requireAdmin();
+      requireOwnerOrAdmin('الحذف للمالك والأدمن بس');
       var batch = db().batch();
       var auditId = 'del_' + collection + '_' + docId;
       var auditRef = db().collection('audit').doc(auditId);
