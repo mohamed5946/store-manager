@@ -11,7 +11,7 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['projection', 'sync', 'orders', 'products', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'price-history'];
+const MODULES = ['projection', 'sync', 'orders', 'products', 'store-texts', 'money', 'sales', 'customers', 'team', 'settings', 'diagnostics', 'auth', 'price-history'];
 
 function makeWorld() {
   const store = {};
@@ -46,6 +46,7 @@ function makeWorld() {
     window: null, navigator: {}, location: { href: '' },
   };
   ctx.window = ctx;
+  ctx.firebase = { firestore: { FieldValue: { delete: () => ({ __delete: true }) } } };
   ctx.window.addEventListener = () => {};
   ctx.window.StoreFB = undefined;
   ctx.window.Tour = undefined;
@@ -72,7 +73,7 @@ test('App.products exists with its named functions after load', () => {
   const ctx = loadModules();
   const products = vm.runInContext('App.products', ctx);
   assert.equal(typeof products, 'object', 'App.products must exist');
-  for (const fn of ['render', 'openProduct', 'editProduct', 'saveProduct', 'deleteProduct', 'renderStoreLowStock', 'openWebProduct', 'editWebProduct', 'saveWebProduct', 'toggleFeatured', 'deleteWebProduct', 'renderWebsiteCategories', 'openWebCategory', 'editWebCategory', 'saveWebCategory', 'deleteWebCategory', 'renderWebsiteSettings', 'saveWebsiteHomepage', 'renderPromoEndDates', 'setPromoEndDate', 'renderStoreTemplates', 'activateStoreTemplate', 'rollbackStoreTemplate', 'validateStoreTemplate', 'moveTemplateToPreview', 'approveStoreTemplate', 'draftStoreTemplate', 'retireStoreTemplate', 'openTemplatePreview', 'openSelectedTemplatePreview', 'reloadWebsitePreview', 'uploadToCloudinary', 'updateStockBadge', 'checkStock', 'productImageUrl', 'isValidProductImageUrl']) {
+  for (const fn of ['render', 'openProduct', 'editProduct', 'saveProduct', 'deleteProduct', 'renderStoreLowStock', 'openWebProduct', 'editWebProduct', 'saveWebProduct', 'toggleFeatured', 'deleteWebProduct', 'renderWebsiteCategories', 'openWebCategory', 'editWebCategory', 'saveWebCategory', 'deleteWebCategory', 'renderWebsiteSettings', 'saveWebsiteHomepage', 'renderPromoEndDates', 'setPromoEndDate', 'renderStoreTemplates', 'activateStoreTemplate', 'rollbackStoreTemplate', 'validateStoreTemplate', 'moveTemplateToPreview', 'approveStoreTemplate', 'draftStoreTemplate', 'retireStoreTemplate', 'openTemplatePreview', 'openSelectedTemplatePreview', 'reloadWebsitePreview', 'uploadToCloudinary', 'uploadDeliveryImage', 'updateStockBadge', 'checkStock', 'productImageUrl', 'isValidProductImageUrl']) {
     assert.equal(typeof products[fn], 'function', 'App.products.' + fn + ' must be a function');
   }
 });
@@ -610,4 +611,268 @@ test('saveWebProduct (B1): editing a product without basePrice or recorded cost 
   } finally {
     global.localStorage = prevLs;
   }
+});
+
+// ---- 1.1.12 group 2: hero fix + one editor (M42 + merged save) ----
+
+// Stub-DOM world for the Home & Design page: every element the Hero
+// card and the announcement/sections card touch, plus a capturing
+// StoreFB. storeWebsiteSettings is a `let` in sync.js, so it is set
+// from inside the vm world, not as a context property.
+function seedHomepageWorld(ctx, opts) {
+  const o = opts || {};
+  const mk = () => ({
+    style: {}, textContent: '', innerHTML: '', value: '', checked: false, disabled: false,
+    contains: () => false,
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+  });
+  const els = {};
+  for (const id of ['waStatus', 'waEnabled', 'waNumber', 'feeStatus', 'feeAmount', 'feeThreshold',
+    'hpTitle', 'hpSubtitle', 'hpAccent', 'hpImageUrl', 'hpImagePreview', 'hpCta1', 'hpCta2',
+    'hpDelTitle', 'hpDelSubtitle', 'hpDelImage', 'hpDelImagePreview', 'hpPromos', 'hpPromoEndDates',
+    'hpHeroNote', 'hpFeaturedHint', 'hpImageHint', 'dsSecHeroHint',
+    'hpFeatured', 'dsAnnBarText', 'dsAnnBarEnabled',
+    'dsSecHero', 'dsSecPromos', 'dsSecFeatured', 'dsSecDelivery', 'dsSecContact']) els[id] = mk();
+  els.hpPromos.value = '[]';
+  els.hpFeatured.value = '';
+  const toasts = [];
+  const activities = [];
+  const writeCalls = [];
+  ctx.$ = (id) => els[id] || null;
+  ctx.escHtml = (s) => String(s == null ? '' : s);
+  ctx.curr = (n) => 'C' + (n || 0);
+  ctx.toast = (msg, type) => { toasts.push({ msg, type: type || 'suc' }); };
+  ctx.logActivity = (action, detail) => { activities.push({ action, detail }); };
+  ctx.confirmAction = async () => true;
+  ctx.rStoreTemplates = () => {};
+  ctx.StoreFBFactory = {
+    isValidISODateTime: () => true,
+    isoToLocalInput: () => '',
+    promoEndDateToISO: () => null,
+  };
+  ctx.StoreFB = {
+    state: { connected: true },
+    auditedWrite(args) { writeCalls.push(args); return Promise.resolve(); },
+    activateTemplate: async (id) => ({ templateId: id }),
+    rollbackTemplate: async () => ({ templateId: 'classic', fellBack: true }),
+  };
+  ctx._storeLiveTemplateId = o.pointer || '';
+  vm.runInContext('storeWebsiteSettings = ' + JSON.stringify(o.docs || { homepage: {}, design: {}, settings: {} }) + ';', ctx);
+  vm.runInContext('storeProducts = []; storeCategories = [];', ctx);
+  return { els, toasts, activities, writeCalls };
+}
+
+test('1.1.12 group 2 (M42): hero fields enabled under Souqna/Classic/unknown, disabled under gateway bundles', () => {
+  const cases = [
+    ['souqna', false], ['classic', false], ['', false], [undefined, false],
+    ['weird-template', false],
+    ['bazaar', true], ['gallery', true], ['scroll', true], ['speclab', true], ['boutique', true],
+  ];
+  for (const [pointer, disabled] of cases) {
+    const ctx = loadModules();
+    const w = seedHomepageWorld(ctx, { pointer });
+    vm.runInContext('App.products.renderWebsiteSettings(true)', ctx);
+    for (const id of ['hpTitle', 'hpSubtitle', 'hpAccent']) {
+      assert.equal(w.els[id].disabled, disabled, pointer + ': ' + id + ' disabled must be ' + disabled);
+    }
+    assert.equal(w.els.hpHeroNote.style.display, disabled ? 'block' : 'none', pointer + ': note visibility');
+    if (disabled) assert.ok(w.els.hpHeroNote.textContent.includes('(' + pointer + ')'), 'note must name the live template, got: ' + w.els.hpHeroNote.textContent);
+    // The image field stays editable under every template.
+    assert.equal(w.els.hpImageUrl.disabled, false, pointer + ': hpImageUrl must stay editable');
+    // Featured hint shows under Souqna + gateway, hidden under Classic/unknown.
+    const featHint = pointer === 'souqna' || disabled;
+    assert.equal(w.els.hpFeaturedHint.style.display, featHint ? 'block' : 'none', pointer + ': featured hint');
+    // Image hint shows only under a gateway bundle.
+    assert.equal(w.els.hpImageHint.style.display, disabled ? 'block' : 'none', pointer + ': image hint');
+    // Sections hint shows only under Souqna.
+    assert.equal(w.els.dsSecHeroHint.style.display, pointer === 'souqna' ? 'block' : 'none', pointer + ': sections hint');
+  }
+});
+
+test('1.1.12 group 2 (M42): flipping the live pointer flips the disable state without a rebuild', () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, { pointer: 'souqna' });
+  vm.runInContext('App.products.renderWebsiteSettings(true)', ctx);
+  assert.equal(w.els.hpTitle.disabled, false);
+  ctx._storeLiveTemplateId = 'bazaar';
+  vm.runInContext('App.products.renderWebsiteSettings(true)', ctx);
+  assert.equal(w.els.hpTitle.disabled, true, 'switching to a gateway bundle must disable live');
+  assert.ok(w.els.hpHeroNote.textContent.includes('(bazaar)'));
+  ctx._storeLiveTemplateId = 'souqna';
+  vm.runInContext('App.products.renderWebsiteSettings(true)', ctx);
+  assert.equal(w.els.hpTitle.disabled, false, 'switching back must re-enable');
+});
+
+test('1.1.12 group 2 (hpAccent): a stored hex value shows literally in the text input; no colour default', () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, { pointer: 'souqna', docs: { homepage: { heroAccent: '#000000' }, design: {}, settings: {} } });
+  vm.runInContext('App.products.renderWebsiteSettings(true)', ctx);
+  assert.equal(w.els.hpAccent.value, '#000000', 'a stored hex must show literally so the owner can retype the word');
+  const ctx2 = loadModules();
+  const w2 = seedHomepageWorld(ctx2, { pointer: 'souqna' });
+  vm.runInContext('App.products.renderWebsiteSettings(true)', ctx2);
+  assert.equal(w2.els.hpAccent.value, '', 'no stored accent must fill empty, never #3f7f8c');
+});
+
+test('1.1.12 group 2: render fills the CTA fields and the announcement bar from the stored docs', () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, {
+    pointer: 'classic',
+    docs: {
+      homepage: { heroTitle: 'عنوان', heroCta1: 'تسوق', heroCta2: '', heroImageUrl: 'https://x/y.png' },
+      design: { announcementBar: { text: 'عرض', enabled: true }, sections: {} },
+      settings: {},
+    },
+  });
+  vm.runInContext('App.products.renderWebsiteSettings(true)', ctx);
+  assert.equal(w.els.hpTitle.value, 'عنوان');
+  assert.equal(w.els.hpCta1.value, 'تسوق');
+  assert.equal(w.els.hpCta2.value, '');
+  assert.equal(w.els.dsAnnBarText.value, 'عرض');
+  assert.equal(w.els.dsAnnBarEnabled.checked, true);
+});
+
+test('1.1.12 group 2: no dead hero controls or hex validation left in the sources', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const src = fs.readFileSync(path.join(ROOT, 'js', 'products.js'), 'utf8');
+  const accentTag = html.match(/<input[^>]*id="hpAccent"[^>]*>/);
+  assert.ok(accentTag, 'hpAccent must exist');
+  assert.ok(accentTag[0].includes('type="text"'), 'hpAccent must be a text input, got: ' + accentTag[0]);
+  assert.ok(!html.includes('id="hpHeroProducts"'), 'the hero-products checkbox host must be gone');
+  assert.ok(!html.includes('id="dsAnnouncement"'), 'dsAnnouncement must be gone');
+  assert.ok(!html.includes('id="stTab-hero"'), 'the hero tab panel must be gone');
+  assert.ok(!src.includes('hpHeroProducts'), 'no hero-products rebuild in products.js');
+  assert.ok(!src.includes('hpHeroChk'), 'no hero checkbox class left in products.js');
+  assert.ok(!src.includes('heroProductIds'), 'the card save must never write heroProductIds');
+  assert.ok(!src.includes('dsAnnouncement'), 'no dsAnnouncement read in products.js');
+  assert.ok(!src.includes('#3f7f8c'), 'no colour default for hpAccent');
+  assert.ok(!src.includes('لون التمييز لازم يكون كود hex صحيح'), 'the hex validation message must be gone');
+  assert.ok(src.includes('GATEWAY_BUNDLE_IDS'), 'the gateway list must exist');
+});
+
+test('1.1.12 group 2: empty hero fields delete, filled ones save trimmed; no heroProductIds, no design.announcement', async () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, { pointer: 'souqna' });
+  w.els.hpTitle.value = '  عنوان جديد  ';
+  w.els.hpSubtitle.value = '';
+  w.els.hpAccent.value = 'في كل تفصيلة';
+  w.els.hpImageUrl.value = 'https://x/y.png';
+  w.els.hpCta1.value = '';
+  w.els.hpCta2.value = 'استعرض الأقسام';
+  w.els.hpFeatured.value = '';
+  w.els.hpDelTitle.value = 'توصيل';
+  w.els.hpDelSubtitle.value = '';
+  w.els.hpDelImage.value = '';
+  w.els.hpPromos.value = '[]';
+  w.els.dsAnnBarText.value = 'عرض';
+  w.els.dsAnnBarEnabled.checked = true;
+  await vm.runInContext('App.products.saveWebsiteHomepage()', ctx);
+  assert.equal(w.writeCalls.length, 2, 'two auditedWrites: homepage + design');
+  const hp = w.writeCalls[0].writes['storeSettings/homepage'];
+  assert.equal(hp.heroTitle, 'عنوان جديد', 'title trims');
+  assert.equal(hp.heroSubtitle.__delete, true, 'empty subtitle deletes');
+  assert.equal(hp.heroAccent, 'في كل تفصيلة', 'accent word saves as text');
+  assert.equal(hp.heroImageUrl, 'https://x/y.png');
+  assert.equal(hp.heroCta1.__delete, true, 'empty CTA1 deletes');
+  assert.equal(hp.heroCta2, 'استعرض الأقسام');
+  assert.ok(!('heroProductIds' in hp), 'heroProductIds must never be written');
+  assert.equal(hp.featuredProductId, null, 'featured stays null when unset');
+  const ds = w.writeCalls[1].writes['storeSettings/design'];
+  assert.ok(!('announcement' in ds), 'design.announcement must never be written');
+  assert.equal(ds.announcementBar.text, 'عرض', 'announcement bar text saves');
+  assert.equal(ds.announcementBar.enabled, true, 'announcement bar enabled saves');
+});
+
+test('1.1.12 group 2: an empty disabled announcement bar deletes; a bad hero image URL refuses the save', async () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, { pointer: 'souqna' });
+  w.els.hpImageUrl.value = 'example.com/x.png';
+  await vm.runInContext('App.products.saveWebsiteHomepage()', ctx);
+  assert.equal(w.writeCalls.length, 0, 'a bad image URL must write nothing');
+  assert.ok(w.toasts.some((t) => t.type === 'err'), 'a bad image URL must toast an error');
+  w.els.hpImageUrl.value = '';
+  w.els.dsAnnBarText.value = '';
+  w.els.dsAnnBarEnabled.checked = false;
+  await vm.runInContext('App.products.saveWebsiteHomepage()', ctx);
+  assert.equal(w.writeCalls.length, 2);
+  const ds = w.writeCalls[1].writes['storeSettings/design'];
+  assert.equal(ds.announcementBar.__delete, true, 'empty disabled bar deletes');
+});
+
+test('1.1.12 group 2: hpAccent saves any non-empty word as-is — no hex validation', async () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, { pointer: 'souqna' });
+  w.els.hpAccent.value = '#000000';
+  await vm.runInContext('App.products.saveWebsiteHomepage()', ctx);
+  assert.equal(w.writeCalls.length, 2, 'a hex-looking accent must not refuse the save');
+  assert.equal(w.writeCalls[0].writes['storeSettings/homepage'].heroAccent, '#000000');
+});
+
+test('1.1.12 group 2: switching templates logs the new templateId in the diagnostics log', async () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, { pointer: 'souqna' });
+  await vm.runInContext("App.products.activateStoreTemplate('bazaar')", ctx);
+  assert.equal(ctx._storeLiveTemplateId, 'bazaar');
+  assert.ok(w.activities.some((a) => a.action === 'template-switch' && a.detail === 'bazaar'), 'activate must log the switch');
+  await vm.runInContext('App.products.rollbackStoreTemplate()', ctx);
+  assert.ok(w.activities.some((a) => a.action === 'template-switch' && a.detail === 'classic'), 'rollback must log the switch');
+});
+
+// ---- 1.1.12 group 3: image upload (delivery banner) ----
+
+test('1.1.12 group 3: uploadDeliveryImage fills the delivery image + preview and resets the file input', async () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, { pointer: 'souqna' });
+  ctx.uploadToCloudinary = async () => 'https://res.cloudinary.com/v1lolxom/image/upload/d.png';
+  const fileInput = { files: [{ name: 'd.png', type: 'image/png', size: 100 }], value: 'C:\\fakepath\\d.png' };
+  ctx._upInput = fileInput;
+  await vm.runInContext('App.products.uploadDeliveryImage(_upInput)', ctx);
+  assert.equal(w.els.hpDelImage.value, 'https://res.cloudinary.com/v1lolxom/image/upload/d.png', 'the delivery image input must take the uploaded URL');
+  assert.ok(w.els.hpDelImagePreview.innerHTML.includes('https://res.cloudinary.com/v1lolxom/image/upload/d.png'), 'the preview must show the uploaded image');
+  assert.ok(w.els.hpDelImagePreview.innerHTML.includes('width:120px;height:70px'), 'the preview must be 120x70');
+  assert.equal(fileInput.value, '', 'the file input must reset so the same file works twice');
+  assert.ok(w.toasts.some((t) => t.msg === 'تم رفع الصورة'), 'success toast must fire');
+});
+
+test('1.1.12 group 3: uploadDeliveryImage failure toasts, logs, and leaves the field untouched', async () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, { pointer: 'souqna' });
+  ctx.uploadToCloudinary = async () => { throw new Error('تعذر الاتصال بخدمة رفع الصور — اتأكد من النت'); };
+  w.els.hpDelImage.value = 'https://old/d.png';
+  const fileInput = { files: [{ name: 'd.png', type: 'image/png', size: 100 }], value: 'C:\\fakepath\\d.png' };
+  ctx._upInput = fileInput;
+  await vm.runInContext('App.products.uploadDeliveryImage(_upInput)', ctx);
+  assert.equal(w.els.hpDelImage.value, 'https://old/d.png', 'a failed upload must not change the field');
+  assert.ok(w.toasts.some((t) => t.type === 'err'), 'a failed upload must toast an error');
+  assert.ok(w.activities.some((a) => a.action === 'cloudinary-upload-failed'), 'a failed upload must log cloudinary-upload-failed');
+});
+
+test('1.1.12 group 3: renderWebsiteSettings fills the delivery preview when set, empties it when null', () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, {
+    pointer: 'souqna',
+    docs: { homepage: { deliveryBanner: { imageUrl: 'https://x/d.png' } }, design: {}, settings: {} },
+  });
+  vm.runInContext('App.products.renderWebsiteSettings(true)', ctx);
+  assert.equal(w.els.hpDelImage.value, 'https://x/d.png');
+  assert.ok(w.els.hpDelImagePreview.innerHTML.includes('https://x/d.png'), 'a stored delivery image must render its preview');
+  assert.ok(w.els.hpDelImagePreview.innerHTML.includes('width:120px;height:70px'), 'the preview must be 120x70');
+  const ctx2 = loadModules();
+  const w2 = seedHomepageWorld(ctx2, { pointer: 'souqna' });
+  vm.runInContext('App.products.renderWebsiteSettings(true)', ctx2);
+  assert.equal(w2.els.hpDelImagePreview.innerHTML, '', 'a missing delivery image must leave the preview empty');
+});
+
+test('1.1.12 group 3: uploadToCloudinary refuses non-images and oversize files without fetching', async () => {
+  const ctx = loadModules();
+  const w = seedHomepageWorld(ctx, { pointer: 'souqna' });
+  let fetched = false;
+  ctx.fetch = async () => { fetched = true; return { ok: true, json: async () => ({}) }; };
+  const badType = await vm.runInContext('App.products.uploadToCloudinary({ type: "application/pdf", size: 100 })', ctx);
+  assert.equal(badType, null, 'a non-image must return null');
+  assert.ok(w.toasts.some((t) => t.msg === 'اختار ملف صورة' && t.type === 'err'), 'a non-image must toast the type error');
+  const big = await vm.runInContext('App.products.uploadToCloudinary({ type: "image/png", size: 11 * 1024 * 1024 })', ctx);
+  assert.equal(big, null, 'an oversize image must return null');
+  assert.ok(w.toasts.some((t) => t.msg === 'الصورة أكبر من 10 MB' && t.type === 'err'), 'an oversize image must toast the size error');
+  assert.equal(fetched, false, 'neither refusal may issue a fetch');
 });

@@ -280,17 +280,26 @@ test('constants table: delete releases exactly what the order still holds, per s
     assert.equal(fake._store['inventory/p1'].reserved, 5, status + ': reservation untouched');
     assert.equal(movements(fake, 'order_delete_release').length, 0, status + ': no release movement');
   }
-  // Blocked: delivered, and paid (unless cancelled-from-returned — Q1, below).
-  for (const over of [{ status: 'delivered' }, { paymentStatus: 'cod_paid' }]) {
+  // Delivered / paid: deletable now (1.1.12 group 6) — the warning lives
+  // in the UI, the factory deletes with no stock move and records the
+  // factory-derived warning reason in the audit.
+  for (const [over, reason, released] of [[{ status: 'delivered' }, 'delivered_unpaid', false], [{ paymentStatus: 'cod_paid' }, 'paid', true]]) {
     const { fake, fb } = await signedInOwnerFb();
     seedInv(fake, 10, 5);
     fake._store['orders/o1'] = Object.assign({
       status: 'new', paymentStatus: 'cod_pending', total: 300,
       items: [{ productId: 'p1', qty: 2 }],
     }, over);
-    await assert.rejects(fb.deleteStoreOrder('o1'), /ممنوع حذف/);
-    assert.ok(fake._store['orders/o1'], 'the order survives the refusal');
-    assert.equal(fake._store['inventory/p1'].reserved, 5, 'no stock move on refusal');
+    const res = await fb.deleteStoreOrder('o1');
+    assert.deepEqual(res, { deleted: true, releasedStock: released, fromStatus: over.status || 'new', wasReturned: false });
+    assert.equal(fake._store['orders/o1'], undefined, 'the order is gone');
+    // The release list is new..in_transit, payment-independent (§3.3):
+    // a new + cod_paid order releases its 2 reserved units.
+    assert.equal(fake._store['inventory/p1'].reserved, released ? 3 : 5, 'stock moves only for a releasable status');
+    assert.equal(movements(fake, 'order_delete_release').length, released ? 1 : 0, 'release movement only for a releasable status');
+    const audit = fake._store['audit/del_orders_o1'];
+    assert.ok(audit, 'the audit still lands');
+    assert.equal(audit.deleteWarning, reason, 'the factory derives the warning reason from the fresh doc');
   }
 });
 
@@ -408,8 +417,8 @@ test('cancel from returned: no stock move even with a shared reserved counter, f
   assert.equal(fake2._store['orders/o1'].status, 'returned', 'untouched');
 });
 
-// ---- Item 2 (Q1): isOrderDeletable + factory delete for cancelled-from-returned ----
-test('Q1: a cancelled-from-returned cod_paid order is deletable; a plain cancelled cod_paid order is not', async () => {
+// ---- Item 2 (Q1): orderDeleteWarningReason + factory delete for cancelled-from-returned ----
+test('Q1: a cancelled-from-returned cod_paid order is deletable; a plain cancelled cod_paid order is too (with a warning)', async () => {
   // Factory side: the explicit flag opens the delete, and the
   // delete releases no stock (the goods came back at return time).
   const { fake, fb } = await signedInOwnerFb();
@@ -420,20 +429,28 @@ test('Q1: a cancelled-from-returned cod_paid order is deletable; a plain cancell
     items: [{ productId: 'p1', qty: 3 }],
   };
   const res = await fb.deleteStoreOrder('o1');
-  assert.deepEqual(res, { deleted: true, releasedStock: false, fromStatus: 'cancelled' });
+  assert.deepEqual(res, { deleted: true, releasedStock: false, fromStatus: 'cancelled', wasReturned: true });
   assert.equal(fake._store['inventory/p1'].reserved, 5, 'no second release');
   const audit = fake._store['audit/del_orders_o1'];
   assert.equal(audit.wasReturned, true, 'the audit records the returned origin from the flag');
   assert.equal(audit.deletedFromStatus, 'cancelled');
-  // Without the flag, a cancelled cod_paid order still refuses.
+  assert.equal(audit.deleteWarning, 'cancelled_from_returned', 'the factory derives the warning reason');
+  // Without the flag, a cancelled cod_paid order deletes too now
+  // (1.1.12 group 6) — with reason 'paid', not 'cancelled_from_returned'.
   const { fake: fake2, fb: fb2 } = await signedInOwnerFb();
   seedInv(fake2, 10, 5);
   fake2._store['orders/o2'] = {
     status: 'cancelled', paymentStatus: 'cod_paid', total: 300,
-    returnedAt: daysAgoIso(2), // returnedAt alone must NOT open delete (B4)
+    returnedAt: daysAgoIso(2), // returnedAt alone must NOT mark cancelled-from-returned (B4)
     items: [{ productId: 'p1', qty: 3 }],
   };
-  await assert.rejects(fb2.deleteStoreOrder('o2'), /ممنوع حذف/);
+  const res2 = await fb2.deleteStoreOrder('o2');
+  assert.deepEqual(res2, { deleted: true, releasedStock: false, fromStatus: 'cancelled', wasReturned: false });
+  assert.equal(fake2._store['inventory/p1'].reserved, 5, 'no stock move');
+  assert.equal(movements(fake2, 'order_delete_release').length, 0, 'no release movement');
+  const audit2 = fake2._store['audit/del_orders_o2'];
+  assert.equal(audit2.wasReturned, false);
+  assert.equal(audit2.deleteWarning, 'paid');
   // A directly deleted returned + cod_pending order records wasReturned too.
   const { fake: fake3, fb: fb3 } = await signedInOwnerFb();
   seedInv(fake3, 10, 5);
@@ -443,6 +460,7 @@ test('Q1: a cancelled-from-returned cod_paid order is deletable; a plain cancell
   };
   await fb3.deleteStoreOrder('o3');
   assert.equal(fake3._store['audit/del_orders_o3'].wasReturned, true);
+  assert.equal(fake3._store['audit/del_orders_o3'].deleteWarning, 'returned');
 });
 
 // ---- Item 4: request / approve / reject / withdraw ----
@@ -679,17 +697,17 @@ test('return-request pure helpers: approve / withdraw / reopen gates', () => {
   assert.equal(vm.runInContext('canReopenOrder({status:"cancelled", returnedAt:"2026-11-20"})', ownerCtx), true, 'returnedAt alone never blocks reopen');
 });
 
-test('isOrderDeletable per Q1: the explicit flag decides, never returnedAt', () => {
+test('orderDeleteWarningReason per Q1: the explicit flag decides, never returnedAt', () => {
   const ctx = makePureWorld();
-  const t = (o) => vm.runInContext(`isOrderDeletable(${JSON.stringify(o)})`, ctx);
-  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_paid', cancelledFromReturned: true }), true, 'cancelled-from-returned + cod_paid is deletable (Q1)');
-  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_paid' }), false, 'plain cancelled + cod_paid stays blocked');
-  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_paid', returnedAt: '2026-11-20' }), false, 'returnedAt alone does NOT open delete (B4)');
-  assert.equal(t({ status: 'delivered', paymentStatus: 'cod_pending' }), false, 'delivered is never deletable');
-  assert.equal(t({ status: 'returned', paymentStatus: 'cod_paid' }), false, 'a live returned + cod_paid order still needs the cancel first');
-  assert.equal(t({ status: 'returned', paymentStatus: 'cod_pending' }), true, 'returned + cod_pending is deletable directly');
-  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_pending' }), true);
-  assert.equal(t({ status: 'new', paymentStatus: 'cod_pending' }), true);
+  const t = (o) => vm.runInContext(`orderDeleteWarningReason(${JSON.stringify(o)})`, ctx);
+  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_paid', cancelledFromReturned: true }), 'cancelled_from_returned', 'cancelled-from-returned + cod_paid warns as such (Q1)');
+  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_paid' }), 'paid', 'plain cancelled + cod_paid is paid, not cancelled-from-returned');
+  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_paid', returnedAt: '2026-11-20' }), 'paid', 'returnedAt alone does NOT mark cancelled-from-returned (B4)');
+  assert.equal(t({ status: 'delivered', paymentStatus: 'cod_pending' }), 'delivered_unpaid', 'delivered warns even unpaid');
+  assert.equal(t({ status: 'returned', paymentStatus: 'cod_paid' }), 'returned', 'a live returned + cod_paid order warns as returned');
+  assert.equal(t({ status: 'returned', paymentStatus: 'cod_pending' }), 'returned');
+  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_pending' }), null);
+  assert.equal(t({ status: 'new', paymentStatus: 'cod_pending' }), null);
 });
 
 // ---- The three selects + the customer undo button filter reopen through canReopenOrder ----

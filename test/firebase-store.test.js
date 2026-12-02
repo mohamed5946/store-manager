@@ -2350,7 +2350,7 @@ test('index.html wires the template surfaces in: pointer box, cards, preview lin
     'id="tplPointerBox"', 'id="tplActivateSelect"',
     'function approveStoreTemplate(id)', 'function openTemplatePreview(id)',
     'function openSelectedTemplatePreview()', 'id="tplPreviewSelect"',
-    'id="hpHeroNote"', 'controlled by the active template',
+    'id="hpHeroNote"', 'القالب النشط',
     'id="hpPromoEndDates"', 'function renderPromoEndDates()', 'function setPromoEndDate(',
     'function validateStoreTemplate(id)', 'function moveTemplateToPreview(id)',
     'subscribeActiveTemplatePointer', 'TPL_D1_CHECKLIST',
@@ -2553,6 +2553,15 @@ async function signedInOwnerFb() {
   return { fake, fb };
 }
 
+async function signedInRoleFb(role) {
+  const fake = createFakeFirebase();
+  fake._setRole('uid-admin', role);
+  const fb = StoreFB.create(fake, CONFIG);
+  await fb.init();
+  await fb.signIn(role + '@store.test', 'correct');
+  return { fake, fb };
+}
+
 function seedDeletableOrder(fake, over) {
   const o = Object.assign({
     status: 'new', paymentStatus: 'cod_pending',
@@ -2576,7 +2585,7 @@ test('deleteStoreOrder: owner deletes a new order — reservation released, audi
   assert.equal(fb.state.roleLive, true, 'the owner session read its role live');
   const id = seedDeletableOrder(fake);
   const res = await fb.deleteStoreOrder(id);
-  assert.deepEqual(res, { deleted: true, releasedStock: true, fromStatus: 'new' });
+  assert.deepEqual(res, { deleted: true, releasedStock: true, fromStatus: 'new', wasReturned: false });
   assert.equal(fake._store['orders/' + id], undefined, 'the order doc is gone');
   assert.equal(fake._store['inventory/p1'].reserved, 2, 'reserved 4 - 2 released');
   assert.equal(fake._store['products/p1'].inStock, true, '10 - 2 > 0');
@@ -2630,24 +2639,97 @@ test('deleteStoreOrder: cancelled / expired orders delete with no stock move', a
   }
 });
 
-test('deleteStoreOrder: delivered / cod_paid refuse with nothing written', async () => {
-  for (const over of [{ status: 'delivered' }, { paymentStatus: 'cod_paid' }]) {
+test('deleteStoreOrder: delivered / cod_paid delete successfully with no stock move (1.1.12 group 6)', async () => {
+  const cases = [
+    { over: { status: 'delivered' }, warning: 'delivered_unpaid', returned: false, released: false },
+    { over: { paymentStatus: 'cod_paid' }, warning: 'paid', returned: false, released: true },
+    { over: { status: 'delivered', paymentStatus: 'cod_paid' }, warning: 'delivered_paid', returned: false, released: false },
+    { over: { status: 'returned', paymentStatus: 'cod_paid' }, warning: 'returned', returned: true, released: false },
+  ];
+  for (const c of cases) {
     const { fake, fb } = await signedInOwnerFb();
-    const id = seedDeletableOrder(fake, Object.assign({ id: 'o-refuse' }, over));
-    await assert.rejects(fb.deleteStoreOrder(id), /ممنوع حذف/);
-    assert.ok(fake._store['orders/' + id], 'the order survives the refusal');
-    assert.equal(fake._store['inventory/p1'].reserved, 4, 'no stock move');
-    assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('movements/')).length, 0);
-    assert.equal(fake._store['audit/del_orders_' + id], undefined, 'no audit for a refused delete');
+    const id = seedDeletableOrder(fake, Object.assign({ id: 'o-del' }, c.over));
+    const res = await fb.deleteStoreOrder(id);
+    assert.deepEqual(res, { deleted: true, releasedStock: c.released, fromStatus: c.over.status || 'new', wasReturned: c.returned });
+    assert.equal(fake._store['orders/' + id], undefined, 'the order doc is gone');
+    // The release list is new..in_transit, payment-independent (§3.3):
+    // a new + cod_paid order releases its 2 reserved units, the others release nothing.
+    assert.equal(fake._store['inventory/p1'].reserved, c.released ? 2 : 4, 'stock moves only for a releasable status');
+    assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('movements/')).length, c.released ? 1 : 0);
+    const audit = fake._store['audit/del_orders_' + id];
+    assert.ok(audit, 'the audit still lands');
+    assert.equal(audit.deletedFromStatus, c.over.status || 'new');
+    assert.equal(audit.wasReturned, c.returned);
+    assert.equal(audit.releasedStock, c.released);
+    assert.equal(audit.deleteWarning, c.warning, 'the factory derives the warning reason from the fresh doc');
   }
 });
 
-test('deleteStoreOrder: a non-owner (admin) is refused before any read', async () => {
-  const { fake, fb } = await signedInFb(); // admin, not owner
+test('deleteStoreOrder: admin deletes; sales-manager and customer-replies are refused before any read', async () => {
+  // Admin (signedInFb seeds admin) now deletes successfully (1.1.12 group 6).
+  const { fake, fb } = await signedInFb();
   const id = seedDeletableOrder(fake);
-  await assert.rejects(fb.deleteStoreOrder(id), /للمالك بس/);
-  assert.ok(fake._store['orders/' + id], 'nothing was deleted');
-  assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('audit/')).length, 0);
+  const res = await fb.deleteStoreOrder(id);
+  assert.deepEqual(res, { deleted: true, releasedStock: true, fromStatus: 'new', wasReturned: false });
+  assert.equal(fake._store['orders/' + id], undefined);
+  // Sales-manager and customer-replies: refused with the owner/admin message.
+  for (const role of ['sales-manager', 'customer-replies']) {
+    const ctx = await signedInRoleFb(role);
+    const id2 = seedDeletableOrder(ctx.fake);
+    await assert.rejects(ctx.fb.deleteStoreOrder(id2), /للمالك والأدمن بس/);
+    assert.ok(ctx.fake._store['orders/' + id2], role + ': nothing was deleted');
+    assert.equal(ctx.fake._store['audit/del_orders_' + id2], undefined, role + ': no audit for a refused delete');
+  }
+});
+
+// ---- 1.1.12 group 6 (§3.5): the owner+admin delete gates ----
+test('delete gates (§3.5): auditedDelete + deleteDraft refuse sales-manager and customer-replies, allow owner/admin', async () => {
+  const flows = [
+    { name: 'deleteWebsiteProduct', call: (fb) => fb.deleteWebsiteProduct('p1'), seed: (fake) => { fake._store['products/p1'] = { name: 'منتج 1', price: 100 }; }, key: 'products/p1' },
+    { name: 'deleteCategory', call: (fb) => fb.deleteCategory('c1'), seed: (fake) => { fake._store['categories/c1'] = { name: 'فئة 1' }; }, key: 'categories/c1' },
+    { name: 'deleteFeedback', call: (fb) => fb.deleteFeedback('fb-1'), seed: (fake) => { fake._store['feedback/fb-1'] = { name: 'أحمد', message: 'x' }; }, key: 'feedback/fb-1' },
+    { name: 'deleteDraft', call: (fb) => fb.deleteDraft('d1'), seed: (fake) => { seedConvertDraftBase(fake); }, key: 'checkoutDrafts/d1' },
+  ];
+  for (const flow of flows) {
+    for (const role of ['sales-manager', 'customer-replies']) {
+      const { fake, fb } = await signedInRoleFb(role);
+      flow.seed(fake);
+      await assert.rejects(async () => { await flow.call(fb); }, /للمالك والأدمن بس/, flow.name + ' refuses ' + role);
+      assert.ok(fake._store[flow.key], flow.name + ': ' + role + ' leaves the doc in place');
+      assert.equal(Object.keys(fake._store).filter((k) => k.startsWith('audit/')).length, 0, flow.name + ': no audit for a refused delete');
+    }
+    for (const [make, role] of [[signedInOwnerFb, 'owner'], [signedInFb, 'admin']]) {
+      const { fake, fb } = await make();
+      flow.seed(fake);
+      assert.equal(await flow.call(fb), true, flow.name + ' succeeds for ' + role);
+      assert.equal(fake._store[flow.key], undefined, flow.name + ': ' + role + ' deletes the doc');
+    }
+  }
+});
+
+test('runDraftDeletion (§3.5): refuses for a sales-manager sign-in, still runs for owner/admin', async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const seed = (fake) => {
+    const now = new Date();
+    fake._store['storeSettings/deletion'] = { autoDeleteDays: 30 };
+    fake._store['checkoutDrafts/d-old'] = { status: 'new', createdAt: new Date(now.getTime() - 40 * day), lastSyncAt: new Date(now.getTime() - 40 * day) };
+    fake._store['checkoutDrafts/d-new'] = { status: 'new', createdAt: now, lastSyncAt: now };
+  };
+  const { fake, fb } = await signedInRoleFb('sales-manager');
+  seed(fake);
+  await assert.rejects(async () => { await fb.runDraftDeletion(); }, /للمالك والأدمن بس/);
+  assert.ok(fake._store['checkoutDrafts/d-old'], 'the scheduled job deletes nothing for a sales-manager');
+  const { fake: fake2, fb: fb2 } = await signedInOwnerFb();
+  seed(fake2);
+  const res = await fb2.runDraftDeletion();
+  assert.equal(res.deleted, 1);
+  assert.equal(fake2._store['checkoutDrafts/d-old'], undefined);
+  assert.ok(fake2._store['checkoutDrafts/d-new']);
+  const { fake: fake3, fb: fb3 } = await signedInFb();
+  seed(fake3);
+  const res3 = await fb3.runDraftDeletion();
+  assert.equal(res3.deleted, 1, 'admin runs the scheduled job too');
+  assert.equal(fake3._store['checkoutDrafts/d-old'], undefined);
 });
 
 test('deleteStoreOrder: offline refuses, and a cached (non-live) role refuses', async () => {

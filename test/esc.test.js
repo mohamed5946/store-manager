@@ -146,6 +146,38 @@ test('Esc on mConfirm rejects the promise (no hang) and leaves the modal underne
   assert.equal(modal.classList.contains('hidden'), false, 'the modal underneath stays open');
 });
 
+test('Esc closes the delete confirm before the generic confirm (1.1.12 group 7, §4.3)', () => {
+  const w = makeWorld();
+  const mc = w.openModal('mConfirm');
+  const md = w.openModal('mDeleteConfirm');
+  assert.equal(w.closeTopLayer(), true, 'something was closed');
+  assert.equal(md.classList.contains('hidden'), true, 'the delete confirm closes first (it paints above the generic confirm)');
+  assert.equal(mc.classList.contains('hidden'), false, 'the generic confirm underneath stays open');
+  assert.equal(w.closeTopLayer(), true);
+  assert.equal(mc.classList.contains('hidden'), true, 'the second Esc closes the generic confirm');
+});
+
+test('confirmAction dismisses an open menu before unhiding (1.1.12 group 7, §4.4)', () => {
+  const w = makeWorld();
+  const diag = vm.runInContext('App.diagnostics', w.ctx);
+  // Register the confirm in the stub-DOM modal list first (as the
+  // existing Esc tests do) — querySelectorAll only sees openModal()s.
+  const mc = w.openModal('mConfirm');
+  w.ctx._layerOrder = [];
+  vm.runInContext('window.Menus = { closeTopPopup: function(){ _layerOrder.push("dismiss"); _menuDismissed++; return false; } }', w.ctx);
+  w.ctx._menuDismissed = 0;
+  // Spy on the unhide so the test proves ORDER, not just that both happen.
+  const origRemove = mc.classList.remove.bind(mc.classList);
+  mc.classList.remove = (c) => { w.ctx._layerOrder.push('unhide:' + c); origRemove(c); };
+  const p = diag.confirmAction('متأكد؟', { ok: 'نعم' });
+  assert.equal(w.ctx._menuDismissed, 1, 'the menu dismiss runs once on open');
+  assert.deepEqual(w.ctx._layerOrder, ['dismiss', 'unhide:hidden'], 'the dismiss runs before the modal is unhidden');
+  assert.equal(w.els.mConfirm.classList.contains('hidden'), false, 'the confirm still opens');
+  // The promise must still settle (Esc rejects it) — no hang.
+  w.pressEscape();
+  return p.then((v) => { assert.equal(v, false, 'Esc rejects the confirm'); });
+});
+
 test('one Esc never closes all modals: only the topmost goes', () => {
   const w = makeWorld();
   const first = w.openModal('mFirst');

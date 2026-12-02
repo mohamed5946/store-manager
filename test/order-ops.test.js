@@ -86,9 +86,12 @@ test('index.html loads the three order-ops modules after js/orders.js and carrie
 
 // ---- Item 6: delete button gating + confirm modal ----
 
-function loadDeleteModule(owner) {
+function loadDeleteModule(owner, admin) {
   const ctx = makeWorld();
-  ctx.App = { team: { isOwner: () => owner } };
+  ctx.App = { team: { isOwner: () => !!owner, isAdmin: () => !!admin } };
+  const warnCalls = [];
+  ctx.confirmAction = async (msg, opts) => { warnCalls.push({ msg, opts }); return true; };
+  ctx._warnCalls = warnCalls;
   ctx.icOrDot = () => '';
   ctx.escHtml = (s) => String(s == null ? '' : s);
   ctx.curr = (n) => 'C' + (n || 0);
@@ -105,17 +108,125 @@ const delOrder = (over) => Object.assign({
   createdAt: '2026-11-29T10:00:00', items: [{ productId: 'p1', name: 'لمبة', qty: 2, price: 100 }],
 }, over || {});
 
-test('order delete: the button shows for an owner on a new order, never otherwise', () => {
+test('order delete: the button shows for owner/admin on any status, never for others', () => {
   const ownerCtx = loadDeleteModule(true);
-  const adminCtx = loadDeleteModule(false);
+  const adminCtx = loadDeleteModule(false, true);
+  const smCtx = loadDeleteModule(false);
   const btn = vm.runInContext(`orderDeleteButtonHtml(${JSON.stringify(delOrder())})`, ownerCtx);
   assert.ok(btn.includes('deleteStoreOrderUI'), 'owner + new order gets the button, got: ' + btn);
-  assert.equal(vm.runInContext(`orderDeleteButtonHtml(${JSON.stringify(delOrder())})`, adminCtx), '', 'a non-owner gets no button at all');
-  assert.equal(vm.runInContext(`orderDeleteButtonHtml(${JSON.stringify(delOrder({ status: 'delivered' }))})`, ownerCtx), '', 'delivered: no button even for the owner');
-  assert.equal(vm.runInContext(`orderDeleteButtonHtml(${JSON.stringify(delOrder({ paymentStatus: 'cod_paid' }))})`, ownerCtx), '', 'paid: no button even for the owner');
+  assert.ok(vm.runInContext(`orderDeleteButtonHtml(${JSON.stringify(delOrder())})`, adminCtx).includes('deleteStoreOrderUI'), 'admin + new order gets the button too (1.1.12 group 6)');
+  assert.equal(vm.runInContext(`orderDeleteButtonHtml(${JSON.stringify(delOrder())})`, smCtx), '', 'a sales-manager gets no button at all');
+  assert.ok(vm.runInContext(`orderDeleteButtonHtml(${JSON.stringify(delOrder({ status: 'delivered' }))})`, ownerCtx).includes('deleteStoreOrderUI'), 'delivered: the button shows for the owner now — the warning handles it');
+  assert.ok(vm.runInContext(`orderDeleteButtonHtml(${JSON.stringify(delOrder({ paymentStatus: 'cod_paid' }))})`, ownerCtx).includes('deleteStoreOrderUI'), 'paid: the button shows for the owner now');
+  assert.ok(vm.runInContext(`orderDeleteButtonHtml(${JSON.stringify(delOrder({ status: 'delivered', paymentStatus: 'cod_paid' }))})`, adminCtx).includes('deleteStoreOrderUI'), 'admin + delivered + paid gets the button');
   assert.ok(vm.runInContext(`orderDeleteButtonHtml(${JSON.stringify(delOrder({ status: 'cancelled' }))})`, ownerCtx).includes('deleteStoreOrderUI'), 'cancelled is deletable');
-  assert.equal(vm.runInContext('isOrderDeletable({status:"returned"})', ownerCtx), true, 'returned is deletable (stock already back)');
-  assert.equal(vm.runInContext('App.orderDelete.isOrderDeletable', ownerCtx) === undefined, false, 'the namespace exposes the gate');
+  assert.equal(vm.runInContext('orderDeleteWarningReason({status:"returned"})', ownerCtx), 'returned', 'returned warns as returned (stock already back)');
+  assert.equal(vm.runInContext('App.orderDelete.orderDeleteWarningReason', ownerCtx) === undefined, false, 'the namespace exposes the reason function');
+  assert.equal(vm.runInContext('App.orderDelete.isOrderDeletable', ownerCtx), undefined, 'the old blocking gate is gone');
+});
+
+test('order delete: orderDeleteWarningReason classifies every state (the §2.1 matrix)', () => {
+  const ctx = loadDeleteModule(true);
+  const t = (o) => vm.runInContext(`orderDeleteWarningReason(${JSON.stringify(o)})`, ctx);
+  assert.equal(t({ status: 'delivered', paymentStatus: 'cod_paid' }), 'delivered_paid');
+  assert.equal(t({ status: 'delivered', paymentStatus: 'cod_pending' }), 'delivered_unpaid');
+  assert.equal(t({ status: 'delivered', paymentStatus: 'cod_refused' }), 'delivered_unpaid');
+  assert.equal(t({ status: 'delivered', paymentStatus: 'cod_failed' }), 'delivered_unpaid');
+  assert.equal(t({ status: 'returned', paymentStatus: 'cod_paid' }), 'returned');
+  assert.equal(t({ status: 'returned', paymentStatus: 'cod_pending' }), 'returned');
+  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_paid', cancelledFromReturned: true }), 'cancelled_from_returned');
+  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_paid' }), 'paid', 'plain cancelled + cod_paid is paid, not cancelled-from-returned');
+  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_paid', returnedAt: '2026-11-20' }), 'paid', 'returnedAt alone never marks cancelled-from-returned');
+  assert.equal(t({ status: 'new', paymentStatus: 'cod_paid' }), 'paid');
+  assert.equal(t({ status: 'new', paymentStatus: 'cod_pending' }), null);
+  assert.equal(t({ status: 'cancelled', paymentStatus: 'cod_pending' }), null);
+  assert.equal(t({ status: 'expired', paymentStatus: 'cod_pending' }), null);
+  assert.equal(t({ status: 'in_transit', paymentStatus: 'cod_pending' }), null);
+});
+
+test('order delete: warning texts carry the order facts and never a phone', () => {
+  const ctx = loadDeleteModule(true);
+  const o = delOrder({ status: 'delivered', paymentStatus: 'cod_paid' });
+  const full = vm.runInContext(`warningTextFor('delivered_paid', ${JSON.stringify(o)})`, ctx);
+  assert.equal(full, 'تحذير: الطلب #123456 بتاع أحمد اتسلّم للعميل واتدفع (C230). الفاتورة وصلت العميل والمبلغ اتحصّل، والبضاعة اتخصمت من المخزون. حذف الطلب هيمسح الفاتورة نهائيًا ومش هينفع يرجع، وهيتسجّل في سجل النشاط باسمك.');
+  const short = vm.runInContext(`warningShortFor('delivered_paid', ${JSON.stringify(o)})`, ctx);
+  assert.equal(short, 'الطلب #123456 بتاع أحمد اتسلّم واتدفع (C230).');
+  const unp = vm.runInContext(`warningTextFor('delivered_unpaid', ${JSON.stringify(delOrder({ status: 'delivered', paymentStatus: 'cod_refused' }))})`, ctx);
+  assert.ok(unp.includes('العميل رفض الدفع عند الاستلام'), 'refused is not "merely pending"');
+  const retPaid = vm.runInContext(`warningShortFor('returned', ${JSON.stringify(delOrder({ status: 'returned', paymentStatus: 'cod_paid' }))})`, ctx);
+  assert.ok(retPaid.includes('كان اتحصّل قبل ما البضاعة ترجع'), 'the returned short form names the collected amount');
+  const retUnp = vm.runInContext(`warningShortFor('returned', ${JSON.stringify(delOrder({ status: 'returned', paymentStatus: 'cod_pending' }))})`, ctx);
+  assert.ok(retUnp.includes('من غير ما يتدفع'), 'the unpaid returned short form says so');
+  assert.ok(!full.includes('01557887719'), 'no phone in the warning');
+});
+
+// ---- 1.1.12 group 7: delete dialog always on top (§11.1/§11.2/§11.4) ----
+test('layering: .mo-top is the single top layer and both confirms join it', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  // Exactly one literal 9950 in index.html, inside the .mo-top rule.
+  assert.equal((html.match(/9950/g) || []).length, 1, 'the top number must occur exactly once (in the .mo-top rule)');
+  const rule = html.match(/\.mo\.mo-top\s*\{[^}]*z-index:\s*(\d+)/);
+  assert.ok(rule, 'the .mo-top rule exists');
+  assert.equal(rule[1], '9950');
+  assert.ok((html.match(/\.mo\.mo-top\s*\{/g) || []).length === 1, 'exactly one .mo-top rule (a second rule would silently win the cascade)');
+  // Both confirms carry the class, with no inline z-index of their own.
+  for (const id of ['mDeleteConfirm', 'mConfirm']) {
+    const tag = html.match(new RegExp('<div id="' + id + '"[^>]*>'));
+    assert.ok(tag, id + ' exists');
+    assert.ok(/class="[^"]*mo-top[^"]*"/.test(tag[0]), id + ' carries mo-top');
+    assert.ok(!/z-index/.test(tag[0]), id + ' carries no inline z-index');
+  }
+  // The group-6 delete warning IS #mConfirm (confirmAction) — it joins
+  // the top layer through the #mConfirm assertion above; there is no
+  // separate warning dialog id to list.
+  // Declared order, extracted (not hardcoded neighbours): top > tour >
+  // daily summary > menus, and top < toast.
+  const num = (re, label) => {
+    const m = html.match(re);
+    assert.ok(m, label + ' z-index found');
+    return Number(m[1]);
+  };
+  const top = Number(rule[1]);
+  const tour = num(/#tourCard\{[^}]*z-index:\s*(\d+)/, 'tourCard');
+  const daily = num(/id="mDailySummary"[^>]*style="[^"]*z-index:\s*(\d+)/, 'daily summary');
+  const menus = num(/\.ms-list\{[^}]*z-index:\s*(\d+)/, 'menus');
+  const toast = num(/#toast\{[^}]*z-index:\s*(\d+)/, 'toast');
+  assert.ok(top > tour, 'top (' + top + ') above tour (' + tour + ')');
+  assert.ok(tour > daily, 'tour above daily summary');
+  assert.ok(daily > menus, 'daily summary above menus');
+  assert.ok(top < toast, 'top (' + top + ') below toast (' + toast + ')');
+});
+
+test('layering: the fix does not depend on DOM position', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  // The bug's precondition still holds — the dialogs are still early in
+  // the DOM — AND they still carry mo-top. Together the two assertions
+  // prove the fix is the class, not a DOM move.
+  assert.ok(html.indexOf('id="mDeleteConfirm"') < html.indexOf('id="mProd"'), 'mDeleteConfirm still precedes mProd in the DOM');
+  assert.ok(html.indexOf('id="mConfirm"') < html.indexOf('id="mProd"'), 'mConfirm still precedes mProd in the DOM');
+  assert.ok(html.indexOf('id="mDeleteConfirm"') < html.indexOf('id="mInfo"'), 'mDeleteConfirm still precedes mInfo (order detail) in the DOM');
+  for (const id of ['mDeleteConfirm', 'mConfirm']) {
+    const tag = html.match(new RegExp('<div id="' + id + '" class="[^"]*">'));
+    assert.ok(tag, id + ' exists');
+    assert.ok(/mo-top/.test(tag[0]), id + ' still carries mo-top');
+  }
+});
+
+test('layering: both top dialogs are direct children of <body>', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  for (const id of ['mDeleteConfirm', 'mConfirm']) {
+    const bodyIdx = html.indexOf('<body>');
+    const modalIdx = html.indexOf('id="' + id + '"');
+    assert.ok(bodyIdx !== -1 && modalIdx > bodyIdx, id + ' sits after <body>');
+    // Count unclosed <div> opens between <body> and the modal. The
+    // slice ends inside the modal's own opening tag, so its own <div>
+    // is the single unclosed one: depth 1 means direct child of <body>;
+    // a wrapper div would make it 2 (column 0 alone cannot prove this).
+    const between = html.slice(bodyIdx, modalIdx);
+    const opens = (between.match(/<div[\s>]/g) || []).length;
+    const closes = (between.match(/<\/div>/g) || []).length;
+    assert.equal(opens - closes, 1, id + ' is a direct child of <body> (unclosed <div> depth must be 1, got ' + (opens - closes) + ')');
+  }
 });
 
 test('order delete: the confirm only matches the last 6 characters of the id', () => {
@@ -175,6 +286,23 @@ test('order delete: deleteStoreOrderUI refuses offline and non-owners without to
   await vm.runInContext(`deleteStoreOrderUI('ord-123456')`, ctx);
   assert.ok(calls.toasts.some((t) => String(t[0]).includes('أونلاين')), 'offline refusal says why, got: ' + JSON.stringify(calls.toasts));
   assert.equal(calls.logs.length, 0, 'no activity entry for a refusal');
+  // Non-owner leg: a sales-manager (neither owner nor admin) is refused
+  // with the owner/admin message, and the factory is never called.
+  const smCtx = loadDeleteModule(false);
+  const smCalls = { toasts: [], logs: [] };
+  smCtx.toast = (...a) => { smCalls.toasts.push(a); };
+  smCtx.logActivity = (...a) => { smCalls.logs.push(a); };
+  let smDeleted = null;
+  smCtx.window.StoreFB = {
+    state: { connected: true },
+    deleteStoreOrder: async (id) => { smDeleted = id; return { deleted: true, releasedStock: false, fromStatus: 'new', wasReturned: false }; },
+    logDiag: (m) => { smCalls.diags ? smCalls.diags.push(m) : 0; },
+  };
+  vm.runInContext(`storeOrders = [${JSON.stringify(delOrder())}];`, smCtx);
+  await vm.runInContext(`deleteStoreOrderUI('ord-123456')`, smCtx);
+  assert.ok(smCalls.toasts.some((t) => String(t[0]).includes('حذف الطلب للمالك والأدمن بس')), 'a sales-manager is refused with the owner/admin message, got: ' + JSON.stringify(smCalls.toasts));
+  assert.equal(smDeleted, null, 'the factory is never called for a non-owner');
+  assert.equal(smCalls.logs.length, 0, 'no activity entry for a refusal');
 });
 
 test('order delete: a successful delete drops the order from the cache and logs it', async () => {
@@ -189,7 +317,7 @@ test('order delete: a successful delete drops the order from the cache and logs 
   let deleted = null;
   ctx.window.StoreFB = {
     state: { connected: true },
-    deleteStoreOrder: async (id) => { deleted = id; return { deleted: true }; },
+    deleteStoreOrder: async (id) => { deleted = id; return { deleted: true, releasedStock: false, fromStatus: 'new', wasReturned: false }; },
     logDiag: () => {},
   };
   vm.runInContext(`storeOrders = [${JSON.stringify(delOrder())}];`, ctx);
@@ -207,8 +335,97 @@ test('order delete: a successful delete drops the order from the cache and logs 
   assert.equal(calls.logs[0].action, 'حذف طلب متجر');
   assert.equal(calls.logs[0].opts.category, 'orders', 'the delete entry carries the new orders category');
   assert.equal(calls.logs[0].opts.entityId, 'ord-123456');
+  assert.equal(calls.logs[0].detail, 'طلب #123456', 'a plain order logs no warning suffix');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.logs[0].opts.fields)), { status: 'new', paymentStatus: 'cod_pending', warningReason: null, releasedStock: false, wasReturned: false }, 'the log reads status/released/wasReturned from the factory return');
+  assert.equal(ctx._warnCalls.length, 0, 'no warning for a plain new + cod_pending order');
   assert.ok(!calls.logs[0].detail.includes('01557887719'), 'no phone in the log detail');
   assert.ok(calls.toasts.some((t) => String(t[0]).includes('تم حذف الطلب')));
+});
+
+// ---- 1.1.12 group 6: the warning sequence ----
+test('order delete: a delivered order warns first (confirmAction), then the 6-digit confirm, then deletes', async () => {
+  const ctx = loadDeleteModule(false, true); // admin
+  const calls = { toasts: [], logs: [] };
+  ctx.toast = (...a) => { calls.toasts.push(a); };
+  ctx.logActivity = (action, detail, opts) => { calls.logs.push({ action, detail, opts }); };
+  ctx.confirmAction = async (msg, opts) => {
+    ctx._warnCalls.push({ msg, opts });
+    assert.equal(ctx._els.delConfirmBody, undefined, 'the warning must come before the 6-digit confirm opens');
+    return true;
+  };
+  ctx.removeCachedOrder = async () => {};
+  ctx.rStoreOrders = () => {}; ctx.rRets = () => {}; ctx.rCusts = () => {};
+  let deleted = null;
+  ctx.window.StoreFB = {
+    state: { connected: true },
+    deleteStoreOrder: async (id) => { deleted = id; return { deleted: true, releasedStock: false, fromStatus: 'delivered', wasReturned: false }; },
+    logDiag: () => {},
+  };
+  vm.runInContext(`storeOrders = [${JSON.stringify(delOrder({ status: 'delivered', paymentStatus: 'cod_paid' }))}];`, ctx);
+  const ui = vm.runInContext(`deleteStoreOrderUI('ord-123456')`, ctx);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ctx._warnCalls.length, 1, 'the warning must fire once for a delivered+paid order');
+  assert.ok(ctx._warnCalls[0].msg.includes('اتسلّم للعميل واتدفع'), 'the warning names the delivered+paid state');
+  assert.equal(ctx._warnCalls[0].opts.ok, 'كمّل للحذف');
+  assert.equal(ctx._warnCalls[0].opts.danger, true);
+  assert.equal(ctx._warnCalls[0].opts.title, 'تحذير قبل الحذف');
+  ctx._els.delConfirmInput.value = '123456';
+  vm.runInContext('updateDeleteConfirmButton()', ctx);
+  vm.runInContext(`closeDeleteConfirm(true)`, ctx);
+  await ui;
+  assert.equal(deleted, 'ord-123456');
+  assert.ok(ctx._els.delConfirmWarning.textContent.includes('اتسلّم واتدفع'), 'the 6-digit dialog shows the short warning');
+  assert.equal(calls.logs.length, 1);
+  assert.equal(calls.logs[0].detail, 'طلب #123456 — اتسلّم واتدفع');
+  assert.equal(calls.logs[0].opts.fields.warningReason, 'delivered_paid');
+  assert.equal(calls.logs[0].opts.fields.status, 'delivered');
+  assert.equal(calls.logs[0].opts.fields.wasReturned, false);
+});
+
+test('layering: openDeleteConfirm dismisses an open menu before unhiding', () => {
+  const ctx = loadDeleteModule(true);
+  const order = [];
+  // The shared makeEl stub reports contains() === false unconditionally,
+  // so seed a real Set-based classList for the modal under test.
+  const classes = new Set(['hidden']);
+  const modal = {
+    id: 'mDeleteConfirm',
+    classList: {
+      add(c) { classes.add(c); },
+      remove(c) { order.push('unhide:' + c); classes.delete(c); },
+      contains(c) { return classes.has(c); },
+    },
+    innerHTML: '', textContent: '', value: '',
+  };
+  ctx._els.mDeleteConfirm = modal;
+  let dismissed = 0;
+  ctx.Menus = { closeTopPopup: () => { order.push('dismiss'); dismissed++; } };
+  vm.runInContext(`openDeleteConfirm(${JSON.stringify(delOrder())})`, ctx);
+  assert.equal(dismissed, 1, 'the menu dismiss runs once on open');
+  assert.deepEqual(order, ['dismiss', 'unhide:hidden'], 'the dismiss runs before the modal is unhidden');
+  assert.equal(modal.classList.contains('hidden'), false, 'the confirm still opens');
+});
+
+test('order delete: cancelling at the warning aborts silently — no factory call, no log, no 6-digit dialog', async () => {
+  const ctx = loadDeleteModule(true);
+  const calls = { toasts: [], logs: [] };
+  ctx.toast = (...a) => { calls.toasts.push(a); };
+  ctx.logActivity = (action, detail, opts) => { calls.logs.push({ action, detail, opts }); };
+  let warned = 0;
+  ctx.confirmAction = async () => { warned++; return false; };
+  let deleted = null;
+  ctx.window.StoreFB = {
+    state: { connected: true },
+    deleteStoreOrder: async (id) => { deleted = id; return { deleted: true, releasedStock: false, fromStatus: 'delivered', wasReturned: false }; },
+    logDiag: () => {},
+  };
+  vm.runInContext(`storeOrders = [${JSON.stringify(delOrder({ status: 'delivered', paymentStatus: 'cod_paid' }))}];`, ctx);
+  await vm.runInContext(`deleteStoreOrderUI('ord-123456')`, ctx);
+  assert.equal(warned, 1, 'the warning fired once');
+  assert.equal(deleted, null, 'the factory was never called');
+  assert.equal(ctx._els.delConfirmBody, undefined, 'the 6-digit dialog never opened');
+  assert.equal(calls.logs.length, 0, 'a cancelled delete logs nothing');
+  assert.equal(calls.toasts.length, 0, 'a cancelled delete toasts nothing');
 });
 
 test('order delete: a factory failure leaves the UI untouched and logs the reason', async () => {
@@ -218,7 +435,7 @@ test('order delete: a factory failure leaves the UI untouched and logs the reaso
   ctx.logActivity = (action, detail, opts) => { calls.logs.push({ action, detail, opts }); };
   ctx.window.StoreFB = {
     state: { connected: true },
-    deleteStoreOrder: async () => { throw new Error('ممنوع حذف طلب اتسلّم أو اتدفع'); },
+    deleteStoreOrder: async () => { throw new Error('تعذر الحذف — خطأ في الخادم'); },
     logDiag: (m) => { calls.diags.push(m); },
   };
   vm.runInContext(`storeOrders = [${JSON.stringify(delOrder())}];`, ctx);
@@ -226,7 +443,7 @@ test('order delete: a factory failure leaves the UI untouched and logs the reaso
   ctx._els.delConfirmInput.value = '123456';
   vm.runInContext(`closeDeleteConfirm(true)`, ctx);
   await ui;
-  assert.ok(calls.toasts.some((t) => String(t[0]).includes('ممنوع حذف')), 'the full reason reaches the user');
+  assert.ok(calls.toasts.some((t) => String(t[0]).includes('تعذر الحذف')), 'the full reason reaches the user');
   assert.equal(calls.diags.length, 1, 'the failure is in the diagnostics log');
   assert.ok(calls.diags[0].includes('ord-123456'));
   assert.equal(calls.logs[0].action, 'order-delete-failed');
@@ -521,14 +738,20 @@ test('orders table: owner sees delete + whatsapp on a new order, neither on deli
   vm.runInContext(`storeOrders = [${JSON.stringify(row({ status: 'delivered', paymentStatus: 'cod_paid' }))}];`, ctx);
   vm.runInContext('rStoreOrders()', ctx);
   const htmlDel = ctx._els.storeOrdList.innerHTML;
-  assert.ok(!htmlDel.includes('deleteStoreOrderUI'), 'delivered + paid: no delete button at all');
+  assert.ok(htmlDel.includes('deleteStoreOrderUI'), 'delivered + paid: the delete button shows for the owner now (the warning handles it)');
   assert.ok(htmlDel.includes('orderWhatsApp'), 'delivered: whatsapp still renders');
   vm.runInContext(`storeOrders = [${JSON.stringify(row())}];`, ctx);
   vm.runInContext(`App.team.setMyPermissions({ role: 'admin', email: 'a@store.test' })`, ctx);
   vm.runInContext('rStoreOrders()', ctx);
   const htmlAdmin = ctx._els.storeOrdList.innerHTML;
-  assert.ok(!htmlAdmin.includes('deleteStoreOrderUI'), 'admin: no delete button even though he holds every action');
+  assert.ok(htmlAdmin.includes('deleteStoreOrderUI'), 'admin: the delete button shows too (1.1.12 group 6)');
   assert.ok(htmlAdmin.includes('orderWhatsApp'), 'admin: whatsapp still renders');
+  vm.runInContext(`storeOrders = [${JSON.stringify(row())}];`, ctx);
+  vm.runInContext(`App.team.setMyPermissions({ role: 'sales-manager', email: 's@store.test' })`, ctx);
+  vm.runInContext('rStoreOrders()', ctx);
+  const htmlSm = ctx._els.storeOrdList.innerHTML;
+  assert.ok(!htmlSm.includes('deleteStoreOrderUI'), 'sales-manager: no delete button at all');
+  assert.ok(htmlSm.includes('orderWhatsApp'), 'sales-manager: whatsapp still renders');
 });
 
 test('order detail: owner sees delete + whatsapp with the status label; missing orders do not break', () => {

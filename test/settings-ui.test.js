@@ -22,6 +22,14 @@ function settingsSection() {
   return html.slice(start, end);
 }
 
+function homepageSection() {
+  const start = html.indexOf('<div id="pg-website-homepage"');
+  const end = html.indexOf('<div id="pg-website-preview"');
+  assert.ok(start !== -1, '#pg-website-homepage must exist');
+  assert.ok(end > start, '#pg-website-preview must follow #pg-website-homepage');
+  return html.slice(start, end);
+}
+
 function updatesSection() {
   const start = html.indexOf('<div id="pg-updates"');
   const end = html.indexOf('<div id="pg-activitylog"');
@@ -52,8 +60,8 @@ test('settings cards are full-width: no max-width:500px left in #pg-settings', (
   const section = settingsSection();
   assert.ok(!section.includes('max-width:500px'),
     'a max-width:500px cap is still in #pg-settings');
-  assert.equal((section.match(/<div class="cd"/g) || []).length, 11,
-    'the 11 settings cards are still there, uncapped (9 + the AI assistant card, 1.1.9 Item 6 + the store texts card, 1.1.11)');
+  assert.equal((section.match(/<div class="cd"/g) || []).length, 10,
+    'the 10 settings cards are still there, uncapped (9 + the AI assistant card, 1.1.9 Item 6; the store texts card moved to Home & Design in 1.1.12)');
 });
 
 test('out-of-scope caps are untouched: the .md modal keeps max-width:500px', () => {
@@ -64,8 +72,8 @@ test('out-of-scope caps are untouched: the .md modal keeps max-width:500px', () 
 });
 
 test('.btn-3d exists with the exact draft values', () => {
-  assert.ok(html.includes('.btn-3d{background:#9A3412;color:#F7F2EA;box-shadow:0 4px 14px var(--accg)}'),
-    '.btn-3d flat #9A3412 + cream text (1.1.10 item 3 — the gradient failed contrast: cream on #C45A00 is 3.92:1)');
+  assert.ok(html.includes('.btn-3d{background:var(--accbtn);color:var(--onacc);box-shadow:0 4px 14px var(--accg)}'),
+    'flat Apple-blue `--accbtn` + white (5.57:1), not orange `#9A3412`');
   assert.ok(html.includes('.btn-3d:active{transform:translateY(2px);box-shadow:0 1px 4px var(--accg)}'),
     '.btn-3d press state replaces scale(.97) with translateY(2px) + shadow collapse, no bottom border');
   const btn3d = html.indexOf('.btn-3d{');
@@ -73,7 +81,7 @@ test('.btn-3d exists with the exact draft values', () => {
   assert.ok(btn3d > btnActive, '.btn-3d rules come after .btn so :active wins at equal specificity');
 });
 
-test('the 14 settings buttons carry .btn-3d (11 + 3 in the AI assistant card)', () => {
+test('the 13 settings buttons carry .btn-3d (10 + 3 in the AI assistant card)', () => {
   const section = settingsSection();
   const targets = [
     ['saveCfg()', 'btn-p'],
@@ -81,7 +89,6 @@ test('the 14 settings buttons carry .btn-3d (11 + 3 in the AI assistant card)', 
     ['saveDeliveryFeeSettings()', 'btn-p'],
     ['saveGovernoratesSettings()', 'btn-p'],
     ['renderGovernoratesSettings()', 'btn-g'],
-    ['saveStoreTexts()', 'btn-p'],
     ['saveDeletionSettings()', 'btn-p'],
     ['renderDeletionSettings()', 'btn-g'],
     ['saveQuotaSettings()', 'btn-p'],
@@ -93,8 +100,18 @@ test('the 14 settings buttons carry .btn-3d (11 + 3 in the AI assistant card)', 
     assert.ok(tag.includes('btn-3d'), onclick + ' must carry btn-3d, got: ' + tag);
     assert.ok(tag.includes(base), onclick + ' must keep its ' + base + ' class, got: ' + tag);
   }
-  assert.equal((section.match(/btn-3d/g) || []).length, 14,
-    'exactly 14 btn-3d buttons in #pg-settings (11 + 3 in the AI assistant card)');
+  assert.equal((section.match(/btn-3d/g) || []).length, 13,
+    'exactly 13 btn-3d buttons in #pg-settings (10 + 3 in the AI assistant card)');
+});
+
+test('the store-texts Save button moved with its card: still btn-3d on Home & Design', () => {
+  // 1.1.12 group 1: the card moved from Settings to Home & Design;
+  // its Save button keeps the same classes on the new page.
+  const section = homepageSection();
+  const tag = buttonTag(section, 'saveStoreTexts()');
+  assert.ok(tag.includes('btn-3d'), 'saveStoreTexts must carry btn-3d, got: ' + tag);
+  assert.ok(tag.includes('btn-p'), 'saveStoreTexts must keep its btn-p class, got: ' + tag);
+  assert.ok(section.includes('id="storeTextsCard"'), 'the store-texts card must be on the homepage page');
 });
 
 test('excluded buttons do NOT carry .btn-3d', () => {
@@ -184,18 +201,36 @@ test('AI settings + tour checkboxes use the .cbx component (1.1.10 item 2)', () 
 });
 
 test('primary buttons toned down + .btn-r defined + print colors are palette-only (1.1.10 item 3, G5)', () => {
-  assert.ok(html.includes('.btn-p{background:#9A3412;color:#F7F2EA;box-shadow:0 2px 8px var(--accg)}'),
-    '.btn-p is flat #9A3412 + cream (6.56:1), not full-strength #FF7A1A');
+  assert.ok(html.includes('.btn-p{background:var(--accbtn);color:var(--onacc);box-shadow:0 2px 8px var(--accg)}'),
+    '.btn-p is Apple blue, not `#9A3412` (6.56:1 was the old orange)');
   assert.ok(html.includes('.btn-p:hover{filter:brightness(1.12);box-shadow:0 4px 14px var(--accg)}'),
-    '.btn-p hover brightens instead of swapping to #FF8A3D');
+    '.btn-p hover brightens; no `#FF8A3D` anywhere in `index.html`');
   assert.ok(!html.includes('linear-gradient(135deg,var(--acc),var(--ornD))'),
     'no full-strength gradient left on .btn-3d');
+  assert.ok(!html.includes('#FF8A3D'),
+    'the old accent-light-end `#FF8A3D` is gone from the program');
   assert.ok(html.includes('.btn-r{background:var(--redg);color:var(--red)}'),
     '.btn-r is defined for the activity-log "مسح الكل" button');
-  assert.ok(html.includes('.ai-msg.user{background:var(--orng);color:var(--acctx)'),
-    'the user bubble is an orange tint, not a solid #FF7A1A fill');
-  assert.ok(html.includes('.ai-chip:hover{background:var(--orng);color:var(--acctx)}'),
-    'chip hover is an orange tint, not a solid fill');
+  assert.ok(html.includes('.ai-msg.user{background:var(--accg);color:var(--acctx)'),
+    'the user bubble is a blue tint, not a solid fill');
+  assert.ok(html.includes('.ai-chip:hover{background:var(--accg);color:var(--acctx)}'),
+    'chip hover is a blue tint, not a solid fill');
+  // 1.1.12 group 5 (Apple palette): no leftover orange in the program UI.
+  for (const dead of ['#FF7A1A', '#C45A00', '#FF8A3D', '#9A3412']) {
+    assert.ok(!html.includes(dead), 'leftover orange ' + dead + ' in index.html');
+  }
+  assert.ok(html.includes('[data-theme="light"] .ni.active{background:rgba(0,122,255,0.15)!important;color:var(--acctx)!important}'),
+    'the selected sidebar row is the blue tint with blue text in light theme');
+  assert.ok(html.includes('[data-theme="dark"] .ni.active{background:rgba(10,132,255,0.15)!important;color:var(--acctx)!important}'),
+    'the selected sidebar row is the blue tint with blue text in dark theme');
+  assert.ok(html.includes('.btn-d{background:var(--redg);color:var(--red)}'),
+    '.btn-d is still the red tint + text-safe red');
+  assert.ok(html.includes('.btn-r{background:var(--redg);color:var(--red)}'),
+    '.btn-r is still the red tint + text-safe red');
+  assert.ok(html.includes('style="min-width:90px;background:var(--redbtn);color:#fff"'),
+    '#delConfirmBtn is still solid --redbtn + white');
+  assert.ok(html.includes('.wx{background:#ff5f57}.wm{background:#febc2e}.wz{background:#28c840}'),
+    'the macOS traffic-light dots keep their exact colours');
   const sales = fs.readFileSync(path.join(ROOT, 'js', 'sales.js'), 'utf8');
   for (const c of ['#0a84ff', '#e84545', '#f0f6ff', '#c7dcff', '#fffbe6']) {
     assert.ok(!sales.includes(c), 'off-palette print color ' + c + ' is gone from js/sales.js');

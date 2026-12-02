@@ -1,5 +1,5 @@
-// Store texts section (1.1.11): field table, save/reset rules, owner
-// guard, CSP numbers, and the Settings card placement. Static checks
+// Store texts section (1.1.12): field table, save rules, owner guard,
+// CSP numbers, and the Home & Design card placement. Static checks
 // read the files; behaviour checks load js/store-texts.js in a stub
 // DOM vm world (same convention as test/settings.test.js).
 'use strict';
@@ -16,32 +16,43 @@ const settingsSrc = fs.readFileSync(path.join(ROOT, 'js', 'settings.js'), 'utf8'
 const cspSrc = fs.readFileSync(path.join(ROOT, 'js', 'csp-handlers.js'), 'utf8');
 
 const EXPECTED_TABS = [
-  ['identity', 'الهوية'], ['hero', 'الواجهة Hero'], ['header', 'الهيدر والتنقل'],
+  ['identity', 'الهوية'], ['header', 'الهيدر والتنقل'],
   ['products', 'المنتجات'], ['cart', 'السلة والطلب'], ['footer', 'الفوتر'],
-  ['feedback', 'بانر الملاحظات'], ['system', 'رسائل النظام'], ['template', 'نصوص القالب النشط'],
+  ['feedback', 'بانر الملاحظات'], ['system', 'رسائل النظام'],
 ];
-const TEMPLATE_IDS = ['classic', 'bazaar', 'gallery', 'scroll', 'speclab', 'boutique'];
 const DEL = { __delete: true }; // stands in for FieldValue.delete()
 
 // ---- Static: card placement and wiring ----
 
-test('store texts: card sits inside #pg-settings after governorates, before deletion', () => {
+test('store texts: card sits inside #pg-website-homepage after the announcement card, before the homepage Save', () => {
+  const homeStart = html.indexOf('<div id="pg-website-homepage"');
+  const announce = html.indexOf('شريط الإعلان والأقسام', homeStart);
+  const card = html.indexOf('id="storeTextsCard"', homeStart);
+  const save56 = html.indexOf('data-eh-click="56"', homeStart);
   const settingsStart = html.indexOf('<div id="pg-settings"');
-  const gov = html.indexOf('محافظات التوصيل', settingsStart);
-  const card = html.indexOf('id="storeTextsCard"', settingsStart);
-  const del = html.indexOf('حذف الطلبات الناقصة تلقائياً', settingsStart);
-  assert.ok(gov !== -1 && card !== -1 && del !== -1, 'governorates card, store-texts card and deletion card must all exist');
-  assert.ok(gov < card && card < del, 'store-texts card must come after governorates and before deletion');
+  assert.ok(homeStart !== -1 && announce !== -1 && card !== -1 && save56 !== -1, 'homepage page, announcement card, store-texts card and homepage Save must all exist');
+  assert.ok(announce < card && card < save56, 'store-texts card must come after the announcement card and before the homepage Save');
+  assert.ok(card < settingsStart, 'store-texts card must not sit inside the Settings page');
 });
 
-test('store texts: 9 tab panels in order; template panel carries the shared reset number', () => {
+test('store texts: no template residue in the built sources', () => {
+  // The bare word 'templateCopy' is allowed in the reset log text
+  // (group 4, prescribed by the design: '…من غير templateCopy'), but
+  // no templateCopy DOC may ever be named or addressed here.
+  for (const bad of ['storeTextActiveTemplateId', 'STORE_TEXT_TEMPLATE_IDS', 'storeTextTemplatePanelHtml', 'templateCopy_', 'resetTemplateField', 'data-reset-field']) {
+    assert.ok(!storeTextsSrc.includes(bad), 'js/store-texts.js must not contain ' + bad);
+  }
+  assert.ok(!storeTextsSrc.includes("'settings_store_texts_reset'"), 'the per-field reset operation must be gone');
+  assert.ok(!html.includes('stTab-template'), 'index.html must not contain a template panel');
+});
+
+test('store texts: 7 tab panels in order; no template panel', () => {
   for (const [id] of EXPECTED_TABS) {
     assert.ok(html.includes('id="stTab-' + id + '"'), 'panel stTab-' + id + ' must exist');
   }
   const order = EXPECTED_TABS.map(([id]) => html.indexOf('id="stTab-' + id + '"'));
   for (let i = 1; i < order.length; i++) assert.ok(order[i] > order[i - 1], 'panels must be in tab order');
-  const tplTag = html.match(/<div id="stTab-template"[^>]*>/);
-  assert.ok(tplTag && tplTag[0].includes('data-eh-click="164"'), 'template panel must carry data-eh-click="164"');
+  assert.ok(!html.includes('id="stTab-template"'), 'the template panel must be gone');
   assert.ok(html.includes('id="storeTextsSave"'), 'save button must exist');
   const saveTag = html.match(/<button[^>]*id="storeTextsSave"[^>]*>/);
   assert.ok(saveTag && saveTag[0].includes('data-eh-click="163"'), 'save button must carry data-eh-click="163"');
@@ -65,12 +76,11 @@ test('store texts: no formulaic filler in the new code', () => {
   }
 });
 
-test('store texts: CSP binds 163 (save) and 164 (reset) exist once each; header counts updated', () => {
+test('store texts: CSP bind 163 (save) exists once; 164 is retired; header counts updated', () => {
   assert.equal((cspSrc.match(/bind\(163, 'click'/g) || []).length, 1, 'bind 163 must exist once');
-  assert.equal((cspSrc.match(/bind\(164, 'click'/g) || []).length, 1, 'bind 164 must exist once');
+  assert.ok(!cspSrc.includes('bind(164,'), 'bind 164 must be retired, not rebound');
+  assert.ok(!html.includes('data-eh-click="164"'), 'no element may carry data-eh-click="164"');
   assert.ok(cspSrc.includes('saveStoreTexts()'), 'bind 163 must call saveStoreTexts');
-  assert.ok(cspSrc.includes("closest('[data-reset-field]')"), 'bind 164 must read data-reset-field');
-  assert.ok(cspSrc.includes('resetTemplateField('), 'bind 164 must call resetTemplateField');
   const header = cspSrc.match(/^\/\/ Counts: (.+)\.$/m);
   assert.ok(header, 'the Counts header line must exist');
   assert.ok(!cspSrc.includes('data-eh-click="163"'), 'csp-handlers.js must not carry the static number as an attribute');
@@ -114,6 +124,8 @@ function makeWorld(opts) {
   const o = opts || {};
   const els = {};
   const toasts = [];
+  const activities = [];
+  const confirmCalls = { n: 0 };
   const card = fakeEl({ id: 'storeTextsCard' });
   const tabsEl = fakeEl({ id: 'stTabs' });
   const panels = {};
@@ -163,11 +175,13 @@ function makeWorld(opts) {
     __owner: o.owner !== false,
     isOwner() { return ctx.__owner; },
     toast(msg, type) { toasts.push({ msg, type: type || 'suc' }); },
+    confirmAction: async () => { confirmCalls.n++; return true; },
+    logActivity(action, detail, opts) { activities.push({ action, detail, opts }); },
     $: (id) => els[id] || null,
     escHtml(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); },
     document: { getElementById: (id) => els[id] || null, querySelector: () => null, querySelectorAll: () => [], createElement: () => fakeEl() },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    _els: els, _toasts: toasts, _fb: fb, _card: card,
+    _els: els, _toasts: toasts, _activities: activities, _confirmCalls: confirmCalls, _fb: fb, _card: card,
     _setInputs(list) { inputs = list; },
     _setButtons(list) { buttons = list; },
     _setDocs(list) { o.docs = list; },
@@ -185,7 +199,7 @@ function tabs(ctx) { return vm.runInContext('App.storeTexts.STORE_TEXT_TABS', ct
 
 // ---- Field table ----
 
-test('store texts: 9 tabs in the required order with the required names', () => {
+test('store texts: 7 tabs in the required order with the required names', () => {
   const ctx = makeWorld();
   const got = tabs(ctx).map((t) => [t.id, t.name]);
   // JSON round-trip: the table lives in the vm realm, whose Array
@@ -198,7 +212,7 @@ test('store texts: every field has a tab, doc, field, kind, label and default', 
   const ctx = makeWorld();
   const fields = table(ctx);
   const tabIds = new Set(EXPECTED_TABS.map(([id]) => id));
-  const kinds = new Set(['text', 'area', 'url', 'tpl', 'announce']);
+  const kinds = new Set(['text', 'area', 'url', 'tpl']);
   for (const f of fields) {
     assert.ok(tabIds.has(f.t), 'unknown tab for ' + f.f);
     assert.ok(typeof f.d === 'string' && f.d.length > 0, 'missing doc for ' + f.f);
@@ -211,10 +225,10 @@ test('store texts: every field has a tab, doc, field, kind, label and default', 
   }
 });
 
-test('store texts: defaults are non-empty except image URLs and the announcement bar', () => {
+test('store texts: defaults are non-empty except image URLs', () => {
   const ctx = makeWorld();
   for (const f of table(ctx)) {
-    if (f.k === 'url' || f.f === 'announcementBar') continue;
+    if (f.k === 'url') continue;
     assert.ok(f.v.length > 0, 'empty default for ' + f.d + '/' + f.f);
   }
 });
@@ -224,20 +238,11 @@ test('store texts: field counts per tab match the design', () => {
   const counts = {};
   for (const f of table(ctx)) counts[f.t] = (counts[f.t] || 0) + 1;
   assert.deepEqual(counts, {
-    identity: 3, hero: 7, header: 16, products: 17, cart: 50,
-    footer: 11, feedback: 7, system: 26, template: 99,
+    identity: 3, header: 16, products: 17, cart: 50,
+    footer: 11, feedback: 7, system: 26,
   });
 });
 
-test('store texts: classic has 19 fields — navShop/navStore are gone', () => {
-  const ctx = makeWorld();
-  const classic = table(ctx).filter((f) => f.t === 'template' && f.p === 'classic');
-  assert.equal(classic.length, 19, 'classic must have 19 fields, got ' + classic.length);
-  assert.ok(!classic.some((f) => f.f === 'navShop'), 'navShop must be gone: «تسوق» is the brand tagline, not a nav link');
-  assert.ok(!classic.some((f) => f.f === 'navStore'), 'navStore must be gone: «المتجر» is the brand name, not a nav link');
-  assert.ok(classic.some((f) => f.f === 'navSections'), 'navSections stays: a real nav link');
-  assert.ok(classic.some((f) => f.f === 'navOffers'), 'navOffers stays: a real nav link');
-});
 
 test('store texts: no duplicate Firestore paths except the documented shared field', () => {
   const ctx = makeWorld();
@@ -252,12 +257,10 @@ test('store texts: no duplicate Firestore paths except the documented shared fie
   assert.equal(seen['copy/outOfStockBadge'], 1, 'outOfStockBadge is one field shared by badge and button');
 });
 
-test('store texts: template docs are the six templateCopy_<id> docs, never a subcollection', () => {
+test('store texts: no field may target a templateCopy doc; no subcollection path anywhere', () => {
   const ctx = makeWorld();
-  const docs = new Set(table(ctx).filter((f) => f.t === 'template').map((f) => f.d));
-  assert.deepEqual([...docs].sort(), TEMPLATE_IDS.map((id) => 'templateCopy_' + id).sort());
+  assert.ok(!table(ctx).some((f) => f.d.startsWith('templateCopy')), 'no field may target a templateCopy doc');
   assert.ok(!storeTextsSrc.includes('templateCopy/'), 'no templateCopy/ subcollection path anywhere');
-  assert.ok(!table(ctx).some((f) => f.d === 'templateCopy_souqna'), 'no field may target a templateCopy_souqna doc');
 });
 
 test('store texts: every tpl field carries exactly one valid placeholder; others carry none', () => {
@@ -295,7 +298,7 @@ test('store texts: non-http(s) URLs are refused, http(s) and empty pass', () => 
   const ctx = makeWorld();
   const validate = vm.runInContext('App.storeTexts.validateStoreTextValues', ctx);
   assert.ok(validate(baseValues({ 'settings/logoImageUrl': 'ftp://x/y.png' })).length > 0, 'ftp URL must fail');
-  assert.ok(validate(baseValues({ 'homepage/heroImageUrl': 'example.com/x.png' })).length > 0, 'bare host must fail');
+  assert.ok(validate(baseValues({ 'settings/logoImageUrl': 'example.com/x.png' })).length > 0, 'bare host must fail');
   assert.equal(validate(baseValues({ 'settings/logoImageUrl': 'https://x/y.png' })), '', 'https URL must pass');
   assert.equal(validate(baseValues({ 'settings/logoImageUrl': '' })), '', 'empty URL must pass');
 });
@@ -304,41 +307,41 @@ test('store texts: buildWrites maps every field to its doc; empty becomes delete
   const ctx = makeWorld();
   const build = vm.runInContext('App.storeTexts.buildStoreTextWrites', ctx);
   const writes = build(baseValues({
-    'settings/tagline': '', 'copy/cartLabel': 'العربة', 'homepage/heroTitle': 'عنوان',
-  }), 'classic', DEL);
+    'settings/tagline': '', 'copy/cartLabel': 'العربة',
+  }), DEL);
   assert.deepEqual(Object.keys(writes).sort(), [
-    'storeSettings/copy', 'storeSettings/design', 'storeSettings/homepage',
-    'storeSettings/settings', 'storeSettings/templateCopy_classic',
+    'storeSettings/copy', 'storeSettings/settings',
   ]);
   assert.equal(writes['storeSettings/settings'].brandName, 'متجري');
   assert.equal(writes['storeSettings/settings'].tagline, DEL, 'empty tagline must delete');
   assert.equal(writes['storeSettings/copy'].cartLabel, 'العربة');
-  assert.equal(writes['storeSettings/homepage'].heroTitle, 'عنوان');
-  assert.equal(writes['storeSettings/design'].announcementBar, DEL, 'empty disabled bar must delete');
-  assert.equal(writes['storeSettings/templateCopy_classic'].eyebrow, DEL, 'unfilled template field must delete');
-  assert.equal(writes['storeSettings/templateCopy_classic'].navSections, DEL);
-  assert.ok(!('storeSettings/templateCopy_bazaar' in writes), 'only the active template doc is written');
 });
 
-test('store texts: souqna or unknown template writes no templateCopy doc at all', () => {
+test('store texts: buildWrites never touches homepage or design for any input (group 2 contract)', () => {
   const ctx = makeWorld();
   const build = vm.runInContext('App.storeTexts.buildStoreTextWrites', ctx);
-  for (const active of ['souqna', '', 'gateway']) {
-    const writes = build(baseValues(), active, DEL);
-    assert.ok(!Object.keys(writes).some((k) => k.includes('templateCopy')), 'active=' + active + ' must not write any templateCopy doc');
+  const writes = build(baseValues({
+    'homepage/heroTitle': 'عنوان', 'design/announcementBarText': 'عرض',
+    'design/announcementBarEnabled': '1',
+  }), DEL);
+  assert.deepEqual(Object.keys(writes).sort(), ['storeSettings/copy', 'storeSettings/settings']);
+});
+
+test('store texts: no announce kind anywhere; no field targets homepage or design', () => {
+  const ctx = makeWorld();
+  assert.ok(!storeTextsSrc.includes('announce'), 'js/store-texts.js must not mention announce');
+  for (const f of table(ctx)) {
+    assert.notEqual(f.k, 'announce', 'no announce kind for ' + f.f);
+    assert.ok(f.d !== 'homepage' && f.d !== 'design', 'no field may target homepage/design: ' + f.d + '/' + f.f);
+  }
+  // The generated section carries no homepage/design input either.
+  for (const t of tabs(ctx)) {
+    const h = vm.runInContext("storeTextTabHtml('" + t.id + "')", ctx);
+    assert.ok(!h.includes('data-st-doc="homepage"'), 'tab ' + t.id + ' must not render a homepage input');
+    assert.ok(!h.includes('data-st-doc="design"'), 'tab ' + t.id + ' must not render a design input');
   }
 });
 
-test('store texts: announcement bar saves as an object only when it has text or is enabled', () => {
-  const ctx = makeWorld();
-  const build = vm.runInContext('App.storeTexts.buildStoreTextWrites', ctx);
-  const on = build(baseValues({ 'design/announcementBarText': 'عرض', 'design/announcementBarEnabled': '1' }), 'souqna', DEL);
-  assert.equal(JSON.stringify(on['storeSettings/design'].announcementBar), JSON.stringify({ text: 'عرض', enabled: true }));
-  const textOnly = build(baseValues({ 'design/announcementBarText': 'عرض' }), 'souqna', DEL);
-  assert.equal(JSON.stringify(textOnly['storeSettings/design'].announcementBar), JSON.stringify({ text: 'عرض', enabled: false }));
-  const enabledOnly = build(baseValues({ 'design/announcementBarEnabled': '1' }), 'souqna', DEL);
-  assert.equal(JSON.stringify(enabledOnly['storeSettings/design'].announcementBar), JSON.stringify({ text: '', enabled: true }));
-});
 
 // ---- Behaviour in the fake DOM ----
 
@@ -348,23 +351,24 @@ function inputEl(doc, field, kind, value, checked) {
   el.checked = !!checked;
   const row = fakeEl({ 'data-st-row': doc + '/' + field });
   const badge = fakeEl({});
+  const preview = fakeEl({});
   row.querySelector = (sel) => {
     if (sel === '.st-def-badge') return badge;
-    if (sel === '[data-st-kind="announce-text"]') return el;
-    if (sel === '[data-st-kind="announce-enabled"]') return el;
+    if (sel === '[data-st-preview="' + doc + '/' + field + '"]') return preview;
+    if (sel === '[data-st-doc="' + doc + '"][data-st-field="' + field + '"]') return el;
     return null;
   };
   el.closest = () => row;
   el._row = row;
   el._badge = badge;
+  el._preview = preview;
   return el;
 }
 
 function textNode(v) { return { nodeType: 3, nodeValue: v }; }
 
 // A built field row: the label's first text node is the field label,
-// the badge carries the «default» caption, and an announce row also
-// has the checkbox caption label (text node after the box).
+// the badge carries the «default» caption.
 function rowEl(doc, field, labelText, opts) {
   const o2 = opts || {};
   const label = fakeEl({});
@@ -456,15 +460,12 @@ function parseRowHtml(html) {
   return root.childNodes.find((c) => c.nodeType === 1);
 }
 
-test('store texts: non-owner save and reset are refused before any write', async () => {
+test('store texts: non-owner save is refused before any write', async () => {
   const ctx = makeWorld({ owner: false, inputs: [inputEl('settings', 'brandName', 'text', 'متجري')] });
   const saved = await vm.runInContext('App.storeTexts.saveStoreTexts()', ctx);
   assert.equal(saved, false, 'non-owner save must return false');
   assert.equal(ctx._fb.writeCalls.length, 0, 'non-owner save must not write');
   assert.ok(ctx._toasts.some((t) => t.type === 'err'), 'non-owner save must toast an error');
-  const reset = await vm.runInContext("App.storeTexts.resetTemplateField('eyebrow')", ctx);
-  assert.equal(reset, false, 'non-owner reset must return false');
-  assert.equal(ctx._fb.writeCalls.length, 0, 'non-owner reset must not write');
 });
 
 test('store texts: owner save with a blank brandName writes nothing', async () => {
@@ -480,9 +481,6 @@ test('store texts: owner save writes once with the right operation, then re-read
       inputEl('settings', 'brandName', 'text', 'متجري'),
       inputEl('settings', 'tagline', 'text', ''),
       inputEl('copy', 'cartLabel', 'text', 'العربة'),
-      inputEl('templateCopy_classic', 'eyebrow', 'text', 'جديد'),
-      inputEl('design', 'announcementBar', 'announce-text', 'عرض'),
-      inputEl('design', 'announcementBar', 'announce-enabled', '', true),
     ],
   });
   const saved = await vm.runInContext('App.storeTexts.saveStoreTexts()', ctx);
@@ -494,58 +492,45 @@ test('store texts: owner save writes once with the right operation, then re-read
   assert.equal(call.writes['storeSettings/settings'].brandName, 'متجري');
   assert.equal(call.writes['storeSettings/settings'].tagline, DEL);
   assert.equal(call.writes['storeSettings/copy'].cartLabel, 'العربة');
-  assert.equal(call.writes['storeSettings/templateCopy_classic'].eyebrow, 'جديد');
-  assert.equal(JSON.stringify(call.writes['storeSettings/design'].announcementBar), JSON.stringify({ text: 'عرض', enabled: true }));
   assert.ok(ctx._toasts.some((t) => t.msg === 'تم حفظ نصوص المتجر'), 'success toast must fire');
-  assert.ok(ctx._fb.fetchCalls.length >= 5, 'save must re-read the section after success');
+  assert.ok(ctx._fb.fetchCalls.length >= 4, 'save must re-read the section after success');
 });
 
-test('store texts: reset deletes one template field with its own operation', async () => {
-  const ctx = makeWorld();
-  const ok = await vm.runInContext("App.storeTexts.resetTemplateField('eyebrow')", ctx);
-  assert.equal(ok, true);
-  assert.equal(ctx._fb.writeCalls.length, 1);
-  const call = ctx._fb.writeCalls[0];
-  assert.equal(call.operation, 'settings_store_texts_reset');
-  assert.deepEqual(Object.keys(call.writes), ['storeSettings/templateCopy_classic']);
-  assert.equal(call.writes['storeSettings/templateCopy_classic'].eyebrow, DEL);
-  const wrong = await vm.runInContext("App.storeTexts.resetTemplateField('heroTitle')", ctx);
-  assert.equal(wrong, false, 'a bazaar/classic mismatch or a non-template field must not reset');
-  assert.equal(ctx._fb.writeCalls.length, 1, 'a refused reset must not write');
+test('store texts: 7-tab save writes exactly the two docs, never a templateCopy doc', async () => {
+  for (const pointer of [{ templateId: 'classic' }, { templateId: 'bazaar' }, { templateId: 'souqna' }, {}]) {
+    const ctx = makeWorld({
+      pointer,
+      inputs: [
+        inputEl('settings', 'brandName', 'text', 'متجري'),
+        inputEl('copy', 'cartLabel', 'text', 'العربة'),
+      ],
+    });
+    const saved = await vm.runInContext('App.storeTexts.saveStoreTexts()', ctx);
+    assert.equal(saved, true, 'save must succeed for pointer ' + JSON.stringify(pointer));
+    assert.equal(ctx._fb.writeCalls.length, 1);
+    assert.deepEqual(Object.keys(ctx._fb.writeCalls[0].writes).sort(), [
+      'storeSettings/copy', 'storeSettings/settings',
+    ]);
+  }
 });
 
-test('store texts: render reads the five docs in parallel when the template is known', async () => {
+
+test('store texts: render reads the four docs in parallel', async () => {
   const ctx = makeWorld({
-    docs: { settings: { brandName: 'متجري' }, homepage: {}, design: {}, copy: {}, templateCopy_classic: { eyebrow: 'x' } },
+    docs: { settings: { brandName: 'متجري' }, homepage: {}, design: {}, copy: {} },
   });
   await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
-  assert.deepEqual([...ctx._fb.fetchCalls].sort(), ['copy', 'design', 'homepage', 'settings', 'templateCopy_classic']);
-});
-
-test('store texts: render without a pointer reads four docs and shows loading in the template tab', async () => {
-  const ctx = makeWorld({ pointer: {} });
-  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
   assert.deepEqual([...ctx._fb.fetchCalls].sort(), ['copy', 'design', 'homepage', 'settings']);
-  const panelHtml = vm.runInContext("document.getElementById('stTab-template').innerHTML", ctx);
-  assert.ok(panelHtml.includes('جارٍ التحميل'), 'template tab must show loading while the pointer is unknown');
 });
 
-test('store texts: template tab shows the souqna note when souqna is active', () => {
-  const ctx = makeWorld({ pointer: { templateId: 'souqna' } });
-  const panelHtml = vm.runInContext("storeTextTemplatePanelHtml('souqna')", ctx);
-  assert.ok(panelHtml.includes('سوقنا نصوصه في التبويبات اللي فوق'), 'souqna must get the note, not fields');
-  assert.ok(!panelHtml.includes('data-st-field'), 'souqna panel must render no template fields');
-  const classicHtml = vm.runInContext("storeTextTemplatePanelHtml('classic')", ctx);
-  assert.ok(classicHtml.includes('data-st-field="eyebrow"'), 'classic panel must render its fields');
-  assert.ok(classicHtml.includes('data-reset-field="eyebrow"'), 'classic fields must carry reset buttons');
-});
+
 
 test('store texts: fill shows stored values, defaults with badges, and locks non-owners', async () => {
   const brand = inputEl('settings', 'brandName', 'text', '');
   const tag = inputEl('settings', 'tagline', 'text', '');
   const ctx = makeWorld({
     owner: false,
-    docs: { settings: { brandName: 'متجري' }, homepage: {}, design: {}, copy: {}, templateCopy_classic: {} },
+    docs: { settings: { brandName: 'متجري' }, homepage: {}, design: {}, copy: {} },
     inputs: [brand, tag],
   });
   await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
@@ -561,14 +546,14 @@ test('store texts: fill shows stored values, defaults with badges, and locks non
 
 test('store texts: switching tabs only toggles visibility and keeps typed edits', async () => {
   const brand = inputEl('settings', 'brandName', 'text', 'متجري');
-  const heroBtn = fakeEl({ 'data-tab': 'hero' });
+  const headerBtn = fakeEl({ 'data-tab': 'header' });
   const idBtn = fakeEl({ 'data-tab': 'identity' });
-  const ctx = makeWorld({ inputs: [brand], tabButtons: [idBtn, heroBtn], docs: { settings: {}, homepage: {}, design: {}, copy: {} } });
+  const ctx = makeWorld({ inputs: [brand], tabButtons: [idBtn, headerBtn], docs: { settings: {}, homepage: {}, design: {}, copy: {} } });
   await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
   brand.value = 'عدّلته';
   const fetchBefore = ctx._fb.fetchCalls.length;
-  vm.runInContext("App.storeTexts.switchStoreTextsTab('hero')", ctx);
-  assert.equal(ctx._els['stTab-hero']._cls.has('hidden'), false, 'hero panel must show');
+  vm.runInContext("App.storeTexts.switchStoreTextsTab('header')", ctx);
+  assert.equal(ctx._els['stTab-header']._cls.has('hidden'), false, 'header panel must show');
   assert.equal(ctx._els['stTab-identity']._cls.has('hidden'), true, 'identity panel must hide');
   assert.equal(brand.value, 'عدّلته', 'a tab switch must not wipe a typed edit');
   assert.equal(ctx._fb.fetchCalls.length, fetchBefore, 'a tab switch must not hit the network');
@@ -581,62 +566,37 @@ test('store texts: language toggle retranslates the built section in place and k
   assert.ok(cartHtml.includes('data-st-carthead="cartCard"'), 'cart card heading must be marked for retranslate');
   assert.ok(cartHtml.includes('data-st-carthead="formCard"'), 'form card heading must be marked for retranslate');
   assert.ok(cartHtml.includes('data-st-carthead="successCard"'), 'success card heading must be marked for retranslate');
-  assert.ok(vm.runInContext("storeTextTemplatePanelHtml('souqna')", ctx).includes('data-st-note="souqna"'), 'template note must be marked for retranslate');
-  assert.ok(vm.runInContext("storeTextTemplatePanelHtml('')", ctx).includes('data-st-note="loading"'), 'loading note must be marked for retranslate');
 
-  // A section built in Arabic: tab buttons, two field rows (one with
-  // the announce checkbox caption), a cart heading, a template reset
-  // button, a template note, and one typed input.
+  // A section built in Arabic: tab buttons, one field row, a cart
+  // heading, and one typed input.
   const idBtn = fakeEl({ 'data-tab': 'identity' });
   idBtn.textContent = 'الهوية';
-  const heroBtn = fakeEl({ 'data-tab': 'hero' });
-  heroBtn.textContent = 'الواجهة Hero';
   const brandRow = rowEl('settings', 'brandName', 'اسم المتجر');
-  const cbxText = textNode(' مفعّل');
-  const cbxLabel = fakeEl({});
-  cbxLabel.childNodes = [fakeEl({}), fakeEl({}), cbxText];
-  const announceRow = rowEl('design', 'announcementBar', 'شريط الإعلانات', { cbx: cbxLabel });
   const cartHead = fakeEl({ 'data-st-carthead': 'cartCard' });
   cartHead.textContent = 'السلة';
-  const resetBtn = fakeEl({ 'data-reset-field': 'eyebrow' });
-  resetBtn.textContent = 'رجوع لافتراضي القالب';
-  const note = fakeEl({ 'data-st-note': 'souqna' });
-  note.textContent = 'سوقنا نصوصه في التبويبات اللي فوق؛ التبويب ده للقوالب الستة';
   const brand = inputEl('settings', 'brandName', 'text', 'عدّلته');
-  // Two more rows, built from the real generated HTML (not hand-built
-  // fakes): the walk must update a label that came out of
+  // One more row, built from the real generated HTML (not a hand-built
+  // fake): the walk must update a label that came out of
   // storeTextFieldHtml.
   const realBrandRow = parseRowHtml(vm.runInContext("storeTextFieldHtml({t:'identity',d:'settings',f:'brandName',k:'text',l:'اسم المتجر',le:'Store name',v:'سوقنا'})", ctx));
-  const realAnnounceRow = parseRowHtml(vm.runInContext("storeTextFieldHtml({t:'hero',d:'design',f:'announcementBar',k:'announce',l:'شريط الإعلانات',le:'Announcement bar',v:''})", ctx));
   assert.equal(realBrandRow.querySelector('label').childNodes[0].nodeValue, 'اسم المتجر ', 'the parsed row must carry the generated Arabic label');
   const ctx2 = makeWorld({
     inputs: [brand],
-    tabButtons: [idBtn, heroBtn],
-    rows: [brandRow, announceRow, realBrandRow, realAnnounceRow],
+    tabButtons: [idBtn],
+    rows: [brandRow, realBrandRow],
     cartHeads: [cartHead],
-    resetButtons: [resetBtn],
-    notes: [note],
   });
   vm.runInContext('storeTextsBuilt = true', ctx2);
   ctx2.isArabic = false; // the toggleLang path flips the flag, then applyLang runs
   assert.equal(vm.runInContext('App.storeTexts.retranslateStoreTextsSection()', ctx2), true);
   assert.equal(idBtn.textContent, 'Identity', 'tab button must follow the language');
-  assert.equal(heroBtn.textContent, 'Hero');
   assert.equal(brandRow._labelText.nodeValue, 'Store name', 'field label must follow the language');
   assert.equal(brandRow._badge.textContent, 'default', 'default badge must follow the language');
-  assert.equal(announceRow._labelText.nodeValue, 'Announcement bar', 'announce label must follow the language');
-  assert.equal(cbxText.nodeValue, ' Enabled', 'announce checkbox caption must follow the language');
   assert.equal(cartHead.textContent, 'Cart', 'cart sub-heading must follow the language');
-  assert.equal(resetBtn.textContent, 'Reset to template default', 'template reset button must follow the language');
-  assert.equal(note.textContent, 'Souqna texts live in the tabs above; this tab is for the six templates', 'template note must follow the language');
   assert.equal(brand.value, 'عدّلته', 'a typed value must survive the retranslate');
-  // The rows parsed from real generated HTML follow the language too.
+  // The row parsed from real generated HTML follows the language too.
   assert.equal(realBrandRow.querySelector('label').childNodes[0].nodeValue, 'Store name', 'a label from real generated HTML must follow the language');
   assert.equal(realBrandRow.querySelector('.st-def-badge').textContent, 'default', 'a badge from real generated HTML must follow the language');
-  const realCbx = realAnnounceRow.querySelector('label.cbx');
-  const realCbxKids = realCbx.childNodes;
-  assert.equal(realAnnounceRow.querySelector('label').childNodes[0].nodeValue, 'Announcement bar', 'an announce label from real generated HTML must follow the language');
-  assert.equal(realCbxKids[realCbxKids.length - 1].nodeValue, ' Enabled', 'a checkbox caption from real generated HTML must follow the language');
 });
 
 test('store texts: toggleLang -> applyLang -> retranslate is wired through the real settings.js', () => {
@@ -661,40 +621,11 @@ test('store texts: toggleLang -> applyLang -> retranslate is wired through the r
   assert.equal(brand.value, 'عدّلته', 'a typed value must survive the real toggle path');
 });
 
-test('store texts: a live-sync refill keeps a typed announce edit; the text+checkbox pair refills independently', async () => {
-  const brand = inputEl('settings', 'brandName', 'text', '');
-  const text = inputEl('design', 'announcementBar', 'announce-text', '');
-  const box = inputEl('design', 'announcementBar', 'announce-enabled', '', false);
-  const docs = (bar) => ({ settings: { brandName: 'متجري' }, homepage: {}, design: { announcementBar: bar }, copy: {}, templateCopy_classic: {} });
-  const ctx = makeWorld({ docs: docs({ text: 'عرض', enabled: true }), inputs: [brand, text, box] });
-  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
-  assert.equal(text.value, 'عرض', 'first fill must show the stored bar text');
-  assert.equal(box.checked, true, 'first fill must show the stored bar state');
-  // The owner edits the text while a remote write changes both parts.
-  text.value = 'عدّلته';
-  ctx._setDocs(docs({ text: 'جديد', enabled: false }));
-  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
-  assert.equal(text.value, 'عدّلته', 'a typed announce text must survive the refill');
-  assert.equal(box.checked, false, 'an untouched announce checkbox takes the refill');
-  // Now the checkbox is the dirty half: re-check it while the text changes remotely.
-  box.checked = true;
-  ctx._setDocs(docs({ text: 'تالت', enabled: false }));
-  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
-  assert.equal(box.checked, true, 'a toggled announce checkbox must survive the refill');
-  assert.equal(text.value, 'عدّلته', 'the still-dirty text keeps its edit');
-  // Saving clears the map: the next fill takes the stored values in full.
-  const saved = await vm.runInContext('App.storeTexts.saveStoreTexts()', ctx);
-  assert.equal(saved, true);
-  assert.equal(JSON.stringify(ctx._fb.writeCalls[0].writes['storeSettings/design'].announcementBar), JSON.stringify({ text: 'عدّلته', enabled: true }));
-  assert.equal(text.value, 'تالت', 'after the save the refill takes the stored text in full');
-  assert.equal(box.checked, false, 'after the save the refill takes the stored checkbox in full');
-});
-
 test('store texts: a live-sync refill keeps a shared continueShopping edit in both rows', async () => {
   const brand = inputEl('settings', 'brandName', 'text', '');
   const cartRow = inputEl('copy', 'continueShopping', 'text', '');
   const successRow = inputEl('copy', 'continueShopping', 'text', '');
-  const docs = (copyValue) => ({ settings: { brandName: 'متجري' }, homepage: {}, design: {}, copy: { continueShopping: copyValue }, templateCopy_classic: {} });
+  const docs = (copyValue) => ({ settings: { brandName: 'متجري' }, homepage: {}, design: {}, copy: { continueShopping: copyValue } });
   const ctx = makeWorld({ docs: docs('كمّل تسوق'), inputs: [brand, cartRow, successRow] });
   // Capture the card's input listener so typing can be dispatched like a real keystroke.
   const handlers = {};
@@ -728,7 +659,7 @@ test('store texts: a live-sync refill keeps typed edits; the next save refills f
   const brand = inputEl('settings', 'brandName', 'text', '');
   const tag = inputEl('settings', 'tagline', 'text', '');
   const ctx = makeWorld({
-    docs: { settings: { brandName: 'متجري' }, homepage: {}, design: {}, copy: {}, templateCopy_classic: {} },
+    docs: { settings: { brandName: 'متجري' }, homepage: {}, design: {}, copy: {} },
     inputs: [brand, tag],
   });
   await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
@@ -737,7 +668,7 @@ test('store texts: a live-sync refill keeps typed edits; the next save refills f
   brand.value = 'عدّلته';
   // A remote write arrives (the website-settings listener path):
   // the stored value changes while the owner is typing.
-  ctx._setDocs({ settings: { brandName: 'من جهاز تاني' }, homepage: {}, design: {}, copy: {}, templateCopy_classic: {} });
+  ctx._setDocs({ settings: { brandName: 'من جهاز تاني' }, homepage: {}, design: {}, copy: {} });
   await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
   assert.equal(brand.value, 'عدّلته', 'a live-sync refill must not wipe a typed edit');
   assert.equal(tag.value, 'كل اللي تحتاجه، في مكان واحد', 'an untouched field still takes the refill');
@@ -752,11 +683,332 @@ test('store texts: the generated field HTML uses the settings grid and ltr URL i
   const ctx = makeWorld();
   const urlHtml = vm.runInContext("storeTextFieldHtml({t:'identity',d:'settings',f:'logoImageUrl',k:'url',l:'صورة اللوجو',le:'Logo',v:''})", ctx);
   assert.ok(urlHtml.includes('direction:ltr;text-align:left'), 'URL inputs must be ltr like waNumber');
-  const areaHtml = vm.runInContext("storeTextFieldHtml({t:'hero',d:'homepage',f:'heroSubtitle',k:'area',l:'فقرة',le:'Para',v:'x'})", ctx);
+  const areaHtml = vm.runInContext("storeTextFieldHtml({t:'cart',d:'copy',f:'codNote',k:'area',l:'شرح الدفع',le:'COD note',v:'x'})", ctx);
   assert.ok(areaHtml.includes('<textarea rows="2"'), 'long text must use a textarea');
   assert.ok(areaHtml.includes('fgr full'), 'long text must span the grid');
-  const tplHtml = vm.runInContext("storeTextFieldHtml({t:'template',d:'templateCopy_classic',p:'classic',f:'eyebrow',k:'text',l:'سطر',le:'Line',v:'x'})", ctx);
-  assert.ok(tplHtml.includes('data-reset-field="eyebrow"'), 'template fields must carry a reset button');
   const sharedHtml = vm.runInContext("storeTextFieldHtml({t:'identity',d:'settings',f:'brandName',k:'text',l:'اسم',le:'Name',v:'سوقنا'})", ctx);
   assert.ok(!sharedHtml.includes('data-reset-field'), 'shared fields must not carry a reset button');
+});
+
+test('store texts: a page-open re-render keeps a typed edit (Home & Design trigger path)', async () => {
+  const brand = inputEl('settings', 'brandName', 'text', '');
+  const ctx = makeWorld({
+    docs: { settings: { brandName: 'متجري' }, homepage: {}, design: {}, copy: {} },
+    inputs: [brand],
+  });
+  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
+  assert.equal(brand.value, 'متجري', 'first fill must show the stored value');
+  brand.value = 'عدّلته';
+  // The page-open hook re-renders the section; a typed edit must survive it.
+  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
+  assert.equal(brand.value, 'عدّلته', 'a page-open re-render must not wipe a typed edit');
+});
+
+// ---- 1.1.12 group 3: image upload (logo field) ----
+
+test('store texts: url rows carry upload controls; other kinds carry none', () => {
+  const ctx = makeWorld();
+  const urlHtml = vm.runInContext("storeTextFieldHtml({t:'identity',d:'settings',f:'logoImageUrl',k:'url',l:'صورة اللوجو (رابط)',le:'Logo image (URL)',v:''})", ctx);
+  assert.ok(urlHtml.includes('data-st-upload="settings/logoImageUrl"'), 'url row must have the upload button');
+  assert.ok(urlHtml.includes('data-st-upload-file="settings/logoImageUrl"'), 'url row must have the hidden file input');
+  assert.ok(urlHtml.includes('data-st-preview="settings/logoImageUrl"'), 'url row must have the preview div');
+  assert.ok(urlHtml.includes('placeholder="https://… أو ارفع صورة"'), 'url row must invite paste-or-upload');
+  // Finding-1 regression: the hidden file input carries ONLY
+  // data-st-upload-file — never data-st-field / data-st-doc.
+  const fileTag = urlHtml.match(/<input[^>]*type="file"[^>]*>/);
+  assert.ok(fileTag, 'a file input must exist in the url row');
+  assert.ok(!fileTag[0].includes('data-st-field'), 'file input must not carry data-st-field');
+  assert.ok(!fileTag[0].includes('data-st-doc'), 'file input must not carry data-st-doc');
+  for (const [kind, obj] of [
+    ['text', "{t:'identity',d:'settings',f:'brandName',k:'text',l:'اسم',le:'Name',v:'سوقنا'}"],
+    ['area', "{t:'cart',d:'copy',f:'codNote',k:'area',l:'شرح',le:'Note',v:'x'}"],
+    ['tpl', "{t:'system',d:'copy',f:'orderStatus',k:'tpl',l:'حالة',le:'Status',v:'طلب {id}'}"],
+  ]) {
+    const h = vm.runInContext('storeTextFieldHtml(' + obj + ')', ctx);
+    assert.ok(!h.includes('data-st-upload'), kind + ' rows must not carry upload controls');
+    assert.ok(!h.includes('data-st-preview'), kind + ' rows must not carry a preview div');
+  }
+});
+
+test('store texts: typing in a url input never touches the hidden file input', async () => {
+  const ctx = makeWorld();
+  const logo = inputEl('settings', 'logoImageUrl', 'url', '');
+  const fileInput = fakeEl({ 'data-st-upload-file': 'settings/logoImageUrl' });
+  fileInput.value = '';
+  fileInput.files = [];
+  const handlers = {};
+  ctx._card.addEventListener = (type, fn) => { handlers[type] = fn; };
+  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
+  assert.equal(typeof handlers.input, 'function', 'the delegated input listener must be attached');
+  logo.value = 'https://x/logo.png';
+  handlers.input({ target: logo });
+  assert.equal(fileInput.value, '', 'the mirror must never write into the file input');
+  assert.equal(fileInput.getAttribute('data-st-field'), null, 'file input must carry no data-st-field');
+  assert.equal(fileInput.getAttribute('data-st-doc'), null, 'file input must carry no data-st-doc');
+});
+
+test('store texts: validate accepts a Cloudinary https URL for logoImageUrl', () => {
+  const ctx = makeWorld();
+  const validate = vm.runInContext('App.storeTexts.validateStoreTextValues', ctx);
+  assert.equal(validate(baseValues({ 'settings/logoImageUrl': 'https://res.cloudinary.com/v1lolxom/image/upload/logo.png' })), '', 'a Cloudinary https URL must pass');
+});
+
+function uploadWorld(overrides) {
+  const o = overrides || {};
+  const ctx = makeWorld(o);
+  const activities = [];
+  ctx.logActivity = (action, detail) => { activities.push({ action, detail }); };
+  ctx._activities = activities;
+  ctx.App.products = {
+    uploadToCloudinary: o.upload || (async () => 'https://res.cloudinary.com/v1lolxom/image/upload/logo.png'),
+  };
+  return ctx;
+}
+
+test('store texts: uploadStoreTextImage fills the sibling input, previews, refreshes the badge, resets the file input', async () => {
+  const logo = inputEl('settings', 'logoImageUrl', 'url', '');
+  const ctx = uploadWorld({ inputs: [logo] });
+  const fileInput = fakeEl({ 'data-st-upload-file': 'settings/logoImageUrl' });
+  fileInput.files = [{ name: 'logo.png', type: 'image/png', size: 100 }];
+  fileInput.value = 'C:\\fakepath\\logo.png';
+  fileInput.closest = () => logo._row;
+  ctx._upInput = fileInput;
+  await vm.runInContext('App.storeTexts.uploadStoreTextImage(_upInput)', ctx);
+  assert.equal(logo.value, 'https://res.cloudinary.com/v1lolxom/image/upload/logo.png', 'the URL input must take the uploaded URL');
+  assert.ok(logo._preview.innerHTML.includes('https://res.cloudinary.com/v1lolxom/image/upload/logo.png'), 'the preview must show the uploaded image');
+  assert.ok(logo._preview.innerHTML.includes('width:120px;height:70px'), 'the preview must be 120x70');
+  assert.equal(logo._badge.style.display, 'none', 'the default badge must hide for an uploaded URL');
+  assert.equal(fileInput.value, '', 'the file input must reset so the same file works twice');
+  assert.ok(ctx._toasts.some((t) => t.msg === 'تم رفع الصورة'), 'success toast must fire');
+});
+
+test('store texts: uploadStoreTextImage failure toasts, logs, and leaves the field untouched', async () => {
+  const logo = inputEl('settings', 'logoImageUrl', 'url', 'https://old/logo.png');
+  const ctx = uploadWorld({
+    inputs: [logo],
+    upload: async () => { throw new Error('تعذر الاتصال بخدمة رفع الصور — اتأكد من النت'); },
+  });
+  const fileInput = fakeEl({ 'data-st-upload-file': 'settings/logoImageUrl' });
+  fileInput.files = [{ name: 'logo.png', type: 'image/png', size: 100 }];
+  fileInput.value = 'C:\\fakepath\\logo.png';
+  fileInput.closest = () => logo._row;
+  ctx._upInput = fileInput;
+  await vm.runInContext('App.storeTexts.uploadStoreTextImage(_upInput)', ctx);
+  assert.equal(logo.value, 'https://old/logo.png', 'a failed upload must not change the field');
+  assert.equal(logo._preview.innerHTML, '', 'a failed upload must not fill the preview');
+  assert.ok(ctx._toasts.some((t) => t.type === 'err'), 'a failed upload must toast an error');
+  assert.ok(ctx._activities.some((a) => a.action === 'cloudinary-upload-failed'), 'a failed upload must log cloudinary-upload-failed');
+  assert.equal(fileInput.value, '', 'the file input must reset even on failure');
+});
+
+test('store texts: uploadStoreTextImage with no file is silent', async () => {
+  const logo = inputEl('settings', 'logoImageUrl', 'url', '');
+  const ctx = uploadWorld({ inputs: [logo] });
+  const fileInput = fakeEl({ 'data-st-upload-file': 'settings/logoImageUrl' });
+  fileInput.files = [];
+  fileInput.closest = () => logo._row;
+  ctx._upInput = fileInput;
+  await vm.runInContext('App.storeTexts.uploadStoreTextImage(_upInput)', ctx);
+  assert.equal(logo.value, '', 'no file picked must change nothing');
+  assert.equal(ctx._toasts.length, 0, 'no file picked must toast nothing');
+});
+
+test('store texts: fillStoreTexts refreshes the preview for url rows', async () => {
+  const logo = inputEl('settings', 'logoImageUrl', 'url', '');
+  const ctx = makeWorld({
+    docs: { settings: { logoImageUrl: 'https://res.cloudinary.com/v1lolxom/image/upload/logo.png' }, homepage: {}, design: {}, copy: {} },
+    inputs: [logo],
+  });
+  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
+  assert.ok(logo._preview.innerHTML.includes('https://res.cloudinary.com/v1lolxom/image/upload/logo.png'), 'a stored URL must render its preview on fill');
+  assert.ok(logo._preview.innerHTML.includes('width:120px;height:70px'), 'the fill preview must be 120x70');
+  // Empty or half-typed value -> empty preview, never a broken image.
+  const empty = inputEl('settings', 'logoImageUrl', 'url', '');
+  const ctx2 = makeWorld({
+    docs: { settings: {}, homepage: {}, design: {}, copy: {} },
+    inputs: [empty],
+  });
+  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx2);
+  assert.equal(empty._preview.innerHTML, '', 'an empty URL must leave the preview empty');
+});
+
+test('store texts: non-owner sees the upload button disabled (existing loop, no new toggle code)', async () => {
+  const uploadBtn = fakeEl({});
+  const ctx = makeWorld({ owner: false, buttons: [uploadBtn], inputs: [inputEl('settings', 'brandName', 'text', 'متجري')] });
+  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
+  assert.equal(uploadBtn.disabled, true, 'a non-owner upload button must be disabled');
+  const uploadBtn2 = fakeEl({});
+  const ctx2 = makeWorld({ owner: true, buttons: [uploadBtn2], inputs: [inputEl('settings', 'brandName', 'text', 'متجري')] });
+  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx2);
+  assert.equal(uploadBtn2.disabled, false, 'an owner upload button must stay enabled');
+});
+
+test('store texts: CSP binds 165-168 exist and index.html carries the matching attributes', () => {
+  for (const [n, ev] of [[165, 'click'], [166, 'change'], [167, 'click'], [168, 'change']]) {
+    assert.ok(cspSrc.includes("bind(" + n + ", '" + ev + "'"), 'bind ' + n + ' (' + ev + ') must exist');
+  }
+  assert.ok(html.includes('data-eh-click="165"') && html.includes('data-eh-change="166"'), 'the store-texts card must carry 165/166');
+  assert.ok(html.includes('data-eh-click="167"'), 'the delivery button must carry 167');
+  assert.ok(html.includes('data-eh-change="168"'), 'the delivery file input must carry 168');
+});
+
+test('store texts: uploadStoreTextImage with the upload service unavailable toasts, logs, and still resets the file input', async () => {
+  const logo = inputEl('settings', 'logoImageUrl', 'url', '');
+  const ctx = uploadWorld({ inputs: [logo] });
+  ctx.App.products = {}; // no uploadToCloudinary — the defensive path
+  const fileInput = fakeEl({ 'data-st-upload-file': 'settings/logoImageUrl' });
+  fileInput.files = [{ name: 'logo.png', type: 'image/png', size: 100 }];
+  fileInput.value = 'C:\\fakepath\\logo.png';
+  fileInput.closest = () => logo._row;
+  ctx._upInput = fileInput;
+  await vm.runInContext('App.storeTexts.uploadStoreTextImage(_upInput)', ctx);
+  assert.equal(logo.value, '', 'an unavailable service must not change the field');
+  assert.ok(ctx._toasts.some((t) => t.msg === 'خدمة رفع الصور مش متاحة' && t.type === 'err'), 'an unavailable service must toast');
+  assert.ok(ctx._activities.some((a) => a.action === 'cloudinary-upload-failed'), 'an unavailable service must log');
+  assert.equal(fileInput.value, '', 'the file input must reset even when the service is unavailable');
+});
+
+// ---- 1.1.12 group 4: reset-all ----
+
+test('store texts: buildResetWrites deletes all 128 in-scope fields in two docs only', () => {
+  const ctx = makeWorld();
+  const build = vm.runInContext('App.storeTexts.buildResetWrites', ctx);
+  const writes = build(DEL);
+  assert.deepEqual(Object.keys(writes).sort(), ['storeSettings/copy', 'storeSettings/settings']);
+  const settingsKeys = Object.keys(writes['storeSettings/settings']).sort();
+  assert.deepEqual(settingsKeys, ['logoImageUrl', 'tagline'], 'settings keeps tagline + logoImageUrl only');
+  const copyKeys = Object.keys(writes['storeSettings/copy']);
+  assert.equal(copyKeys.length, 126, 'copy must hold 126 unique fields, got ' + copyKeys.length);
+  let total = 0;
+  for (const doc of Object.values(writes)) {
+    for (const v of Object.values(doc)) {
+      assert.equal(v, DEL, 'every reset value must be the delete sentinel');
+      total++;
+    }
+  }
+  assert.equal(total, 128, 'the reset scope must be exactly 128 fields');
+});
+
+test('store texts: buildResetWrites never includes brandName, templateCopy, homepage or design', () => {
+  const ctx = makeWorld();
+  const build = vm.runInContext('App.storeTexts.buildResetWrites', ctx);
+  const writes = build(DEL);
+  assert.ok(!('brandName' in (writes['storeSettings/settings'] || {})), 'brandName must never be reset');
+  assert.ok(!Object.keys(writes).some((k) => k.startsWith('storeSettings/templateCopy')), 'no templateCopy doc may be reset');
+  assert.ok(!('storeSettings/homepage' in writes), 'no homepage doc may be reset');
+  assert.ok(!('storeSettings/design' in writes), 'no design doc may be reset');
+  assert.ok(!Object.values(writes).some((doc) => 'announcementBar' in doc), 'announcementBar must not be reset');
+  assert.ok(!Object.values(writes).some((doc) => 'continueShopping' in doc && Object.keys(doc).filter((k) => k === 'continueShopping').length > 1), 'continueShopping must appear once');
+  assert.equal(Object.keys(writes['storeSettings/copy']).filter((k) => k === 'continueShopping').length, 1, 'continueShopping must appear exactly once despite its two rows');
+});
+
+test('store texts: buildResetWrites reads no UI — same map whatever the card holds', () => {
+  const ctx = makeWorld({ inputs: [inputEl('settings', 'tagline', 'text', 'مكتوب')] });
+  const build = vm.runInContext('App.storeTexts.buildResetWrites', ctx);
+  const a = build(DEL);
+  const other = { __delete: 'other' };
+  const b = build(other);
+  assert.equal(JSON.stringify(Object.keys(a).sort()), JSON.stringify(Object.keys(b).sort()), 'the key set must not depend on the card');
+  assert.equal(a['storeSettings/settings'].tagline, DEL, 'the first call must use its own sentinel');
+  assert.equal(b['storeSettings/settings'].tagline, other, 'the second call must use its own sentinel');
+  assert.equal(build.length, 1, 'buildResetWrites takes exactly one argument (del) — no values, no template id');
+});
+
+test('store texts: resetStoreTexts refuses non-owners before any confirm or write', async () => {
+  const ctx = makeWorld({ owner: false, inputs: [inputEl('settings', 'brandName', 'text', 'متجري')] });
+  const reset = await vm.runInContext('App.storeTexts.resetStoreTexts()', ctx);
+  assert.equal(reset, false, 'non-owner reset must return false');
+  assert.equal(ctx._confirmCalls.n, 0, 'non-owner reset must not even ask');
+  assert.equal(ctx._fb.writeCalls.length, 0, 'non-owner reset must not write');
+  assert.equal(ctx._activities.length, 0, 'non-owner reset must not log');
+});
+
+test('store texts: resetStoreTexts refuses when offline before any confirm', async () => {
+  const ctx = makeWorld({ connected: false });
+  const reset = await vm.runInContext('App.storeTexts.resetStoreTexts()', ctx);
+  assert.equal(reset, false, 'offline reset must return false');
+  assert.equal(ctx._confirmCalls.n, 0, 'offline reset must not ask a question it cannot carry out');
+  assert.equal(ctx._fb.writeCalls.length, 0, 'offline reset must not write');
+});
+
+test('store texts: cancelling the confirm writes nothing, logs nothing, and keeps typed edits', async () => {
+  const brand = inputEl('settings', 'brandName', 'text', 'متجري');
+  const tag = inputEl('settings', 'tagline', 'text', 'سطر');
+  const ctx = makeWorld({
+    docs: { settings: { brandName: 'متجري' }, homepage: {}, design: {}, copy: {} },
+    inputs: [brand, tag],
+  });
+  ctx.confirmAction = async () => { ctx._confirmCalls.n++; return false; };
+  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
+  tag.value = 'عدّلته';
+  const fetchBefore = ctx._fb.fetchCalls.length;
+  const reset = await vm.runInContext('App.storeTexts.resetStoreTexts()', ctx);
+  assert.equal(reset, false, 'a cancelled reset must return false');
+  assert.equal(ctx._confirmCalls.n, 1, 'the confirm must have been asked once');
+  assert.equal(ctx._fb.writeCalls.length, 0, 'a cancelled reset must not write');
+  assert.equal(ctx._activities.length, 0, 'a cancelled reset must not log');
+  assert.equal(ctx._toasts.length, 0, 'a cancelled reset must toast nothing');
+  assert.equal(ctx._fb.fetchCalls.length, fetchBefore, 'a cancelled reset must not re-read');
+  assert.equal(tag.value, 'عدّلته', 'a cancelled reset must keep the typed edit');
+});
+
+test('store texts: a confirmed reset writes once with the reset operation, logs, refills, and toasts', async () => {
+  const brand = inputEl('settings', 'brandName', 'text', 'متجري');
+  const tag = inputEl('settings', 'tagline', 'text', 'بايظ');
+  const ctx = makeWorld({
+    docs: { settings: { brandName: 'متجري', tagline: 'بايظ' }, homepage: {}, design: {}, copy: {} },
+    inputs: [brand, tag],
+  });
+  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
+  assert.equal(tag.value, 'بايظ', 'the stored bad value must show before the reset');
+  tag.value = 'عدّلته';
+  const fetchBefore = ctx._fb.fetchCalls.length;
+  const reset = await vm.runInContext('App.storeTexts.resetStoreTexts()', ctx);
+  assert.equal(reset, true);
+  assert.equal(ctx._confirmCalls.n, 1, 'the confirm must have been asked once');
+  assert.equal(ctx._fb.writeCalls.length, 1, 'one auditedWrite for the whole reset');
+  const call = ctx._fb.writeCalls[0];
+  assert.equal(call.operation, 'settings_store_texts_reset_all', 'the reset operation must be distinct from the save');
+  assert.equal(JSON.stringify(call.sensitive), '{}');
+  let total = 0;
+  for (const doc of Object.values(call.writes)) total += Object.keys(doc).length;
+  assert.equal(total, 128, 'the reset write must delete exactly 128 fields');
+  assert.ok(!('brandName' in (call.writes['storeSettings/settings'] || {})), 'the reset write must not touch brandName');
+  assert.equal(ctx._activities.length, 1, 'one Activity Log entry');
+  assert.equal(ctx._activities[0].action, 'settings_store_texts_reset_all');
+  // JSON round-trip: the opts object lives in the vm realm, whose Object
+  // prototype differs from this realm's, so deepEqual would fail on
+  // reference inequality despite identical structure.
+  assert.equal(JSON.stringify(ctx._activities[0].opts), JSON.stringify({ fields: { docs: 2, fields: 128, brandName: 'excluded', templateCopy: 'excluded' } }));
+  assert.ok(ctx._toasts.some((t) => t.msg === 'تمت استعادة نصوص المتجر للافتراضي'), 'success toast must fire');
+  assert.ok(ctx._fb.fetchCalls.length > fetchBefore, 'the reset must re-read the section after success');
+  assert.equal(brand.value, 'متجري', 'brandName must survive the reset refill');
+});
+
+test('store texts: the reset button sits next to Save, is secondary, and disables for non-owners', async () => {
+  const saveIdx = html.indexOf('id="storeTextsSave"');
+  const resetIdx = html.indexOf('id="storeTextsReset"');
+  assert.ok(saveIdx !== -1 && resetIdx !== -1, 'both buttons must exist');
+  assert.ok(resetIdx > saveIdx, 'the reset button must come after Save in the same footer');
+  const resetTag = html.match(/<button[^>]*id="storeTextsReset"[^>]*>/);
+  assert.ok(resetTag, 'the reset button tag must exist');
+  assert.ok(resetTag[0].includes('class="btn btn-g btn-3d"'), 'the reset button must be secondary btn-g, got: ' + resetTag[0]);
+  assert.ok(resetTag[0].includes('data-eh-click="169"'), 'the reset button must carry data-eh-click="169"');
+  assert.ok(resetTag[0].includes('data-i18n="st_reset_all"'), 'the reset button must carry data-i18n="st_reset_all"');
+  assert.ok(resetTag[0].includes('>استعادة النصوص الافتراضية<') || html.includes('>استعادة النصوص الافتراضية</button>'), 'the reset label must be «استعادة النصوص الافتراضية»');
+  assert.ok(settingsSrc.includes("st_reset_all:'استعادة النصوص الافتراضية'"), 'the Arabic i18n string must exist');
+  assert.ok(settingsSrc.includes("st_reset_all:'Restore Default Texts'"), 'the English i18n string must exist');
+  const resetBtn = fakeEl({ id: 'storeTextsReset' });
+  const ctx = makeWorld({ owner: false, buttons: [resetBtn], inputs: [inputEl('settings', 'brandName', 'text', 'متجري')] });
+  await vm.runInContext('App.storeTexts.renderStoreTexts()', ctx);
+  assert.equal(resetBtn.disabled, true, 'a non-owner reset button must be disabled by the existing loop');
+});
+
+test('store texts: CSP bind 169 exists and calls resetStoreTexts; 165-168 stay the image block', () => {
+  assert.equal((cspSrc.match(/bind\(169, 'click'/g) || []).length, 1, 'bind 169 must exist once');
+  assert.ok(cspSrc.includes('resetStoreTexts()'), 'bind 169 must call resetStoreTexts');
+  assert.ok(html.includes('data-eh-click="169"'), 'an element must carry data-eh-click="169"');
+  for (const n of [165, 166, 167, 168]) {
+    assert.ok(cspSrc.includes('bind(' + n + ','), 'the image block bind ' + n + ' must still exist');
+  }
 });

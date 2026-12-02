@@ -392,7 +392,7 @@ test('rDash: cost.view → net profit shows exactly as before', () => {
   vm.runInContext('App.sales.renderDashboard()', ctx);
   const stats = els.dStats.innerHTML;
   assert.ok(stats.includes('data-count="70"'), 'net profit 70 shows, got: ' + stats);
-  assert.ok(stats.includes('class="sc co"'), 'positive-net colour shows');
+  assert.ok(stats.includes('class="sc cg"'), 'positive-net colour shows (green — 1.1.12 group 5: the profit card moved from warning-amber .co to .cg, matching the debts card)');
   assert.ok(stats.includes('data-count="200"'), 'revenue shows');
 });
 
