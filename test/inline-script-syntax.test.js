@@ -39,6 +39,7 @@ const SHIPPED_JS = [
   'waybill.js',
   'tour.js',
   'update-download.js',
+  'seo-rebuild.js',
 ];
 // The three inline blocks index.html is expected to carry:
 //   915  sound system (Web Audio API)

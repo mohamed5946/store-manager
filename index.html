@@ -1636,6 +1636,18 @@ const SFX = (function(){
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p" onclick="startTour(true)">ابدأ الجولة من جديد</button></div>
     </div>
   </div>
+<div class="cd" style="max-width:500px;margin-top:16px">
+    <div class="cd-hd"><div class="cd-t"><div class="cd-ti" style="background:var(--accg)"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></div><span>تحديث صفحات المنتجات لمحركات البحث (SEO)</span></div><span id="seoStatus" class="bx">—</span></div>
+    <div style="padding:22px">
+      <div style="font-size:12px;color:var(--t3);margin-bottom:12px">هذا الزر يشغّل سير عمل في مستودع المتجر على GitHub يعيد توليد صفحات المنتجات لمحركات البحث. الرمز يُحفظ على هذا الجهاز فقط، ولا يُرسل لأحد. لإنشاء الرمز: GitHub ← Settings ← Developer settings ← Personal access tokens ← Tokens (classic) ← Generate new token، وفعّل صلاحية repo على مستودع mohamed5946/store.</div>
+      <div class="fg">
+        <div class="fgr full"><label>رمز GitHub (Personal access token)</label><input id="seoGithubToken" type="password" placeholder="ghp_…" style="direction:ltr;text-align:left" autocomplete="off"></div>
+        <div class="fgr full"><label>الفرع (ref)</label><input id="seoRebuildRef" placeholder="main" style="direction:ltr;text-align:left"></div>
+      </div>
+      <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p" id="seoRebuildBtn" onclick="triggerSeoRebuild()">تحديث صفحات المنتجات الآن</button><button class="btn btn-g" onclick="saveSeoSettings()">حفظ</button></div>
+      <div id="seoRebuildStatus" style="font-size:12px;color:var(--t3);margin-top:10px;min-height:16px"></div>
+    </div>
+  </div>
 </div>
 
 <!-- ADMIN PANEL -->
@@ -2360,6 +2372,7 @@ function applyCfg(){
   $('cfgEm').value=cfg.email||'';
   if($('cfgPayTerms')) $('cfgPayTerms').value=cfg.payTerms||'';
   if($('cfgInvNote')) $('cfgInvNote').value=cfg.invNote||'';
+  applySeoSettings();
   applyBrand();
   if($('logoPreview')){
     const logo=localStorage.getItem('sb_logo');
@@ -6044,6 +6057,57 @@ async function delExp(id){const ok=await confirmAction('هل تريد حذف ه�
 // SETTINGS
 // ════════════════════════════════════════
 async function saveCfg(){cfg.companyName=$('cfgCo').value.trim()||'Store Manager';cfg.currency=$('cfgCur').value;cfg.lowStockLimit=parseInt($('cfgLs').value)||5;cfg.address=$('cfgAd').value;cfg.phone=$('cfgPh').value;cfg.email=$('cfgEm').value;cfg.payTerms=$('cfgPayTerms')?.value||'';cfg.invNote=$('cfgInvNote')?.value||'';if(window.api)await window.api.saveConfig(cfg);applyBrand();saveAll();SFX.success();toast('تم حفظ الإعدادات');}
+
+// ── SEO rebuild (GitHub workflow dispatch) ──
+// The token + ref live in the local config file (same place as the
+// company settings — config.json on this machine, never in source).
+// The trigger saves the fields first, then dispatches; every attempt
+// is written to the diagnostics log (workflow, ref, outcome —
+// never the token).
+function applySeoSettings(){
+  if($('seoGithubToken')) $('seoGithubToken').value=cfg.githubToken||'';
+  if($('seoRebuildRef')) $('seoRebuildRef').value=cfg.seoRebuildRef||'main';
+  if($('seoStatus')) $('seoStatus').textContent=cfg.githubToken?'تم إضافة الرمز':'لم يُضف الرمز بعد';
+}
+async function saveSeoSettings(silent){
+  cfg.githubToken=$('seoGithubToken')?$('seoGithubToken').value.trim():'';
+  cfg.seoRebuildRef=$('seoRebuildRef')?$('seoRebuildRef').value.trim()||'main':'main';
+  if(window.api) await window.api.saveConfig(cfg);
+  applySeoSettings();
+  if(!silent){SFX.success();toast('تم حفظ إعدادات SEO');}
+}
+function logSeoDiag(message){
+  try{ if(window.StoreFB&&window.StoreFB.logDiagnostic) window.StoreFB.logDiagnostic(message); }catch(e){/* logging must never break the work */}
+}
+async function triggerSeoRebuild(){
+  const st=$('seoRebuildStatus'), btn=$('seoRebuildBtn');
+  await saveSeoSettings(true);
+  const ref=cfg.seoRebuildRef||'main';
+  if(!cfg.githubToken){ if(st) st.textContent='أضف رمز GitHub أولاً'; logSeoDiag('SEO rebuild seo-rebuild.yml ref='+ref+': failed (no token)'); return; }
+  if(!window.api||!window.api.triggerSeoRebuild){ if(st) st.textContent='تشغيل التحديث غير متوفر في النسخة دي.'; return; }
+  if(st) st.textContent='جارٍ إرسال طلب التحديث…';
+  if(btn) btn.disabled=true;
+  try{
+    const res=await window.api.triggerSeoRebuild(cfg.githubToken, ref);
+    if(res&&res.ok){
+      if(st) st.textContent='تم إرسال طلب التحديث — سير العمل يعمل الآن على GitHub.';
+      if($('seoStatus')) $('seoStatus').textContent='تم إرسال الطلب';
+      SFX.success();toast('تم إرسال طلب التحديث');
+      logSeoDiag('SEO rebuild seo-rebuild.yml ref='+ref+': success');
+    }else{
+      const err=(res&&res.error)||'تعذّر إرسال الطلب';
+      if(st) st.textContent='تعذّر التحديث: '+err;
+      if($('seoStatus')) $('seoStatus').textContent='تعذّر التحديث';
+      logSeoDiag('SEO rebuild seo-rebuild.yml ref='+ref+': failed ('+err+')');
+    }
+  }catch(e){
+    const err=e.message||e;
+    if(st) st.textContent='تعذّر التحديث: '+err;
+    logSeoDiag('SEO rebuild seo-rebuild.yml ref='+ref+': failed ('+err+')');
+  }finally{
+    if(btn) btn.disabled=false;
+  }
+}
 
 // ════════════════════════════════════════
 // MODALS

@@ -3608,6 +3608,10 @@
       deleteWebsiteProduct: deleteWebsiteProduct,
       deleteCategory: deleteCategory,
       getDiagnostics: function () { return diagLog.slice(); },
+      // Diagnostics writer: the renderer logs SEO rebuild attempts
+      // (and anything else user-visible) through the same format —
+      // {at, message}, newest 200 kept. Never pass secrets here.
+      logDiagnostic: logDiag,
       // Pure helpers (also exported on the factory for the tests).
       isAllowedOrderTransition: isAllowedOrderTransition,
       normalizeEgyptPhone: normalizeEgyptPhone,
