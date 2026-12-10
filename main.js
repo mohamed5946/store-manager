@@ -263,6 +263,7 @@ const MANIFEST_URL = 'https://store-3384c.web.app/updates/version.json';
 const os = require('os');
 const { shell } = require('electron');
 const { downloadUpdateFile } = require('./update-download');
+const { dispatchSeoRebuild } = require('./seo-rebuild');
 
 function compareVersions(a, b) {
   const pa = String(a).split('.').map(function (x) { return parseInt(x, 10) || 0; });
@@ -355,4 +356,16 @@ ipcMain.handle('open-external', async (_, url) => {
   if (typeof url !== 'string' || url.indexOf('https://') !== 0) return false;
   await shell.openExternal(url);
   return true;
+});
+
+// ════════════════════════════════════════
+// SEO rebuild trigger (store site product pages)
+// Dispatches the seo-rebuild.yml workflow in mohamed5946/store via
+// the GitHub API (see seo-rebuild.js). The token comes from the
+// renderer's local config — it is never stored here, never logged,
+// and never leaves this call except in the Authorization header.
+// The renderer writes the diagnostics-log entry for the attempt.
+// ════════════════════════════════════════
+ipcMain.handle('trigger-seo-rebuild', async (_, token, ref) => {
+  return dispatchSeoRebuild({ token: token, ref: ref });
 });

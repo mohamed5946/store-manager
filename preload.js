@@ -61,4 +61,7 @@ contextBridge.exposeInMainWorld('api', {
   // streams in. The renderer subscribes once (see downloadAndInstallUpdate).
   onUpdateDownloadProgress: (cb) => ipcRenderer.on('update-download-progress', (_, p) => cb(p)),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
+
+  // SEO rebuild: dispatch seo-rebuild.yml in mohamed5946/store.
+  triggerSeoRebuild: (token, ref) => ipcRenderer.invoke('trigger-seo-rebuild', token, ref),
 });
